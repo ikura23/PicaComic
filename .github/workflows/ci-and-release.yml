@@ -22,6 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: "3.35.1"
           channel: stable
           architecture: x64
           cache: true
@@ -54,6 +55,7 @@ jobs:
           java-version: "17"
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: "3.35.1"
           channel: stable
           architecture: x64
           cache: true
@@ -79,7 +81,7 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
       - name: Build release APKs
-        run: flutter build apk --release --android-skip-build-dependency-validation
+        run: flutter build apk --release
       - name: Generate SHA256 checksums
         run: |
           mkdir -p dist-android
@@ -102,6 +104,7 @@ jobs:
         run: choco install unzip -y --no-progress
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: "3.35.1"
           channel: stable
           architecture: x64
           cache: true
