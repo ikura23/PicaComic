@@ -29,6 +29,7 @@ import 'package:pica_comic/pages/guide_page.dart';
 import 'package:pica_comic/pages/disclaimer.dart';
 import 'package:pica_comic/components/components.dart' as components;
 import 'package:pica_comic/components/components.dart' hide Select;
+import 'package:pica_comic/components/migration_dialog.dart';
 import 'package:pica_comic/utils/extensions.dart';
 import 'package:pica_comic/utils/app_url_launcher.dart';
 import 'package:pica_comic/utils/io_tools.dart';

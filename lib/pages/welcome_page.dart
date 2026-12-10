@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/components/migration_dialog.dart';
 import 'package:pica_comic/pages/main_page.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
@@ -15,7 +16,6 @@ import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/update.dart';
 import 'package:pica_comic/utils/extensions.dart';
 import 'package:pica_comic/utils/translations.dart';
-import 'package:pica_comic/utils/io_tools.dart';
 import '../utils/font_manager.dart';
 import '../utils/android_first_use_manager.dart';
 import 'settings/settings_page.dart';
@@ -206,43 +206,51 @@ class _ImportBackupState extends State<_ImportBackup>
     with _WelcomePageComponents {
   bool _isImporting = false;
 
-  Future<void> _importBackup() async {
-    final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['picadata'],
-    );
+  Future<void> _finishMigration() async {
+    appdata.firstUse[3] = "1";
+    await appdata.writeData();
+    if (App.isAndroid) {
+      AndroidFirstUseManager.instance.setFirstUse3("1");
+    }
+    await ComicSource.reload();
+    if (mounted) {
+      context.to(() => const MainPage());
+      final route = ModalRoute.of(context);
+      Future.delayed(const Duration(milliseconds: 500), () {
+        if (route != null && route.isActive) {
+          Navigator.of(context).removeRoute(route);
+        }
+      });
+    }
+  }
 
-    if (result == null || result.files.single.path == null) return;
-
+  Future<void> _importLocalBackup() async {
+    if (_isImporting) return;
     setState(() => _isImporting = true);
-
-    final success = await importData(result.files.single.path!);
-
-    if (!mounted) return;
-
-    if (success) {
-      appdata.firstUse[3] = "1";
-      appdata.writeData();
-      if (App.isAndroid) {
-        AndroidFirstUseManager.instance.setFirstUse3("1");
+    try {
+      final result = await runGuidedBackupMigration(context);
+      if (!mounted) return;
+      if (result != null && result.success) {
+        await _finishMigration();
+        return;
       }
-      await ComicSource.reload();
-      if (mounted) {
-        context.to(() => const MainPage());
-        final route = ModalRoute.of(context);
-        Future.delayed(const Duration(milliseconds: 500), () {
-          if (route != null && route.isActive) {
-            Navigator.of(context).removeRoute(route);
-          }
-        });
+    } finally {
+      if (mounted) setState(() => _isImporting = false);
+    }
+  }
+
+  Future<void> _importFromWebDav() async {
+    if (_isImporting) return;
+    setState(() => _isImporting = true);
+    try {
+      final result = await showWebDavMigrationDialog(context);
+      if (!mounted) return;
+      if (result != null && result.success) {
+        await _finishMigration();
+        return;
       }
-    } else {
-      setState(() => _isImporting = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("导入失败".tl)),
-        );
-      }
+    } finally {
+      if (mounted) setState(() => _isImporting = false);
     }
   }
 
@@ -250,16 +258,18 @@ class _ImportBackupState extends State<_ImportBackup>
   Widget build(BuildContext context) {
     return buildView(
       children: [
-        buildTitle("导入备份".tl),
+        buildTitle("无缝迁移数据".tl),
         const SizedBox(height: 8),
         Text(
-          "如果你之前使用过本软件，可以在此导入备份数据，快速恢复你的设置、收藏、历史记录等。"
+          "支持直接从原版 PicaComic / Pacalini / ccbkv 一键迁移设置、账号、本地收藏、阅读历史与外置下载目录，可与旧版并存验证后再卸载。"
               .tl,
-          style: context.width > 500 ? ts.s16.withHeight(1.8) : ts.s14.withHeight(1.5),
+          style: context.width > 500
+              ? ts.s16.withHeight(1.7)
+              : ts.s14.withHeight(1.5),
         ),
-        const SizedBox(height: 16),
+        const SizedBox(height: 12),
         Text(
-          "支持导入 .picadata 格式的备份文件".tl,
+          "导入前会先体检预览数据清单，并自动创建失败回滚快照。".tl,
           style: (context.width > 500 ? ts.s14 : ts.s12)
               .withColor(context.colorScheme.outline),
         ),
@@ -271,26 +281,44 @@ class _ImportBackupState extends State<_ImportBackup>
                   children: [
                     const CircularProgressIndicator(),
                     const SizedBox(height: 16),
-                    Text("正在导入...".tl),
+                    Text("正在迁移...".tl),
                   ],
                 )
               : Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Button.filled(
-                      onPressed: _importBackup,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(Icons.file_open),
-                          const SizedBox(width: 8),
-                          Text("选择备份文件".tl),
-                        ],
-                      ),
+                    Wrap(
+                      spacing: 12,
+                      runSpacing: 12,
+                      alignment: WrapAlignment.center,
+                      children: [
+                        Button.filled(
+                          onPressed: _importLocalBackup,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.file_open),
+                              const SizedBox(width: 8),
+                              Text("选择本地备份 (.picadata)".tl),
+                            ],
+                          ),
+                        ),
+                        Button.outlined(
+                          onPressed: _importFromWebDav,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.cloud_download_outlined),
+                              const SizedBox(width: 8),
+                              Text("从 WebDAV 一键恢复".tl),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 10),
                     Text(
-                      "支持 WebDAV 同步导出的备份文件".tl,
+                      "全新用户可直接点击右下角“继续”跳过".tl,
                       style: ts.s12.withColor(context.colorScheme.outline),
                     ),
                   ],

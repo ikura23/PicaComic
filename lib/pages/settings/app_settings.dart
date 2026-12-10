@@ -786,28 +786,37 @@ void exportDataSetting(BuildContext context) {
 
 void importDataSetting(BuildContext context) {
   showDialog(
-      context: context,
-      builder: (context) => ContentDialog(
-            title: "导入用户数据".tl,
-            content: Text("${"将导入设置, 账号, 历史记录, 下载内容, 本地收藏, 本地漫画文件夹, 漫画评论, 章节评论等数据, 现在的所有数据将会被覆盖".tl}"
-                "\n${"如果导入的数据中包含下载数据, 则当前的下载数据也将被覆盖".tl}").paddingHorizontal(16).paddingVertical(8),
-            actions: [
-              Button.filled(
-                  onPressed: () {
-                    App.globalBack();
-                    var dialog = showLoadingDialog(context, allowCancel: false);
-                    importData().then((v) {
-                      dialog.close();
-                      if (v) {
-                        showToast(message: "成功导入".tl);
-                      } else {
-                        showToast(message: "导入失败".tl);
-                      }
-                    });
-                  },
-                  child: Text("继续".tl))
-            ],
-          ));
+    context: context,
+    builder: (dialogContext) => ContentDialog(
+      title: "导入 / 迁移用户数据".tl,
+      content: Text(
+        "${"支持从原版 PicaComic / Pacalini / ccbkv 无损导入设置、账号、历史记录、本地收藏、漫画源与下载数据。".tl}\n"
+        "${"导入前将自动体检预览数据清单，并创建本机回滚快照以防意外丢失。".tl}",
+      ).paddingHorizontal(16).paddingVertical(8),
+      actions: [
+        Button.text(
+          onPressed: () async {
+            Navigator.of(dialogContext).pop();
+            final res = await showWebDavMigrationDialog(context);
+            if (res != null && res.success) {
+              showToast(message: "成功从 WebDAV 迁移数据".tl);
+            }
+          },
+          child: Text("从 WebDAV 恢复".tl),
+        ),
+        Button.filled(
+          onPressed: () async {
+            Navigator.of(dialogContext).pop();
+            final res = await runGuidedBackupMigration(context);
+            if (res != null && res.success) {
+              showToast(message: "成功导入".tl);
+            }
+          },
+          child: Text("选择本地备份".tl),
+        ),
+      ],
+    ),
+  );
 }
 
 void syncDataSettings(BuildContext context) {

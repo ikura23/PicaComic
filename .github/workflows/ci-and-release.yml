@@ -1,0 +1,120 @@
+name: CI & Transparent Multi-Platform Build
+
+on:
+  push:
+    branches:
+      - master
+      - "feat/**"
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Analyze & Migration Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          architecture: x64
+          cache: true
+      - name: Install SQLite native library for Dart VM tests
+        run: sudo apt-get update -y && sudo apt-get install -y libsqlite3-dev
+      - name: Get dependencies
+        run: flutter pub get
+      - name: Analyze modified migration & network files
+        run: |
+          flutter analyze \
+            lib/foundation/data_migration.dart \
+            lib/components/migration_dialog.dart \
+            lib/utils/io_tools.dart \
+            lib/foundation/history.dart \
+            lib/network/update.dart \
+            lib/pages/welcome_page.dart \
+            test/data_migration_test.dart
+      - name: Run data migration unit tests
+        run: flutter test test/data_migration_test.dart
+
+  build-android:
+    name: Build Android APK
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          architecture: x64
+          cache: true
+      - name: Configure release signing if Secrets are present
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.jks
+            cat <<EOF > android/key.properties
+          storePassword=$ANDROID_STORE_PASSWORD
+          keyPassword=$ANDROID_KEY_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          storeFile=release.jks
+          EOF
+            echo "Release signing configured."
+          else
+            echo "No release keystore secret found; falling back to debug signing for CI build."
+          fi
+      - name: Get dependencies
+        run: flutter pub get
+      - name: Build release APKs
+        run: flutter build apk --release
+      - name: Generate SHA256 checksums
+        run: |
+          mkdir -p dist-android
+          cp build/app/outputs/flutter-apk/*.apk dist-android/
+          (cd dist-android && sha256sum *.apk > SHA256SUMS.txt)
+          cat dist-android/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apks
+          path: dist-android/
+
+  build-windows:
+    name: Build Windows x64
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          architecture: x64
+          cache: true
+      - name: Get dependencies
+        run: flutter pub get
+      - name: Build Windows release
+        run: flutter build windows --release
+      - name: Package zip & checksum
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
+          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath dist-windows\PicaComic-windows-x64.zip -Force
+          $hash = (Get-FileHash -Algorithm SHA256 dist-windows\PicaComic-windows-x64.zip).Hash.ToLower()
+          "$hash  PicaComic-windows-x64.zip" | Out-File -Encoding ascii dist-windows\SHA256SUMS.txt
+          Get-Content dist-windows\SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist-windows/

@@ -135,9 +135,9 @@ class _AboutSettingsState extends State<AboutSettings> {
               ),
             ),
             ListTile(
-             leading: const Icon(Icons.code),
+              leading: const Icon(Icons.code),
               title: Text("项目地址".tl),
-              subtitle: Text("ccbkv/PicaComic".tl),
+              subtitle: const Text("ikura23/PicaComic"),
               trailing: const Icon(Icons.open_in_new),
               onTap: () => AppUrlLauncher.launchExternalUrl(kProjectRepoUrl),
             ),
@@ -153,10 +153,12 @@ class _AboutSettingsState extends State<AboutSettings> {
               onTap: () => showDisclaimerDialog(context),
             ),
             ListTile(
-              leading: const Icon(Icons.telegram),
-              title: Text("加入群组群聊".tl),
+              leading: const Icon(Icons.auto_stories_outlined),
+              title: const Text("姐妹项目：EhViewer"),
+              subtitle: const Text("ikura23/EhViewer"),
               trailing: const Icon(Icons.open_in_new),
-              onTap: _launchGroup,
+              onTap: () => AppUrlLauncher.launchExternalUrl(
+                  "https://github.com/ikura23/EhViewer"),
             ),
           ],
         ),

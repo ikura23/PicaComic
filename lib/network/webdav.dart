@@ -136,7 +136,7 @@ class Webdav {
 
         var cachePath = (await getApplicationCacheDirectory()).path;
         await client.read2File("${configs[3]}$fileName", "$cachePath/picadata");
-        var res = await importData("$cachePath/picadata");
+        var res = await importData("$cachePath/picadata", !force);
         return res;
       } catch (e, s) {
         LogManager.addLog(LogLevel.error, "Sync",
@@ -146,6 +146,49 @@ class Webdav {
     } finally {
       _isOperating = false;
     }
+  }
+
+  /// 仅从 WebDAV 拉取最新备份到本地缓存路径，供欢迎页与设置页做“体检预览后再确认导入”。
+  static Future<String> downloadLatestBackupToCache(String config) async {
+    final configs = config.split(';');
+    if (configs.length != 4 || configs[0].trim().isEmpty) {
+      throw Exception('请完整填写 WebDAV 服务器地址、用户名、密码与远端路径。');
+    }
+    var remoteDir = configs[3].trim();
+    if (remoteDir.isEmpty) {
+      remoteDir = '/';
+    }
+    if (!remoteDir.endsWith('/') && !remoteDir.endsWith('\\')) {
+      remoteDir += '/';
+    }
+    final client = newClient(
+      configs[0].trim(),
+      user: configs[1].trim(),
+      password: configs[2],
+      debug: false,
+    );
+    client.setConnectTimeout(10000);
+    final files = await client.readDir(remoteDir);
+    int? maxVersion;
+    String? fallbackPicadata;
+    for (final file in files) {
+      final name = file.name;
+      if (name == null || name.isEmpty) continue;
+      final version = name.split('.').first;
+      if (version.isNum) {
+        maxVersion = max(maxVersion ?? 0, int.parse(version));
+      } else if (name.endsWith('.picadata') || name == 'picadata') {
+        fallbackPicadata = name;
+      }
+    }
+    final fileName = maxVersion != null
+        ? '$maxVersion.picadata'
+        : (fallbackPicadata ?? 'picadata');
+    final cachePath = (await getApplicationCacheDirectory()).path;
+    final outPath =
+        '$cachePath/webdav_migrate_${DateTime.now().millisecondsSinceEpoch}.picadata';
+    await client.read2File('$remoteDir$fileName', outPath);
+    return outPath;
   }
 
   static void syncData() async {

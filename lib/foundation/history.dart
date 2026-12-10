@@ -225,46 +225,108 @@ class HistoryManager {
           LogLevel.info, "HistoryManager.tryUpdateDb", "db file not exist");
       return;
     }
-    final imported = await DatabaseGateway.instance.isolateOp(file.path, (db) {
-      final histories = db.select("""
-        select * from history
-        order by time DESC;
-      """).map((element) => History.fromRow(element)).toList();
-      final images = db
-          .select("select * from image_favorites;")
-          .map((e) => ImageFavorite(e["id"], e["cover"], e["title"], e["ep"],
-              e["page"], jsonDecode(e["other"])))
-          .toList();
-      return (histories: histories, images: images);
-    });
+    try {
+      final imported = await DatabaseGateway.instance.isolateOp(file.path, (db) {
+        final tables = db
+            .select("SELECT name FROM sqlite_master WHERE type='table';")
+            .map((row) => row["name"] as String)
+            .toSet();
+        final histories = tables.contains("history")
+            ? db.select("""
+                select * from history
+                order by time DESC;
+              """).map((element) => History.fromRow(element)).toList()
+            : <History>[];
+        final images = <ImageFavorite>[];
+        if (tables.contains("image_favorites")) {
+          for (final e in db.select("select * from image_favorites;")) {
+            try {
+              final rawOther = e["other"];
+              final other = rawOther is String && rawOther.isNotEmpty
+                  ? jsonDecode(rawOther)
+                  : <String, dynamic>{};
+              images.add(ImageFavorite(
+                e["id"],
+                e["cover"],
+                e["title"],
+                e["ep"],
+                e["page"],
+                other is Map ? Map<String, dynamic>.from(other) : <String, dynamic>{},
+              ));
+            } catch (_) {
+              // 跳过单条损坏的旧版图片收藏，避免阻断整体历史迁移。
+            }
+          }
+        }
+        return (histories: histories, images: images);
+      });
 
-    var skips = 0;
-    for (final history in imported.histories) {
-      if (findSync(history.target) == null) {
-        await addHistory(history);
-        LogManager.addLog(
-            LogLevel.info, "HistoryManager", "merge history ${history.target}");
-      } else {
-        skips++;
+      final toInsert = <Map<String, dynamic>>[];
+      var skips = 0;
+      for (final history in imported.histories) {
+        if (findSync(history.target) == null) {
+          toInsert.add(history.toMap());
+        } else {
+          skips++;
+        }
+      }
+
+      if (toInsert.isNotEmpty && _ensureDbAvailable()) {
+        await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+          db.execute("BEGIN TRANSACTION;");
+          try {
+            final stmt = db.prepare("""
+              insert or ignore into history
+                (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page)
+              values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """);
+            try {
+              for (final item in toInsert) {
+                stmt.execute([
+                  item['target'],
+                  item['title'],
+                  item['subtitle'],
+                  item['cover'],
+                  item['time'],
+                  item['type'],
+                  item['ep'],
+                  item['page'],
+                  (item['readEpisode'] as List).join(','),
+                  item['max_page'],
+                ]);
+              }
+            } finally {
+              stmt.dispose();
+            }
+            db.execute("COMMIT;");
+          } catch (_) {
+            db.execute("ROLLBACK;");
+            rethrow;
+          }
+        });
+        saveData();
+        await updateCache();
+        _scheduleOhosWidgetHistorySync();
+      }
+      LogManager.addLog(LogLevel.info, "HistoryManager",
+          "merge history, skipped $skips, added ${toInsert.length}");
+
+      skips = 0;
+      await ImageFavoriteManager.init();
+      for (final image in imported.images) {
+        if (ImageFavoriteManager.exist(image.id, image.ep, image.page)) {
+          skips++;
+        } else {
+          await ImageFavoriteManager.add(image);
+        }
+      }
+      LogManager.addLog(LogLevel.info, "HistoryManager",
+          "merge favorite images, skipped $skips, added ${imported.images.length - skips}");
+    } finally {
+      if (await file.exists()) {
+        await file.delete();
       }
     }
-    LogManager.addLog(LogLevel.info, "HistoryManager",
-        "merge history, skipped $skips, added ${imported.histories.length - skips}");
-
-    skips = 0;
-    await ImageFavoriteManager.init();
-    for (final image in imported.images) {
-      if (ImageFavoriteManager.exist(image.id, image.ep, image.page)) {
-        skips++;
-      } else {
-        await ImageFavoriteManager.add(image);
-        LogManager.addLog(LogLevel.info, "HistoryManager",
-            "merge favorite image ep ${image.ep} page ${image.page} @ ${image.id}");
-      }
-    }
-    LogManager.addLog(LogLevel.info, "HistoryManager",
-        "merge favorite images, skipped $skips, added ${imported.images.length - skips}");
-    await file.delete();
   }
 
   Future<void> init() async {

@@ -4,8 +4,6 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
-//import 'package:file_picker_ohos/file_picker_ohos.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
@@ -13,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/comic_details_cache.dart';
+import 'package:pica_comic/foundation/data_migration.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -277,24 +276,10 @@ Future<void> copyDirectory(Directory source, Directory destination) async {
   }
 }
 
-/// move all files and directories from source to destination
+/// 跨分区安全移动源目录内容到目标目录（EXDEV 跨挂载点时自动降级为 copy + delete）。
 Future<void> moveDirectory(Directory source, Directory destination) async {
   try {
-    source = source.absolute;
-    destination = destination.absolute;
-    List<FileSystemEntity> contents = source.listSync();
-    for (FileSystemEntity content in contents) {
-      if (content is File) {
-        await content
-            .rename(destination.path + Platform.pathSeparator + content.name);
-      } else if (content is Directory) {
-        Directory newDirectory =
-            Directory(destination.path + Platform.pathSeparator + content.name);
-        newDirectory.createSync(recursive: true);
-        await moveDirectory(content, newDirectory);
-      }
-    }
-    await source.deleteIgnoreError(recursive: true);
+    await safeMoveDirectory(source, destination);
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
     rethrow;
@@ -385,10 +370,16 @@ Future<String?> _exportData(String path, String appdataString,
     }
     encode.addFile(localComicFolders.name, localComicFolders.path);
     encode.addFile(localAddComicUi.name, localAddComicUi.path);
-    encode.addFile('cookies.db', "$path/cookies.db");
-    await for (var entry in Directory("$path/comic_source").list()) {
-      if (entry is File) {
-        encode.addFile('comic_source/${entry.name}', entry.path);
+    final cookiesDb = File("$path/cookies.db");
+    if (cookiesDb.existsSync()) {
+      encode.addFile('cookies.db', cookiesDb.path);
+    }
+    final comicSourceDir = Directory("$path/comic_source");
+    if (comicSourceDir.existsSync()) {
+      await for (var entry in comicSourceDir.list()) {
+        if (entry is File) {
+          encode.addFile('comic_source/${entry.name}', entry.path);
+        }
       }
     }
     if (localAddComic.existsSync()) {
@@ -445,24 +436,23 @@ Future<String> exportDataToFile(bool includeDownload, String outPath) async {
   try {
     var appdataString = const JsonEncoder().convert(appdata.toJson());
     var downloadPath = includeDownload ? DownloadManager().path : null;
-    var translationStorePath = "$path${pathSep}image_translation.db";
-    if (File(translationStorePath).existsSync()) {
-      try {
-        await DatabaseGateway.instance.isolateOp(translationStorePath, (db) {
-          db.execute('PRAGMA wal_checkpoint(TRUNCATE);');
-        });
-      } catch (e, s) {
-        Log.warning('Export Data', 'Failed to checkpoint translations: $e\n$s');
-      }
-    }
-    var detailsCachePath = "$path${pathSep}details_cache.db";
-    if (File(detailsCachePath).existsSync()) {
-      try {
-        await DatabaseGateway.instance.isolateOp(detailsCachePath, (db) {
-          db.execute('PRAGMA wal_checkpoint(TRUNCATE);');
-        });
-      } catch (e, s) {
-        Log.warning('Export Data', 'Failed to checkpoint details cache: $e\n$s');
+    // 导出前对全部核心 SQLite 数据库执行 WAL checkpoint，确保最新写入完整落入主 .db 文件。
+    for (final dbName in const [
+      'local_favorite.db',
+      'history.db',
+      'cookies.db',
+      'image_translation.db',
+      'details_cache.db',
+    ]) {
+      final dbPath = "$path${pathSep}$dbName";
+      if (File(dbPath).existsSync()) {
+        try {
+          await DatabaseGateway.instance.isolateOp(dbPath, (db) {
+            db.execute('PRAGMA wal_checkpoint(TRUNCATE);');
+          });
+        } catch (e, s) {
+          Log.warning('Export Data', 'Failed to checkpoint $dbName: $e\n$s');
+        }
       }
     }
     var res = await compute<List<String?>, String?>(
@@ -529,91 +519,154 @@ Future<bool> runExportData(bool includeDownload) async {
   return true;
 }
 
-/// import data, filePath is used for webdav
-Future<bool> importData([String? filePath]) async {
-  final enableCheck = filePath != null;
-  var path = (await getApplicationSupportDirectory()).path;
-  if (filePath == null) {
-    if (PlatformUtils.isOhos) {
-      try {
-        final result = await FilePicker.platform.pickFiles(
-          type: FileType.custom,
-          allowedExtensions: const ['picadata'],
-          allowMultiple: false,
-          withData: true,
-        );
-        if (result != null && result.files.isNotEmpty) {
-          final picked = result.files.first;
-          filePath = picked.path;
-          if ((filePath == null || filePath.isEmpty) &&
-              picked.bytes != null &&
-              picked.bytes!.isNotEmpty) {
-            final temp = File(
-                '$path${pathSep}picked_${DateTime.now().millisecondsSinceEpoch}.picadata');
-            temp.writeAsBytesSync(picked.bytes!);
-            filePath = temp.path;
-            LogManager.addLog(LogLevel.info, "importData",
-                "OHOS picker fallback: wrote bytes to $filePath");
-          }
-        }
-      } catch (e, s) {
-        LogManager.addLog(
-            LogLevel.error, "importData", "OHOS file picker failed: $e\n$s");
-      }
-      if (filePath == null) {
-        return false;
-      }
-    }
-    if (filePath == null && App.isMobile) {
-      var params = const OpenFileDialogParams();
-      filePath = await FlutterFileDialog.pickFile(params: params);
-    } else if (filePath == null && !PlatformUtils.isOhos) {
-      const XTypeGroup typeGroup = XTypeGroup(
-        label: 'data',
-      );
-      final XFile? file =
-          await openFile(acceptedTypeGroups: <XTypeGroup>[typeGroup]);
-      filePath = file?.path;
-    }
-    if (filePath == null) {
-      LogManager.addLog(LogLevel.error, "importData", "filePath is null");
-      return false;
-    }
-  }
-  try {
-    final pickedFile = File(filePath);
-    final exists = pickedFile.existsSync();
-    final size = exists ? pickedFile.lengthSync() : 0;
-    LogManager.addLog(LogLevel.info, "importData",
-        "准备导入: $filePath, 存在=$exists, 大小=${size}B");
-    if (!exists || size == 0) {
-      LogManager.addLog(LogLevel.error, "importData", "选中的备份文件不存在或大小为0");
-      return false;
-    }
-    final raf = pickedFile.openSync();
+/// 跨平台选择备份文件（Android/iOS 避免自定义后缀 MIME 过滤导致 .picadata 变灰选不中）。
+Future<String?> pickBackupFilePath() async {
+  final supportPath = (await getApplicationSupportDirectory()).path;
+  if (PlatformUtils.isOhos) {
     try {
-      final header = raf.readSync(4);
-      LogManager.addLog(LogLevel.info, "importData",
-          "文件头: ${header.map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}");
-    } finally {
-      raf.closeSync();
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        allowMultiple: false,
+        withData: true,
+      );
+      if (result != null && result.files.isNotEmpty) {
+        final picked = result.files.first;
+        var pickedPath = picked.path;
+        if ((pickedPath == null || pickedPath.isEmpty) &&
+            picked.bytes != null &&
+            picked.bytes!.isNotEmpty) {
+          final temp = File(
+            '$supportPath${pathSep}picked_${DateTime.now().millisecondsSinceEpoch}.picadata',
+          );
+          temp.writeAsBytesSync(picked.bytes!);
+          pickedPath = temp.path;
+        }
+        return pickedPath;
+      }
+    } catch (e, s) {
+      LogManager.addLog(
+          LogLevel.error, "pickBackupFilePath", "OHOS picker failed: $e\n$s");
     }
-  } catch (e, s) {
+    return null;
+  }
+
+  if (App.isMobile) {
+    try {
+      final picked = await FlutterFileDialog.pickFile(
+        params: const OpenFileDialogParams(),
+      );
+      if (picked != null && picked.isNotEmpty) {
+        return picked;
+      }
+    } catch (e, s) {
+      LogManager.addLog(LogLevel.warning, "pickBackupFilePath",
+          "FlutterFileDialog failed, fallback to FilePicker: $e\n$s");
+    }
+    // 兜底使用无后缀限制的 FilePicker，避免任何机型因为 .picadata MIME 未注册而变灰
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        allowMultiple: false,
+        withData: true,
+      );
+      if (result != null && result.files.isNotEmpty) {
+        final picked = result.files.first;
+        if (picked.path != null && picked.path!.isNotEmpty) {
+          return picked.path;
+        }
+        if (picked.bytes != null && picked.bytes!.isNotEmpty) {
+          final temp = File(
+            '$supportPath${pathSep}picked_${DateTime.now().millisecondsSinceEpoch}.picadata',
+          );
+          temp.writeAsBytesSync(picked.bytes!);
+          return temp.path;
+        }
+      }
+    } catch (e, s) {
+      LogManager.addLog(LogLevel.error, "pickBackupFilePath",
+          "Fallback FilePicker failed: $e\n$s");
+    }
+    return null;
+  }
+
+  const XTypeGroup typeGroup = XTypeGroup(
+    label: 'PicaComic Backup',
+    extensions: ['picadata', 'zip'],
+  );
+  final XFile? file =
+      await openFile(acceptedTypeGroups: <XTypeGroup>[typeGroup]);
+  return file?.path;
+}
+
+/// 事务级零损导入备份文件：支持预检、导入前本机快照回滚、WAL 副文件清理、跨分区安全移动与外置下载目录零拷贝挂载。
+Future<MigrationImportResult> importBackupFileSafe(
+  String filePath, {
+  bool checkTimestamp = false,
+  bool linkExternalDownloadPath = false,
+}) async {
+  final path = (await getApplicationSupportDirectory()).path;
+  final inspection = await inspectBackupFile(filePath);
+  if (!inspection.isValid) {
+    final msg = inspection.errorMessage ?? '备份文件无效或已损坏。';
+    LogManager.addLog(LogLevel.error, "importData", "$msg (路径: $filePath)");
+    return MigrationImportResult(
+      success: false,
+      errorMessage: msg,
+      inspection: inspection,
+    );
+  }
+
+  // 仅当显式要求时间戳防回退（如 WebDAV 自动同步）时才比对版本时间。
+  final currentVersion = int.tryParse(appdata.settings[46]) ?? 0;
+  final backupVersion = inspection.backupTimestamp ?? 1;
+  if (checkTimestamp && backupVersion <= currentVersion) {
     LogManager.addLog(
-        LogLevel.error, "importData", "检查备份文件出错: $e\n$s\n路径: $filePath");
-    return false;
+      LogLevel.info,
+      "Appdata",
+      "The data file version is $backupVersion, while the app data version is "
+          "$currentVersion. Stop importing data.",
+    );
+    return MigrationImportResult(
+      success: true,
+      skippedByTimestamp: true,
+      inspection: inspection,
+    );
+  }
+
+  // 先对当前在用库做 checkpoint 并释放连接，随后建立本机回滚快照。
+  for (final dbName in const [
+    'local_favorite.db',
+    'history.db',
+    'cookies.db',
+    'details_cache.db',
+  ]) {
+    checkpointSqliteFileSync('$path$pathSep$dbName');
   }
   SingleInstanceCookieJar.instance?.dispose();
   DownloadManager().dispose();
   ComicDetailsCache().close();
+
+  MigrationRollbackSnapshot? snapshot;
+  String? linkedExternalPath;
   String data = '';
+  final tempDirPath = '$path${pathSep}dataTemp';
   try {
-    data = await compute<List<String>, String>((data) async {
-      var path = data[0];
-      await extractZipFile(data[1], "$path/dataTemp");
-      _flattenExtractedRoot("$path/dataTemp");
-      var downloadPath = Directory(data[2]);
-      List<FileSystemEntity> contents = Directory("$path/dataTemp").listSync();
+    snapshot = MigrationRollbackSnapshot.create(path);
+    final tempDir = Directory(tempDirPath);
+    if (tempDir.existsSync()) {
+      tempDir.deleteSync(recursive: true);
+    }
+
+    final currentDownloadPath = DownloadManager().path ?? '$path${pathSep}download';
+    data = await compute<List<String>, String>((args) async {
+      final basePath = args[0];
+      final backupPath = args[1];
+      final downloadTarget = Directory(args[2]);
+      final extractRoot = '$basePath/dataTemp';
+
+      await extractZipFile(backupPath, extractRoot);
+      _flattenExtractedRoot(extractRoot);
+
       const knownDirectories = {
         "comic_source",
         "download",
@@ -621,144 +674,194 @@ Future<bool> importData([String? filePath]) async {
         "chapter_comments",
         "comic_comments",
       };
-      for (FileSystemEntity item in contents) {
+      for (final item in Directory(extractRoot).listSync()) {
         if (item is Directory) {
           if (!knownDirectories.contains(item.name) &&
-              !Directory('$path/dataTemp/download').existsSync()) {
-            item.renameSync('$path/dataTemp/download');
+              !Directory('$extractRoot/download').existsSync()) {
+            item.renameSync('$extractRoot/download');
           }
         }
       }
-      final appdataFile = File("$path/dataTemp/appdata");
+
+      final appdataFile = File('$extractRoot/appdata');
       if (!appdataFile.existsSync()) {
-        final dir = Directory("$path/dataTemp");
-        final entries = dir.listSync(recursive: true).map((entity) {
-          final relative =
-              entity.path.replaceFirst("$path/dataTemp", "dataTemp");
-          return "${entity is Directory ? "Dir" : "File"}:$relative";
-        }).toList();
-        final listing = entries.isEmpty ? "<empty>" : entries.join("\n");
-        LogManager.addLog(
-            LogLevel.error, "importData", "未找到appdata，目录结构:\n$listing");
-        throw Exception("未找到appdata文件, 解压结果如下:\n$listing");
+        throw Exception("未找到 appdata 配置文件，压缩包结构不完整。");
       }
-      final json = appdataFile.readAsStringSync();
-      int fileVersion = int.parse(
-          ((const JsonDecoder().convert(json))["settings"] as List)
-                  .elementAtOrNull(46) ??
-              "1");
-      if (fileVersion <= int.parse(data[3]) && data[4] == "1") {
-        return json;
-      }
-      var localFavorite = File('$path/dataTemp/localFavorite');
-      if (localFavorite.existsSync()) {
-        localFavorite.copySync('$path/localFavorite');
+      final jsonStr = appdataFile.readAsStringSync();
+
+      final legacyFavorite = File('$extractRoot/localFavorite');
+      if (legacyFavorite.existsSync()) {
+        legacyFavorite.copySync('$basePath/localFavorite');
       } else {
-        var localFavorite2 = File('$path/dataTemp/local_favorite.db');
-        localFavorite2.copySync('$path/local_favorite_temp.db');
+        final localFavoriteDb = File('$extractRoot/local_favorite.db');
+        if (localFavoriteDb.existsSync() && localFavoriteDb.lengthSync() > 0) {
+          cleanupSqliteSidecars('$basePath/local_favorite_temp.db');
+          localFavoriteDb.copySync('$basePath/local_favorite_temp.db');
+        }
       }
-      var history = File('$path/dataTemp/history.db');
-      if (history.existsSync()) {
-        history.copySync('$path/history_temp.db');
+
+      final historyDb = File('$extractRoot/history.db');
+      if (historyDb.existsSync() && historyDb.lengthSync() > 0) {
+        cleanupSqliteSidecars('$basePath/history_temp.db');
+        historyDb.copySync('$basePath/history_temp.db');
       }
-      var detailsCache = File('$path/dataTemp/details_cache.db');
-      if (detailsCache.existsSync()) {
-        detailsCache.copySync('$path/details_cache.db');
+
+      final detailsCache = File('$extractRoot/details_cache.db');
+      if (detailsCache.existsSync() && detailsCache.lengthSync() > 0) {
+        cleanupSqliteSidecars('$basePath/details_cache.db');
+        detailsCache.copySync('$basePath/details_cache.db');
       }
-      var localComicFolders = File('$path/dataTemp/local_comic_folders.json');
+
+      final localComicFolders = File('$extractRoot/local_comic_folders.json');
       if (localComicFolders.existsSync()) {
-        localComicFolders.copySync('$path/local_comic_folders.json');
+        localComicFolders.copySync('$basePath/local_comic_folders.json');
       }
-      var localAddComicUi = File('$path/dataTemp/local_add_comic_ui.json');
+
+      final localAddComicUi = File('$extractRoot/local_add_comic_ui.json');
       if (localAddComicUi.existsSync()) {
-        localAddComicUi.copySync('$path/local_add_comic_ui.json');
+        localAddComicUi.copySync('$basePath/local_add_comic_ui.json');
       }
-      var comicSource = Directory('$path/dataTemp/comic_source');
+
+      final comicSource = Directory('$extractRoot/comic_source');
       if (comicSource.existsSync()) {
-        Directory("$path/comic_source").deleteSync(recursive: true);
-        comicSource.renameSync('$path/comic_source');
+        final targetComicSource = Directory('$basePath/comic_source');
+        if (targetComicSource.existsSync()) {
+          targetComicSource.deleteSync(recursive: true);
+        }
+        await safeMoveDirectory(comicSource, targetComicSource);
       }
-      var cookies = File('$path/dataTemp/cookies.db');
-      if (cookies.existsSync()) {
-        cookies.copySync('$path/cookies.db');
+
+      final cookies = File('$extractRoot/cookies.db');
+      if (cookies.existsSync() && cookies.lengthSync() > 0) {
+        cleanupSqliteSidecars('$basePath/cookies.db');
+        cookies.copySync('$basePath/cookies.db');
       }
-      var downloadData = Directory("$path/dataTemp/download");
+
+      final downloadData = Directory('$extractRoot/download');
       if (downloadData.existsSync()) {
-        downloadPath.deleteSync(recursive: true);
-        downloadPath.createSync();
-        await moveDirectory(downloadData, downloadPath);
+        if (!downloadTarget.existsSync()) {
+          downloadTarget.createSync(recursive: true);
+        }
+        await safeMoveDirectory(downloadData, downloadTarget);
       }
-      var localAddComicMarker = File('$path/dataTemp/local_add_comic.marker');
-      var localAddComicData = Directory('$path/dataTemp/local_add_comic');
+
+      final localAddComicMarker = File('$extractRoot/local_add_comic.marker');
+      final localAddComicData = Directory('$extractRoot/local_add_comic');
       if (localAddComicMarker.existsSync() || localAddComicData.existsSync()) {
-        var currentLocalAddComic = Directory('$path/local_add_comic');
+        final currentLocalAddComic = Directory('$basePath/local_add_comic');
         if (currentLocalAddComic.existsSync()) {
           currentLocalAddComic.deleteSync(recursive: true);
         }
         currentLocalAddComic.createSync(recursive: true);
         if (localAddComicData.existsSync()) {
-          await moveDirectory(localAddComicData, currentLocalAddComic);
+          await safeMoveDirectory(localAddComicData, currentLocalAddComic);
         }
       }
-      for (final directoryName in ['chapter_comments', 'comic_comments']) {
-        final marker = File('$path/dataTemp/$directoryName.marker');
-        final backupDirectory = Directory('$path/dataTemp/$directoryName');
+
+      for (final directoryName in const ['chapter_comments', 'comic_comments']) {
+        final marker = File('$extractRoot/$directoryName.marker');
+        final backupDirectory = Directory('$extractRoot/$directoryName');
         if (marker.existsSync() || backupDirectory.existsSync()) {
-          final currentDirectory = Directory('$path/$directoryName');
+          final currentDirectory = Directory('$basePath/$directoryName');
           if (currentDirectory.existsSync()) {
             currentDirectory.deleteSync(recursive: true);
           }
           currentDirectory.createSync(recursive: true);
           if (backupDirectory.existsSync()) {
-            await moveDirectory(backupDirectory, currentDirectory);
+            await safeMoveDirectory(backupDirectory, currentDirectory);
           }
         }
       }
-      return json;
+
+      return jsonStr;
     }, [
       path,
       filePath,
-      DownloadManager().path!,
-      appdata.settings[46],
-      (enableCheck ? "1" : "0")
+      currentDownloadPath,
     ]);
-    var translationStoreFile = File("$path/dataTemp/image_translation.db");
+
+    final translationStoreFile = File('$tempDirPath${pathSep}image_translation.db');
     if (await translationStoreFile.exists()) {
       if (!TranslationStore().isInitialized) {
         await TranslationStore().init();
       }
       await TranslationStore().mergeFrom(translationStoreFile.path);
     }
-  } catch (e, s) {
-    Log.error("importData", "$e\n$s");
-    return false;
-  } finally {
+
+    final json = const JsonDecoder().convert(data) as Map<String, dynamic>;
+    final dataReadRes = appdata.readDataFromJson(json);
+    if (!dataReadRes) {
+      throw Exception('解析 appdata 设置数据失败，已自动回滚原数据。');
+    }
+
     await ComicSource.reload();
     SingleInstanceCookieJar.instance?.init();
     await DownloadManager().init();
-    Directory("$path/dataTemp").deleteSync(recursive: true);
+    await LocalFavoritesManager().readData();
+    LocalFavoritesManager().updateUI();
+    await HistoryManager().tryUpdateDb();
+
+    // 若用户勾选了复用旧版外部下载目录，则零拷贝原位挂载。
+    if (linkExternalDownloadPath &&
+        inspection.externalDownloadPathUsable &&
+        inspection.detectedExternalDownloadPath != null) {
+      final extPath = inspection.detectedExternalDownloadPath!;
+      final res = await DownloadManager().updatePath(extPath, transform: false);
+      if (res == 'ok') {
+        appdata.settings[22] = extPath;
+        await appdata.updateSettings();
+        linkedExternalPath = extPath;
+      }
+    }
+
+    return MigrationImportResult(
+      success: true,
+      inspection: inspection,
+      linkedExternalDownloadPath: linkedExternalPath,
+      needsOnlineSourceHint: inspection.needsOnlineSourceHint,
+    );
+  } catch (e, s) {
+    Log.error("importData", "$e\n$s");
+    try {
+      snapshot?.restore();
+    } catch (restoreErr, restoreStack) {
+      Log.error("importData.rollback", "$restoreErr\n$restoreStack");
+    }
+    await ComicSource.reload();
+    SingleInstanceCookieJar.instance?.init();
+    await DownloadManager().init();
+    return MigrationImportResult(
+      success: false,
+      errorMessage: '导入失败（已自动还原原有数据）：$e',
+      inspection: inspection,
+    );
+  } finally {
+    snapshot?.dispose();
+    final tempDir = Directory(tempDirPath);
+    if (tempDir.existsSync()) {
+      try {
+        tempDir.deleteSync(recursive: true);
+      } catch (_) {}
+    }
   }
-  var json = const JsonDecoder().convert(data);
-  int fileVersion =
-      int.parse((json["settings"] as List).elementAtOrNull(46) ?? "1");
-  int appVersion = int.parse(appdata.settings[46]);
-  if (fileVersion <= appVersion && enableCheck) {
-    LogManager.addLog(
-        LogLevel.info,
-        "Appdata",
-        "The data file version is $fileVersion, while the app data version is "
-            "$appVersion\nStop importing data");
+}
+
+/// 兼容旧调用方的导入入口。
+/// [checkTimestamp] 仅在 WebDAV 自动同步等防回退场景传 `true`，手动/欢迎页导入默认不拦截旧时间戳。
+Future<bool> importData([String? filePath, bool? checkTimestamp]) async {
+  var targetPath = filePath;
+  if (targetPath == null) {
+    targetPath = await pickBackupFilePath();
+    if (targetPath == null) {
+      LogManager.addLog(LogLevel.error, "importData", "filePath is null");
+      return false;
+    }
   }
-  var dataReadRes = await appdata.readDataFromJson(json);
-  if (!dataReadRes) {
-    LogManager.addLog(
-        LogLevel.error, "Appdata", "appdata.readDataFromJson(json) failed");
-    return false;
-  }
-  await LocalFavoritesManager().readData();
-  LocalFavoritesManager().updateUI();
-  await HistoryManager().tryUpdateDb();
-  return true;
+  final result = await importBackupFileSafe(
+    targetPath,
+    checkTimestamp: checkTimestamp ?? false,
+  );
+  return result.success;
 }
 
 void saveLog(String log) async {

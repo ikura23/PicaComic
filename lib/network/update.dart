@@ -12,27 +12,20 @@ const _githubComicSourceRepositoryUrl =
 const _codebergComicSourceRepositoryUrl =
     "https://codeberg.org/ccbkv/pica_configs/raw/branch/master/";
 
-String get kProjectRepoUrl => _useCodeberg
-    ? "https://codeberg.org/ccbkv/PicaComic"
-    : "https://github.com/ccbkv/PicaComic";
+String get kProjectRepoUrl => "https://github.com/ikura23/PicaComic";
 String get kProjectIssuesUrl => "$kProjectRepoUrl/issues";
-String get kProjectReleasesApiUrl => _useCodeberg
-    ? "https://codeberg.org/api/v1/repos/ccbkv/PicaComic/releases"
-    : "https://api.github.com/repos/ccbkv/PicaComic/releases";
+String get kProjectReleasesApiUrl =>
+    "https://api.github.com/repos/ikura23/PicaComic/releases";
 String get kProjectLatestReleaseApiUrl => "$kProjectReleasesApiUrl/latest";
 String get kProjectLatestReleaseUrl => "$kProjectRepoUrl/releases/latest";
 String get kComicSourceRepositoryUrl => _useCodeberg
     ? _codebergComicSourceRepositoryUrl
     : _githubComicSourceRepositoryUrl;
-String get kComicSourceHelpUrl => _useCodeberg
-    ? "$kProjectRepoUrl/src/branch/master/doc/comic_source.md"
-    : "$kProjectRepoUrl/blob/master/doc/comic_source.md";
+String get kComicSourceHelpUrl => "$kProjectRepoUrl/blob/master/doc/comic_source.md";
 String get kHtApiListUrl => _useCodeberg
     ? "https://codeberg.org/ccbkv/PicaComicapitxt/raw/branch/main/htmanga_api_list.txt"
     : "https://raw.githubusercontent.com/ccbkv/PicaComicapitxt/refs/heads/main/htmanga_api_list.txt";
-String get kGroupUrl => _useCodeberg
-    ? "https://codeberg.org/ccbkv/PicaComicapitxt/raw/branch/main/group"
-    : "https://raw.githubusercontent.com/ccbkv/PicaComicapitxt/refs/heads/main/group";
+String get kGroupUrl => kProjectIssuesUrl;
 
 String resolveComicSourceUrl(String url) {
   if (_useCodeberg && url.startsWith(_githubComicSourceRepositoryUrl)) {
