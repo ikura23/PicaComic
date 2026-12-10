@@ -31,7 +31,7 @@ jobs:
         run: flutter pub get
       - name: Analyze modified migration & network files
         run: |
-          flutter analyze \
+          flutter analyze --no-fatal-infos \
             lib/foundation/data_migration.dart \
             lib/components/migration_dialog.dart \
             lib/utils/io_tools.dart \

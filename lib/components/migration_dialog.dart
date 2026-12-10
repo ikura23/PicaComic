@@ -76,12 +76,13 @@ Future<MigrationImportResult?> runGuidedBackupMigration(
       appdata.settings[45] = webDavConfigToSave;
       await appdata.updateSettings();
     }
+    if (!context.mounted) return result;
     if (result.needsOnlineSourceHint) {
       await showDialog<void>(
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: Text('迁移完成，请补装在线漫画源'.tl),
-          content: Text(
+          content: const Text(
             '检测到该备份来自旧版 PicaComic，未包含在线漫画源脚本。\n'
             '你的收藏夹与阅读历史已完整导入，请在“更多 -> 漫画源”中一键添加对应在线源即可直接阅读。',
           ),

@@ -217,7 +217,7 @@ class _ImportBackupState extends State<_ImportBackup>
       context.to(() => const MainPage());
       final route = ModalRoute.of(context);
       Future.delayed(const Duration(milliseconds: 500), () {
-        if (route != null && route.isActive) {
+        if (mounted && route != null && route.isActive) {
           Navigator.of(context).removeRoute(route);
         }
       });
