@@ -79,7 +79,7 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
       - name: Build release APKs
-        run: flutter build apk --release
+        run: flutter build apk --release --android-skip-build-dependency-validation
       - name: Generate SHA256 checksums
         run: |
           mkdir -p dist-android
@@ -97,6 +97,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Ensure unzip is available for flutter-action on Windows
+        shell: pwsh
+        run: choco install unzip -y --no-progress
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
