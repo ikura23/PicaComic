@@ -244,9 +244,13 @@ class _HistoryPageState extends State<HistoryPage> {
     }
 
     return Scaffold(
-      body: SmoothCustomScrollView(
+      body: AppScrollBar(
         controller: _scrollController,
-        slivers: [
+        topPadding: MediaQuery.of(context).padding.top + 56,
+        child: SmoothCustomScrollView(
+          key: const PageStorageKey('history_page_scroll'),
+          controller: _scrollController,
+          slivers: [
           SliverAppbar(
             title: buildTitle() ?? Text("${"历史记录".tl}(${comics.length})"),
             actions: [
@@ -347,6 +351,7 @@ class _HistoryPageState extends State<HistoryPage> {
                 EdgeInsets.only(top: MediaQuery.of(context).padding.bottom),
           )
         ],
+        ),
       ),
     );
   }

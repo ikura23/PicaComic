@@ -501,9 +501,12 @@ class _DownloadPageState extends State<DownloadPage> {
     }
   }
 
+  final ScrollController _scrollController = ScrollController();
+
   @override
   void dispose() {
     _route?.animation?.removeStatusListener(_handleStatusChange);
+    _scrollController.dispose();
     logic.disposeSearchController();
     super.dispose();
   }
@@ -564,8 +567,13 @@ class _DownloadPageState extends State<DownloadPage> {
             }
             return Scaffold(
               floatingActionButton: buildFAB(context, logic),
-              body: SmoothCustomScrollView(
-                slivers: [
+              body: AppScrollBar(
+                controller: _scrollController,
+                topPadding: MediaQuery.of(context).padding.top + 56,
+                child: SmoothCustomScrollView(
+                  key: const PageStorageKey('download_page_scroll'),
+                  controller: _scrollController,
+                  slivers: [
                   buildAppbar(context, logic),
                   if (logic.isPaginationMode)
                     SliverToBoxAdapter(
@@ -769,6 +777,7 @@ class _DownloadPageState extends State<DownloadPage> {
                       ).paddingVertical(8).paddingHorizontal(16),
                     ),
                 ],
+                ),
               ),
             );
           }
@@ -1209,15 +1218,51 @@ class _DownloadPageState extends State<DownloadPage> {
       message: "Downloading",
     );
     var dio = logDio();
-    try {
-      await dio.download(
-        "https://raw.githubusercontent.com/ikura23/PicaComic/master/fonts/NotoSansSC-Regular.ttf",
-        "${App.dataPath}/font.ttf",
-        cancelToken: cancelToken,
-      );
-    } catch (e) {
-      showToast(message: "下载失败".tl);
-      controller.close();
+    const fontMirrors = <String>[
+      "https://cdn.jsdelivr.net/gh/ikura23/PicaComic@master/fonts/NotoSansSC-Regular.ttf",
+      "https://fastly.jsdelivr.net/gh/ikura23/PicaComic@master/fonts/NotoSansSC-Regular.ttf",
+      "https://raw.githubusercontent.com/ikura23/PicaComic/master/fonts/NotoSansSC-Regular.ttf",
+    ];
+    final targetPath = "${App.dataPath}/font.ttf";
+    final partPath = "$targetPath.part";
+    bool success = false;
+    for (final url in fontMirrors) {
+      if (canceled) break;
+      try {
+        final partFile = File(partPath);
+        if (partFile.existsSync()) {
+          partFile.deleteSync();
+        }
+        await dio.download(
+          url,
+          partPath,
+          cancelToken: cancelToken,
+        );
+        if (canceled) break;
+        if (partFile.existsSync() && partFile.lengthSync() > 1024 * 100) {
+          final targetFile = File(targetPath);
+          if (targetFile.existsSync()) {
+            targetFile.deleteSync();
+          }
+          partFile.renameSync(targetPath);
+          success = true;
+          break;
+        }
+      } catch (_) {
+        // 尝试下一个镜像源
+      }
+    }
+    if (!success) {
+      final partFile = File(partPath);
+      if (partFile.existsSync()) {
+        try {
+          partFile.deleteSync();
+        } catch (_) {}
+      }
+      if (!canceled) {
+        showToast(message: "下载失败".tl);
+        controller.close();
+      }
       return;
     }
     if (!canceled) {

@@ -72,9 +72,20 @@ extension _CachedNetwork on CachedNetwork {
   }
 }
 
+bool _looksLikeGzip(Uint8List bytes) =>
+    bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b;
+
+bool _looksLikeZlib(Uint8List bytes) =>
+    bytes.length >= 2 &&
+    bytes[0] == 0x78 &&
+    (bytes[1] == 0x01 ||
+        bytes[1] == 0x5e ||
+        bytes[1] == 0x9c ||
+        bytes[1] == 0xda);
+
 Uint8List _decodeJmResponseBytes(Uint8List data, Headers headers) {
   final encodingHeader = headers.value(Headers.contentEncodingHeader);
-  if (encodingHeader == null || encodingHeader.isEmpty) {
+  if (encodingHeader == null || encodingHeader.isEmpty || data.isEmpty) {
     return data;
   }
   var decoded = data;
@@ -85,8 +96,16 @@ Uint8List _decodeJmResponseBytes(Uint8List data, Headers headers) {
     }
     try {
       if (normalized == "gzip" || normalized == "x-gzip") {
+        // dart:io HttpClient 默认 autoUncompress=true，响应体可能已提前解压，
+        // 仅在字节流确实以 gzip 魔数开头时才二次解压，避免误报 FormatException。
+        if (!_looksLikeGzip(decoded)) {
+          continue;
+        }
         decoded = Uint8List.fromList(GZipCodec().decode(decoded));
       } else if (normalized == "deflate") {
+        if (!_looksLikeZlib(decoded)) {
+          continue;
+        }
         decoded = Uint8List.fromList(ZLibCodec().decode(decoded));
       }
     } catch (e, s) {

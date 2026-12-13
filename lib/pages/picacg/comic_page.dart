@@ -295,6 +295,7 @@ void _downloadComic(
       showToast(message: "已加入下载队列".tl);
     },
     downloaded,
+    readEps: HistoryManager().findSync(comic.id)?.readEpisode ?? const <int>{},
   );
   if (UiMode.m1(App.globalContext!)) {
     showModalBottomSheet(

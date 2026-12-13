@@ -101,8 +101,7 @@ class _PicacgSettingsState extends State<PicacgSettings> {
         ListTile(
           leading: const Icon(Icons.today),
           title: Text("自动打卡".tl),
-          subtitle:
-              supportsWorkmanager ? Text("APP启动或是距离上次打卡间隔一天时执行".tl) : Text("启动时执行".tl),
+          subtitle: const Text("启动时每日自动静默打卡，不弹窗打扰"),
           onTap: () {},
           trailing: AdaptiveSwitch(
             value: punchIn,

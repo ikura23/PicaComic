@@ -693,12 +693,13 @@ class ComicReadingPage extends StatelessWidget {
 
   /// Used when [ComicReadingPageLogic.readingMethod] is [ReadingMethod.topToBottomContinuously].
   ///
-  /// Select a image form screen, to share or download
+  /// 带真实缩略图预览的单图选择对话框（用于分享 / 收藏单图）。
   Future<int?> selectImage() async {
     var logic = StateController.find<ComicReadingPageLogic>();
     var items = logic.itemScrollListener.itemPositions.value
         .where((item) => item.index < logic.urls.length)
-        .toList();
+        .toList()
+      ..sort((a, b) => a.index.compareTo(b.index));
     if (items.isEmpty) {
       return null;
     }
@@ -706,34 +707,264 @@ class ComicReadingPage extends StatelessWidget {
       return items[0].index;
     }
     int? res;
-    await showDialog(
-        context: App.globalContext!,
-        builder: (context) {
-          return SimpleDialog(
-            title: Text("选择屏幕上的图片".tl),
-            children: [
-              ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: 400,
+    await showModalBottomSheet<void>(
+      context: App.globalContext!,
+      showDragHandle: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (context) {
+        return SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(context).size.height * 0.65,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                  child: Text(
+                    "选择屏幕上的图片".tl,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                ),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    itemCount: items.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 8),
+                    itemBuilder: (context, i) {
+                      final idx = items[i].index;
+                      return _ReaderImagePreviewTile(
+                        pageIndex: idx,
+                        fileFuture: _getFileFromStream(
+                          readingData.loadImage(
+                              logic.order, idx, logic.urls[idx]),
+                        ),
+                        onTap: () {
+                          res = idx;
+                          Navigator.of(context).pop();
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    return res;
+  }
+
+  /// 条漫模式带缩略图预览的多选保存（支持单张、多张逐张保存、以及多张自动纵向拼接长图保存）。
+  Future<void> _selectAndSaveImagesWebtoon(ComicReadingPageLogic logic) async {
+    final visibleIndices = logic.itemScrollListener.itemPositions.value
+        .where((item) => item.index < logic.urls.length)
+        .map((e) => e.index)
+        .toList()
+      ..sort();
+    if (visibleIndices.isEmpty) {
+      final fallback = (logic.index - 1).clamp(0, logic.urls.length - 1);
+      visibleIndices.add(fallback);
+    }
+
+    // 扩展当前屏前后各 2 页，方便条漫跨页连选拼接
+    final startIdx = (visibleIndices.first - 2).clamp(0, logic.urls.length - 1);
+    final endIdx = (visibleIndices.last + 2).clamp(0, logic.urls.length - 1);
+    final candidateIndices = [
+      for (int idx = startIdx; idx <= endIdx; idx++) idx,
+    ];
+    final selected = <int>{visibleIndices.first};
+    final fileFutures = <int, Future<File>>{
+      for (final idx in candidateIndices)
+        idx: _getFileFromStream(
+          readingData.loadImage(logic.order, idx, logic.urls[idx]),
+        ),
+    };
+
+    String? action;
+    await showModalBottomSheet<void>(
+      context: App.globalContext!,
+      isScrollControlled: true,
+      showDragHandle: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetCtx) {
+        final cs = Theme.of(sheetCtx).colorScheme;
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            final sortedSelected = selected.toList()..sort();
+            return SafeArea(
+              top: false,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(context).size.height * 0.78,
                 ),
                 child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (var item in items)
-                      ListTile(
-                        title: Text((item.index + 1).toString()),
-                        onTap: () {
-                          res = item.index;
-                          App.globalBack();
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 16, 8),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              "预览选图保存（已选 ${selected.length} 张）",
+                              style: Theme.of(context).textTheme.titleMedium,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () {
+                              setModalState(() {
+                                if (selected.length == visibleIndices.length &&
+                                    visibleIndices.every(selected.contains)) {
+                                  selected.clear();
+                                } else {
+                                  selected
+                                    ..clear()
+                                    ..addAll(visibleIndices);
+                                }
+                              });
+                            },
+                            child: const Text("全选当前屏"),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Divider(height: 1),
+                    Flexible(
+                      child: ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+                        itemCount: candidateIndices.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 8),
+                        itemBuilder: (context, i) {
+                          final idx = candidateIndices[i];
+                          final isSelected = selected.contains(idx);
+                          final isOnScreen = visibleIndices.contains(idx);
+                          return _ReaderImagePreviewTile(
+                            pageIndex: idx,
+                            fileFuture: fileFutures[idx]!,
+                            selected: isSelected,
+                            badgeText: isOnScreen ? "当前屏" : "邻近页",
+                            onTap: () {
+                              setModalState(() {
+                                if (isSelected) {
+                                  selected.remove(idx);
+                                } else {
+                                  selected.add(idx);
+                                }
+                              });
+                            },
+                          );
                         },
-                        trailing: const Icon(Icons.arrow_right),
-                      )
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                      decoration: BoxDecoration(
+                        border: Border(
+                          top: BorderSide(color: cs.outlineVariant),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton(
+                              onPressed: sortedSelected.isEmpty
+                                  ? null
+                                  : () {
+                                      action = 'single';
+                                      Navigator.of(sheetCtx).pop();
+                                    },
+                              child: Text(
+                                sortedSelected.length > 1
+                                    ? "逐张保存 (${sortedSelected.length})"
+                                    : "保存图片",
+                              ),
+                            ),
+                          ),
+                          if (sortedSelected.length >= 2) ...[
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: FilledButton(
+                                onPressed: () {
+                                  action = 'stitch';
+                                  Navigator.of(sheetCtx).pop();
+                                },
+                                child: Text("拼接长图 (${sortedSelected.length})"),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
                   ],
                 ),
-              )
-            ],
-          );
-        });
-    return res;
+              ),
+            );
+          },
+        );
+      },
+    );
+
+    final chosen = selected.toList()..sort();
+    if (action == null || chosen.isEmpty) return;
+
+    if (action == 'single') {
+      int ok = 0;
+      for (final idx in chosen) {
+        try {
+          final file = await fileFutures[idx]!;
+          if (await saveImage(file, showSuccessToast: chosen.length == 1)) {
+            ok++;
+          }
+        } catch (_) {}
+      }
+      if (chosen.length > 1) {
+        showToast(message: "已保存 $ok / ${chosen.length} 张图片");
+      }
+    } else if (action == 'stitch') {
+      final controller = showLoadingDialog(
+        App.globalContext!,
+        barrierDismissible: false,
+        allowCancel: false,
+        message: "正在拼接长图...",
+      );
+      try {
+        final paths = <String>[];
+        for (final idx in chosen) {
+          final file = await fileFutures[idx]!;
+          paths.add(file.path);
+        }
+        final stitched = await stitchImageFilesVertically(paths);
+        controller.close();
+        if (stitched == null) {
+          showToast(message: "拼接失败".tl);
+          return;
+        }
+        final saved = await saveImageBytes(
+          stitched,
+          suggestedName:
+              'pica_stitch_${chosen.first + 1}_${chosen.last + 1}.jpg',
+          showSuccessToast: false,
+        );
+        if (saved) {
+          showToast(message: "已拼接并保存长图");
+        }
+      } catch (e) {
+        controller.close();
+        showToast(message: "拼接失败: $e");
+      }
+    }
   }
 
   String getImageKey(int index) {
@@ -883,7 +1114,11 @@ class ComicReadingPage extends StatelessWidget {
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.download_outlined),
-                  title: Text("保存单张图片".tl),
+                  title: Text(
+                    logic.readingMethod == ReadingMethod.topToBottomContinuously
+                        ? "保存 / 拼接图片"
+                        : "保存单张图片".tl,
+                  ),
                   onTap: () {
                     Navigator.of(sheetCtx).pop();
                     saveCurrentImage();
@@ -926,17 +1161,123 @@ class ComicReadingPage extends StatelessWidget {
 
   void saveCurrentImage() async {
     var logic = StateController.find<ComicReadingPageLogic>();
-    int? index = logic.index - 1;
     if (logic.readingMethod == ReadingMethod.topToBottomContinuously) {
-      index = await selectImage();
-    }
-    if (index == null) {
+      await _selectAndSaveImagesWebtoon(logic);
       return;
     }
-
+    int index = (logic.index - 1).clamp(0, logic.urls.length - 1);
     var file = await _getFileFromStream(
         readingData.loadImage(logic.order, index, logic.urls[index]));
+    await saveImage(file);
+  }
+}
 
-    saveImage(file);
+/// 阅读器选图保存/分享用的带缩略图预览条目。
+class _ReaderImagePreviewTile extends StatelessWidget {
+  const _ReaderImagePreviewTile({
+    required this.pageIndex,
+    required this.fileFuture,
+    required this.onTap,
+    this.selected,
+    this.badgeText,
+  });
+
+  final int pageIndex;
+  final Future<File> fileFuture;
+  final VoidCallback onTap;
+  final bool? selected;
+  final String? badgeText;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final isSelected = selected ?? false;
+    return Material(
+      color: isSelected
+          ? cs.primaryContainer.withValues(alpha: 0.45)
+          : cs.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: isSelected
+              ? cs.primary
+              : cs.outlineVariant.withValues(alpha: 0.4),
+          width: isSelected ? 1.5 : 1,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Row(
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: SizedBox(
+                  width: 64,
+                  height: 84,
+                  child: FutureBuilder<File>(
+                    future: fileFuture,
+                    builder: (context, snapshot) {
+                      if (snapshot.hasData && snapshot.data!.existsSync()) {
+                        return Image.file(
+                          snapshot.data!,
+                          fit: BoxFit.cover,
+                          cacheWidth: 200,
+                          errorBuilder: (_, __, ___) => const Center(
+                            child: Icon(Icons.broken_image_outlined, size: 22),
+                          ),
+                        );
+                      }
+                      return Container(
+                        color: cs.surfaceContainerHighest,
+                        child: const Center(
+                          child: SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      "第 ${pageIndex + 1} 页",
+                      style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                    ),
+                    if (badgeText != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        badgeText!,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: cs.onSurfaceVariant,
+                            ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (selected != null)
+                Checkbox(
+                  value: isSelected,
+                  onChanged: (_) => onTap(),
+                )
+              else
+                const Icon(Icons.chevron_right),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }

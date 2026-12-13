@@ -81,7 +81,7 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
       - name: Build release APKs
-        run: flutter build apk --release
+        run: flutter build apk --release --split-debug-info=build/app/outputs/symbols
       - name: Generate SHA256 checksums
         run: |
           mkdir -p dist-android

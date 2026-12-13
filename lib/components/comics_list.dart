@@ -23,6 +23,14 @@ class ComicsPageLogic<T> extends StateController {
 
   bool showFloatingButton = true;
 
+  final ScrollController scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    scrollController.dispose();
+    super.dispose();
+  }
+
   void get(Future<Res<List<T>>> Function(int) getComics) async {
     if (loadingData) return;
     loadingData = true;
@@ -260,8 +268,14 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                   ],
                 );
               }
-              return SmoothCustomScrollView(
-                slivers: [
+              return AppScrollBar(
+                controller: logic.scrollController,
+                topPadding: MediaQuery.of(context).padding.top + 56,
+                bottomPadding: listBottomInset,
+                child: SmoothCustomScrollView(
+                  key: PageStorageKey('comics_list_${tag}_cont'),
+                  controller: logic.scrollController,
+                  slivers: [
                   if (title != null)
                     SliverAppbar(
                       title: Text(title!),
@@ -289,7 +303,8 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                         height: listBottomInset,
                       ),
                     )
-                ],
+                  ],
+                ),
               );
             } else {
               List<T> comics = [];
@@ -324,6 +339,7 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                 );
               }
               Widget body = SmoothCustomScrollView(
+                key: PageStorageKey('comics_list_${tag}_page_${logic.current}'),
                 slivers: [
                   if (title != null)
                     SliverAppbar(

@@ -547,6 +547,8 @@ String _normalizeEntryName(String name) {
             !name.startsWith('sqlite_') &&
             name != 'folder_sync' &&
             name != 'folder_order' &&
+            name != 'favorite_tombstones' &&
+            name != 'folder_tombstones' &&
             name != 'deleted_items')
         .toList();
     int totalComics = 0;

@@ -741,6 +741,11 @@ class LocalFavoriteTile extends ComicTile {
       showToast(message: "无效的漫画".tl);
       return;
     }
+    // 已下载的收藏漫画优先直接离线秒开，无需切去下载页翻找（长按菜单仍可查看在线详情）
+    if (DownloadManager().isExists(comic.toDownloadId())) {
+      read();
+      return;
+    }
     if (appdata.settings[60] == "0") {
       showInfo();
     } else {

@@ -480,8 +480,23 @@ class NaviPaneState extends State<NaviPane>
     return PageTransitionsTheme(builders: builders);
   }
 
+  final Map<int, Widget> _cachedPages = {};
+
   Widget buildMainViewContent() {
-    return widget.pageBuilder(currentPage);
+    // 懒加载保活已访问的主 Tab 页面，切换 Tab 或看漫返回时保留滚动位置与页面状态
+    final nextPage = widget.pageBuilder(currentPage);
+    final existing = _cachedPages[currentPage];
+    if (existing == null || existing.key != nextPage.key) {
+      _cachedPages[currentPage] = nextPage;
+    }
+    _cachedPages.removeWhere((k, _) => k < 0 || k >= widget.paneItems.length);
+    return IndexedStack(
+      index: currentPage,
+      children: [
+        for (int i = 0; i < widget.paneItems.length; i++)
+          _cachedPages[i] ?? const SizedBox.shrink(),
+      ],
+    );
   }
 
   Widget buildTop() {
@@ -1187,10 +1202,7 @@ class _NaviMainViewState extends State<_NaviMainView> {
         var shouldShowAppBar = state.controller.value < 2;
         var useLiquidGlassBottomBar =
             state.shouldUseLiquidGlassBottomNavigation;
-        final mainContent = AnimatedSwitcher(
-          duration: _fastAnimationDuration,
-          child: state.buildMainViewContent(),
-        );
+        final mainContent = state.buildMainViewContent();
         // Calculate left padding to account for the sidebar.
         // The Navigator now covers the full screen so that its Overlay
         // (used by GlassMenu) also covers the full screen. The content

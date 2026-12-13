@@ -67,6 +67,14 @@ android {
         versionCode flutterVersionCode.toInteger()
         versionName flutterVersionName
         multiDexEnabled true
+        resConfigs "zh-rCN", "zh-rTW", "en"
+    }
+
+    packaging {
+        jniLibs {
+            // 开启原生库压缩打包以大幅缩小 APK 下载体积（保留全部功能，含本地 AI 翻译）
+            useLegacyPackaging = true
+        }
     }
 
     signingConfigs {
@@ -82,6 +90,10 @@ android {
 
     buildTypes {
         release {
+            // 开启 R8 代码与资源压缩，瘦身 classes.dex 与无用资源
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             // 配置了 key.properties 时使用正式签名，否则回退 debug 签名便于 CI / 本地验证。
             signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
             applicationVariants.all { variant ->
@@ -105,6 +117,5 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
-    implementation 'com.google.android.gms:play-services-base:18.3.0'
     implementation "androidx.glance:glance-appwidget:1.1.1"
 }

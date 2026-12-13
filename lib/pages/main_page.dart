@@ -24,6 +24,7 @@ import 'history_page.dart';
 import 'pre_search_page.dart';
 import 'settings/settings_page.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/source_health_manager.dart';
 import 'me_page.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart';
@@ -206,27 +207,65 @@ class MainPageState extends State<MainPage> {
         const AllCategoryPage(),
       ];
 
-  void _login() {
-    network.updateProfile().then((res) {
+  static const _kPicacgLastPunchDateKey = 'picacg_last_punch_date';
+
+  String _todayDateKey() {
+    final now = DateTime.now();
+    final m = now.month.toString().padLeft(2, '0');
+    final d = now.day.toString().padLeft(2, '0');
+    return '${now.year}-$m-$d';
+  }
+
+  /// 哔咔开机自动静默打卡：每日最多触发一次，无论成功或网络异常均不弹窗打扰用户。
+  Future<void> _login() async {
+    if (appdata.settings[6] != "1") {
+      return;
+    }
+    if (network.token.isEmpty) {
+      return;
+    }
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final today = _todayDateKey();
+      if (prefs.getString(_kPicacgLastPunchDateKey) == today) {
+        return;
+      }
+      final res = await network.updateProfile();
       if (res.error) {
-        showToast(message: res.errorMessageWithoutNull);
-      } else {
-        //检查是否打卡
-        if (network.user?.isPunched == false && appdata.settings[6] == "1") {
-          if (supportsWorkmanager) {
-            runBackgroundService();
-          } else {
-            network.user?.isPunched = true;
-            network.punchIn().then((b) {
-              if (b) {
-                showToast(message: "打卡成功".tl);
-                network.user?.exp += 10;
-              }
-            });
-          }
+        LogManager.addLog(
+          LogLevel.info,
+          "PicacgPunchIn",
+          "Silent profile check skipped: ${res.errorMessageWithoutNull}",
+        );
+        return;
+      }
+      if (network.user?.isPunched == true) {
+        await prefs.setString(_kPicacgLastPunchDateKey, today);
+        return;
+      }
+      if (network.user?.isPunched == false) {
+        if (supportsWorkmanager) {
+          runBackgroundService();
+        }
+        final punched = await network.punchIn();
+        if (punched) {
+          network.user?.isPunched = true;
+          network.user?.exp += 10;
+          await prefs.setString(_kPicacgLastPunchDateKey, today);
+          LogManager.addLog(
+            LogLevel.info,
+            "PicacgPunchIn",
+            "Silent daily punch-in succeeded ($today).",
+          );
         }
       }
-    });
+    } catch (e) {
+      LogManager.addLog(
+        LogLevel.warning,
+        "PicacgPunchIn",
+        "Silent daily punch-in failed: $e",
+      );
+    }
   }
 
   void _checkUpdates() async {

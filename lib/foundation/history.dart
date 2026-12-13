@@ -12,6 +12,7 @@ import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/platform_utils.dart';
 import 'package:pica_comic/foundation/sqlite_connection.dart';
+import 'package:pica_comic/foundation/sync_merge.dart';
 import 'package:pica_comic/network/jm_network/jm_image.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/network/webdav.dart';
@@ -226,94 +227,62 @@ class HistoryManager {
       return;
     }
     try {
-      final imported = await DatabaseGateway.instance.isolateOp(file.path, (db) {
-        final tables = db
-            .select("SELECT name FROM sqlite_master WHERE type='table';")
-            .map((row) => row["name"] as String)
-            .toSet();
-        final histories = tables.contains("history")
-            ? db.select("""
-                select * from history
-                order by time DESC;
-              """).map((element) => History.fromRow(element)).toList()
-            : <History>[];
-        final images = <ImageFavorite>[];
-        if (tables.contains("image_favorites")) {
-          for (final e in db.select("select * from image_favorites;")) {
+      var images = <ImageFavorite>[];
+      if (_ensureDbAvailable()) {
+        final merged = await DatabaseGateway.instance
+            .isolateOp<({SyncMergeStats stats, List<ImageFavorite> images})>(
+          _dbPath,
+          (localDb) {
+            final remoteDb = sqlite3.open(file.path, mode: OpenMode.readOnly);
+            final extractedImages = <ImageFavorite>[];
             try {
-              final rawOther = e["other"];
-              final other = rawOther is String && rawOther.isNotEmpty
-                  ? jsonDecode(rawOther)
-                  : <String, dynamic>{};
-              images.add(ImageFavorite(
-                e["id"],
-                e["cover"],
-                e["title"],
-                e["ep"],
-                e["page"],
-                other is Map ? Map<String, dynamic>.from(other) : <String, dynamic>{},
-              ));
-            } catch (_) {
-              // 跳过单条损坏的旧版图片收藏，避免阻断整体历史迁移。
-            }
-          }
-        }
-        return (histories: histories, images: images);
-      });
-
-      final toInsert = <Map<String, dynamic>>[];
-      var skips = 0;
-      for (final history in imported.histories) {
-        if (findSync(history.target) == null) {
-          toInsert.add(history.toMap());
-        } else {
-          skips++;
-        }
-      }
-
-      if (toInsert.isNotEmpty && _ensureDbAvailable()) {
-        await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-          db.execute("BEGIN TRANSACTION;");
-          try {
-            final stmt = db.prepare("""
-              insert or ignore into history
-                (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page)
-              values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-            """);
-            try {
-              for (final item in toInsert) {
-                stmt.execute([
-                  item['target'],
-                  item['title'],
-                  item['subtitle'],
-                  item['cover'],
-                  item['time'],
-                  item['type'],
-                  item['ep'],
-                  item['page'],
-                  (item['readEpisode'] as List).join(','),
-                  item['max_page'],
-                ]);
+              final tables = remoteDb
+                  .select("SELECT name FROM sqlite_master WHERE type='table';")
+                  .map((row) => row["name"] as String)
+                  .toSet();
+              if (tables.contains("image_favorites")) {
+                for (final e
+                    in remoteDb.select("select * from image_favorites;")) {
+                  try {
+                    final rawOther = e["other"];
+                    final other = rawOther is String && rawOther.isNotEmpty
+                        ? jsonDecode(rawOther)
+                        : <String, dynamic>{};
+                    extractedImages.add(ImageFavorite(
+                      e["id"],
+                      e["cover"],
+                      e["title"],
+                      e["ep"],
+                      e["page"],
+                      other is Map
+                          ? Map<String, dynamic>.from(other)
+                          : <String, dynamic>{},
+                    ));
+                  } catch (_) {
+                    // 跳过单条损坏的旧版图片收藏，避免阻断整体历史迁移。
+                  }
+                }
               }
+              final stats = mergeHistoryDatabase(localDb, remoteDb);
+              return (stats: stats, images: extractedImages);
             } finally {
-              stmt.dispose();
+              remoteDb.dispose();
             }
-            db.execute("COMMIT;");
-          } catch (_) {
-            db.execute("ROLLBACK;");
-            rethrow;
-          }
-        });
-        saveData();
+          },
+        );
+        images = merged.images;
         await updateCache();
         _scheduleOhosWidgetHistorySync();
+        LogManager.addLog(
+          LogLevel.info,
+          "HistoryManager",
+          "merged history incrementally: ${merged.stats}",
+        );
       }
-      LogManager.addLog(LogLevel.info, "HistoryManager",
-          "merge history, skipped $skips, added ${toInsert.length}");
 
-      skips = 0;
+      var skips = 0;
       await ImageFavoriteManager.init();
-      for (final image in imported.images) {
+      for (final image in images) {
         if (ImageFavoriteManager.exist(image.id, image.ep, image.page)) {
           skips++;
         } else {
@@ -321,7 +290,7 @@ class HistoryManager {
         }
       }
       LogManager.addLog(LogLevel.info, "HistoryManager",
-          "merge favorite images, skipped $skips, added ${imported.images.length - skips}");
+          "merge favorite images, skipped $skips, added ${images.length - skips}");
     } finally {
       if (await file.exists()) {
         await file.delete();
@@ -350,6 +319,7 @@ class HistoryManager {
         if (res.every((row) => row["name"] != "max_page")) {
           db.execute("alter table history add column max_page int;");
         }
+        ensureHistoryTombstoneTable(db);
       });
       _dbAvailable = true;
       await updateCache();
@@ -385,7 +355,20 @@ class HistoryManager {
   }
 
   void saveData() async {
-    Webdav.uploadData();
+    Webdav.scheduleAutoUpload();
+  }
+
+  /// 查询当前历史删除墓碑数量，供防空库误上传保护使用。
+  Future<int> getTombstoneCount() async {
+    if (!_ensureDbAvailable()) return 0;
+    try {
+      return await DatabaseGateway.instance.isolateOp<int>(_dbPath, (db) {
+        ensureHistoryTombstoneTable(db);
+        return (db.select('SELECT COUNT(*) AS c FROM history_tombstones;').first['c'] as num?)?.toInt() ?? 0;
+      });
+    } catch (_) {
+      return 0;
+    }
   }
 
   /// add history. if exists, update time.
@@ -398,6 +381,7 @@ class HistoryManager {
     final item = newItem.toMap();
     final now = DateTime.now().millisecondsSinceEpoch;
     await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+      ensureHistoryTombstoneTable(db);
       final res = db.select(
         "select * from history where target == ?;",
         [item['target']],
@@ -424,6 +408,7 @@ class HistoryManager {
           [now, item['target']],
         );
       }
+      db.execute("delete from history_tombstones where target == ?;", [item['target']]);
     });
     saveData();
     await updateCache();
@@ -445,28 +430,71 @@ class HistoryManager {
       history.target,
     ];
     await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+      ensureHistoryTombstoneTable(db);
       db.execute("""
         update history
         set time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
         where target == ?;
       """, values);
+      db.execute("delete from history_tombstones where target == ?;", [history.target]);
     });
     if (updateMePage) {
       scheduleMicrotask(() {
         StateController.findOrNull(tag: "me_page_history")?.update();
       });
     }
+    saveData();
     await updateCache();
     _scheduleOhosWidgetHistorySync();
+  }
+
+  /// 批量将指定章节标记为已读或未读，并持久化与触发防抖同步。
+  Future<History> setEpisodesRead(
+    HistoryMixin model,
+    Iterable<int> episodes,
+    bool isRead,
+  ) async {
+    final history = await History.findOrCreate(model);
+    if (isRead) {
+      history.readEpisode.addAll(episodes);
+    } else {
+      history.readEpisode.removeAll(episodes);
+    }
+    await saveReadHistory(history);
+    return history;
   }
 
   Future<void> clearHistory() async {
     if (!_ensureDbAvailable()) {
       return;
     }
+    final deletedAt = DateTime.now().millisecondsSinceEpoch;
     await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-      db.execute("delete from history;");
+      ensureHistoryTombstoneTable(db);
+      db.execute('BEGIN TRANSACTION;');
+      try {
+        final targets = db
+            .select('select target from history;')
+            .map((r) => r['target'].toString())
+            .toList();
+        final stmt = db.prepare(
+          'insert or replace into history_tombstones (target, deleted_at) values (?, ?);',
+        );
+        try {
+          for (final target in targets) {
+            stmt.execute([target, deletedAt]);
+          }
+        } finally {
+          stmt.dispose();
+        }
+        db.execute("delete from history;");
+        db.execute('COMMIT;');
+      } catch (_) {
+        db.execute('ROLLBACK;');
+        rethrow;
+      }
     });
+    saveData();
     await updateCache();
     _scheduleOhosWidgetHistorySync();
   }
@@ -475,9 +503,16 @@ class HistoryManager {
     if (!_ensureDbAvailable()) {
       return;
     }
+    final deletedAt = DateTime.now().millisecondsSinceEpoch;
     await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+      ensureHistoryTombstoneTable(db);
       db.execute("delete from history where target == ?;", [id]);
+      db.execute(
+        "insert or replace into history_tombstones (target, deleted_at) values (?, ?);",
+        [id, deletedAt],
+      );
     });
+    saveData();
     await updateCache();
     _scheduleOhosWidgetHistorySync();
   }

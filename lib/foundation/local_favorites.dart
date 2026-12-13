@@ -8,6 +8,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/sqlite_connection.dart';
+import 'package:pica_comic/foundation/sync_merge.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/network/eh_network/eh_models.dart';
@@ -414,8 +415,8 @@ void _checkAndCreate(Database db) {
       );
     """);
   }
-  tables.remove('folder_sync');
-  tables.remove('folder_order');
+  ensureFavoriteTombstoneTables(db);
+  tables.removeWhere(kLocalFavoriteMetaTables.contains);
   if (tables.isEmpty) return;
   var testTable = tables.first;
   var res = db.select("""
@@ -455,8 +456,7 @@ void _checkAndCreate(Database db) {
 
 Map<String, dynamic> _readLocalFavoritesSnapshot(Database db) {
   final folders = _getTablesWithDB(db)
-    ..remove('folder_sync')
-    ..remove('folder_order');
+    ..removeWhere(kLocalFavoriteMetaTables.contains);
   final savedFolderOrder = <String, int>{
     for (final row in db.select("SELECT * FROM folder_order"))
       row['folder_name'] as String: row['order_value'] as int? ?? 0,
@@ -599,7 +599,21 @@ class LocalFavoritesManager {
   }
 
   Future<void> saveData() async {
-    Webdav.uploadData();
+    Webdav.scheduleAutoUpload();
+  }
+
+  /// 查询当前本地收藏墓碑总数，供防空库误上传保护使用。
+  Future<int> getTombstoneCount() async {
+    try {
+      return await DatabaseGateway.instance.isolateOp<int>(_dbPath, (db) {
+        ensureFavoriteTombstoneTables(db);
+        final c1 = (db.select('SELECT COUNT(*) AS c FROM favorite_tombstones;').first['c'] as num?)?.toInt() ?? 0;
+        final c2 = (db.select('SELECT COUNT(*) AS c FROM folder_tombstones;').first['c'] as num?)?.toInt() ?? 0;
+        return c1 + c2;
+      });
+    } catch (_) {
+      return 0;
+    }
   }
 
   /// read data from json file or temp db.
@@ -642,78 +656,48 @@ class LocalFavoritesManager {
       }
     } else if ((file = File("${App.dataPath}/local_favorite_temp.db"))
         .existsSync()) {
-      final imported = await DatabaseGateway.instance
-          .isolateOp<Map<String, dynamic>>(file.path, (db) {
-        final tables = _getTablesWithDB(db);
-        final hasFolderOrder = tables.contains('folder_order');
-        final folders = List<String>.from(tables)
-          ..remove('folder_sync')
-          ..remove('folder_order');
-        final tableFolders = List<String>.from(folders);
-        final folderToOrder = <String, int>{};
-        for (final folder in folders) {
-          if (!hasFolderOrder) {
-            folderToOrder[folder] = 0;
-            continue;
-          }
-          final rows = db.select("""
-            select * from folder_order
-            where folder_name == ?;
-          """, [folder]);
-          folderToOrder[folder] =
-              rows.isEmpty ? 0 : rows.first["order_value"] as int? ?? 0;
-        }
-        folders.sort((a, b) => folderToOrder[a]! - folderToOrder[b]!);
-        final comics = <Map<String, dynamic>>[];
-        final counts = <String, int>{};
-        for (final folder in folders) {
-          final rows = db.select('select * from "$folder";');
-          counts[folder] = rows.length;
-          for (final row in rows) {
-            comics.add({'folder': folder, 'comic': _rowToMap(row)});
-          }
-        }
-        return {
-          'tableFolders': tableFolders,
-          'hasFolderOrder': hasFolderOrder,
-          'comics': comics,
-          'counts': counts,
-        };
-      });
-
-      LogManager.addLog(LogLevel.info, "LocalFavoritesManager.readData",
-          "read folders from local database ${imported['tableFolders']}");
-      if (imported['hasFolderOrder'] == false) {
-        LogManager.addLog(LogLevel.info, "LocalFavoritesManager.readData",
-            "temp local favorites db has no folder_order table, fallback to default order");
-      }
-      final counts = imported['counts'] as Map<String, dynamic>;
-      for (final entry in counts.entries) {
-        LogManager.addLog(LogLevel.info, "LocalFavoritesManager.readData",
-            "read ${entry.key} gets ${entry.value} comics");
-      }
-      final res = imported['comics'] as List;
-      var skips = 0;
-      for (final item in res) {
-        final data = item as Map<String, dynamic>;
-        final folder = data['folder'] as String;
-        final comic =
-            FavoriteItem.fromMap(data['comic'] as Map<String, dynamic>);
-        if (!folderNames.contains(folder)) {
-          createFolder(folder);
-        }
-        if (!comicExists(folder, comic.target, comic.type.key)) {
-          addComic(folder, comic);
-          LogManager.addLog(LogLevel.info, "LocalFavoritesManager",
-              "add comic ${comic.target} to $folder");
-        } else {
-          skips++;
-        }
-      }
-      LogManager.addLog(LogLevel.info, "LocalFavoritesManager",
-          "skipped $skips comics, total ${res.length}");
       await _lastWrite;
-      file.deleteSync();
+      try {
+        final stats = await DatabaseGateway.instance.isolateOp<SyncMergeStats>(
+          _dbPath,
+          (localDb) {
+            final remoteDb = sqlite3.open(file.path, mode: OpenMode.readOnly);
+            try {
+              return mergeLocalFavoritesDatabase(localDb, remoteDb);
+            } finally {
+              remoteDb.dispose();
+            }
+          },
+        );
+        final snapshot = await DatabaseGateway.instance.isolateOp(
+          _dbPath,
+          _readLocalFavoritesSnapshot,
+        );
+        _folderNames = List<String>.from(snapshot['folders'] as List);
+        _comics = {
+          for (final entry in (snapshot['comics'] as Map).entries)
+            entry.key as String: List<Map<String, dynamic>>.from(
+              (entry.value as List)
+                  .map((e) => Map<String, dynamic>.from(e as Map)),
+            ),
+        };
+        _folderOrder = Map<String, int>.from(snapshot['folderOrder'] as Map);
+        _folderSync = List<Map<String, dynamic>>.from(
+          (snapshot['folderSync'] as List)
+              .map((e) => Map<String, dynamic>.from(e as Map)),
+        );
+        _modifiedAfterLastCache = true;
+        updateUI();
+        LogManager.addLog(
+          LogLevel.info,
+          "LocalFavoritesManager.readData",
+          "merged local favorites incrementally: $stats",
+        );
+      } finally {
+        if (file.existsSync()) {
+          file.deleteSync();
+        }
+      }
     } else {
       LogManager.addLog(LogLevel.info, "LocalFavoritesManager",
           "no local favorites db file found");
@@ -985,10 +969,19 @@ class LocalFavoritesManager {
     ];
     _runBackground(
       DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+        ensureFavoriteTombstoneTables(db);
         db.execute("""
           insert into "$folder" (target, name, author, type, tags, cover_path, time, display_order)
           values (?, ?, ?, ?, ?, ?, ?, ?);
         """, values);
+        db.execute(
+          'delete from favorite_tombstones where folder = ? and target = ? and type = ?;',
+          [folder, row['target'], row['type'].toString()],
+        );
+        db.execute(
+          'delete from folder_tombstones where folder = ?;',
+          [folder],
+        );
       }),
       upload: true,
     );
@@ -1049,14 +1042,23 @@ class LocalFavoritesManager {
     _comics.remove(name);
     _folderNames.remove(name);
     _folderSync.removeWhere((row) => row['folder_name'] == name);
-    _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-      db.execute("""
-        delete from folder_sync where folder_name == ?;
-      """, [name]);
-      db.execute("""
-        drop table "$name";
-      """);
-    }));
+    final deletedAt = DateTime.now().millisecondsSinceEpoch;
+    _runBackground(
+      DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+        ensureFavoriteTombstoneTables(db);
+        db.execute("""
+          delete from folder_sync where folder_name == ?;
+        """, [name]);
+        db.execute("""
+          drop table if exists "$name";
+        """);
+        db.execute("""
+          insert or replace into folder_tombstones (folder, deleted_at)
+          values (?, ?);
+        """, [name, deletedAt]);
+      }),
+      upload: true,
+    );
   }
 
   void checkAndDeleteCover(FavoriteItem item) async {
@@ -1078,12 +1080,20 @@ class LocalFavoritesManager {
     final keys = type._compatibleKeys;
     rows.removeWhere(
         (row) => row['target'] == target && keys.contains(row['type']));
+    final deletedAt = DateTime.now().millisecondsSinceEpoch;
     _runBackground(
       DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+        ensureFavoriteTombstoneTables(db);
         db.execute("""
           delete from "$folder"
           where target == ? and type in (${List.filled(keys.length, '?').join(',')});
         """, [target, ...keys]);
+        for (final key in keys) {
+          db.execute("""
+            insert or replace into favorite_tombstones (folder, target, type, deleted_at)
+            values (?, ?, ?, ?);
+          """, [folder, target, key.toString(), deletedAt]);
+        }
       }),
       upload: true,
     );

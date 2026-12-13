@@ -106,6 +106,7 @@ class AppScrollBar extends StatefulWidget {
     required this.controller,
     required this.child,
     this.topPadding = 0,
+    this.bottomPadding = 0,
   });
 
   final ScrollController controller;
@@ -113,6 +114,8 @@ class AppScrollBar extends StatefulWidget {
   final Widget child;
 
   final double topPadding;
+
+  final double bottomPadding;
 
   @override
   State<AppScrollBar> createState() => _AppScrollBarState();
@@ -127,11 +130,13 @@ class _AppScrollBarState extends State<AppScrollBar> {
 
   double viewHeight = 0;
 
-  final _scrollIndicatorSize = App.isDesktop ? 36.0 : 54.0;
+  final _scrollIndicatorSize = App.isDesktop ? 44.0 : 56.0;
+  static const double _edgeTouchWidth = 32.0;
 
   late final VerticalDragGestureRecognizer _dragGestureRecognizer;
 
   bool _isVisible = false;
+  bool _isDragging = false;
   Timer? _hideTimer;
   DateTime _lastActivityAt = DateTime.now();
   static const _hideDuration = Duration(seconds: 2);
@@ -148,11 +153,20 @@ class _AppScrollBarState extends State<AppScrollBar> {
     _scrollController.addListener(onChanged);
     Future.microtask(onChanged);
     _dragGestureRecognizer = VerticalDragGestureRecognizer()
-      ..onUpdate = onUpdate
       ..onStart = (_) {
+        _isDragging = true;
         _showScrollbar(holdOpen: true);
+        _thumbSignal.notify();
       }
+      ..onUpdate = onUpdate
       ..onEnd = (_) {
+        _isDragging = false;
+        _thumbSignal.notify();
+        _scheduleHide();
+      }
+      ..onCancel = () {
+        _isDragging = false;
+        _thumbSignal.notify();
         _scheduleHide();
       };
   }
@@ -184,13 +198,14 @@ class _AppScrollBarState extends State<AppScrollBar> {
   /// when it fires, instead of being cancelled and re-created on every scroll
   /// tick.
   void _scheduleHide() {
+    if (_isDragging) return;
     _lastActivityAt = DateTime.now();
     _hideTimer ??= Timer(_hideDuration, _onHideTimeout);
   }
 
   void _onHideTimeout() {
     _hideTimer = null;
-    if (!mounted) return;
+    if (!mounted || _isDragging) return;
     final idle = DateTime.now().difference(_lastActivityAt);
     if (idle < _hideDuration) {
       _hideTimer = Timer(_hideDuration - idle, _onHideTimeout);
@@ -203,15 +218,34 @@ class _AppScrollBarState extends State<AppScrollBar> {
     }
   }
 
+  void _syncMetricsFromController() {
+    if (_scrollController.positions.isEmpty) return;
+    final pos = _scrollController.position;
+    minExtent = pos.minScrollExtent;
+    maxExtent = pos.maxScrollExtent;
+    position = pos.pixels;
+  }
+
+  void _jumpToTrackDy(double localDy) {
+    _syncMetricsFromController();
+    final trackHeight = viewHeight - _scrollIndicatorSize;
+    if (maxExtent - minExtent <= 0 || trackHeight <= 0) return;
+    final ratio = ((localDy - _scrollIndicatorSize / 2) / trackHeight)
+        .clamp(0.0, 1.0);
+    final target = minExtent + ratio * (maxExtent - minExtent);
+    _scrollController.jumpTo(target.clamp(minExtent, maxExtent));
+  }
+
   void onUpdate(DragUpdateDetails details) {
+    _syncMetricsFromController();
+    final trackHeight = viewHeight - _scrollIndicatorSize;
     if (maxExtent - minExtent <= 0 ||
-        viewHeight == 0 ||
+        trackHeight <= 0 ||
         details.primaryDelta == null) {
       return;
     }
     var offset = details.primaryDelta!;
-    var positionOffset =
-        offset / (viewHeight - _scrollIndicatorSize) * (maxExtent - minExtent);
+    var positionOffset = offset / trackHeight * (maxExtent - minExtent);
     _scrollController.jumpTo(
       (position + positionOffset).clamp(minExtent, maxExtent),
     );
@@ -219,76 +253,104 @@ class _AppScrollBarState extends State<AppScrollBar> {
 
   void onChanged() {
     if (_scrollController.positions.isEmpty) return;
-    var position = _scrollController.position;
+    var pos = _scrollController.position;
 
-    if (position.minScrollExtent == minExtent &&
-        position.maxScrollExtent == maxExtent &&
-        position.pixels == this.position) {
+    if (pos.minScrollExtent == minExtent &&
+        pos.maxScrollExtent == maxExtent &&
+        pos.pixels == position) {
       return;
     }
-    minExtent = position.minScrollExtent;
-    maxExtent = position.maxScrollExtent;
-    this.position = position.pixels;
+    minExtent = pos.minScrollExtent;
+    maxExtent = pos.maxScrollExtent;
+    position = pos.pixels;
 
     _thumbSignal.notify();
-    _showScrollbar();
-    _scheduleHide();
+    if (maxExtent - minExtent > 80) {
+      _showScrollbar();
+      _scheduleHide();
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constrains) {
-        var height = constrains.maxHeight - widget.topPadding;
+        final effectiveBottom =
+            widget.bottomPadding + MediaQuery.of(context).padding.bottom;
+        var height =
+            (constrains.maxHeight - widget.topPadding - effectiveBottom)
+                .clamp(0.0, double.infinity);
         viewHeight = height;
         return Stack(
           children: [
             Positioned.fill(child: widget.child),
+            // 右侧全高度边缘拖拽热区：无需先慢滑出滑块即可直接按住右侧快速定位
+            if (height > _scrollIndicatorSize)
+              Positioned(
+                top: widget.topPadding,
+                bottom: effectiveBottom,
+                right: 0,
+                width: _edgeTouchWidth,
+                child: Listener(
+                  behavior: HitTestBehavior.translucent,
+                  onPointerDown: (event) {
+                    _syncMetricsFromController();
+                    if (maxExtent - minExtent <= 80) return;
+                    // 若点击位置距离滑块较远，直接平滑定位到指尖处再进入拖动
+                    final trackHeight = height - _scrollIndicatorSize;
+                    if (trackHeight > 0) {
+                      final thumbTop = (position - minExtent) /
+                          (maxExtent - minExtent) *
+                          trackHeight;
+                      final dy = event.localPosition.dy;
+                      if (dy < thumbTop - 12 ||
+                          dy > thumbTop + _scrollIndicatorSize + 12) {
+                        _jumpToTrackDy(dy);
+                      }
+                    }
+                    _dragGestureRecognizer.addPointer(event);
+                  },
+                  child: const SizedBox.expand(),
+                ),
+              ),
             ListenableBuilder(
               listenable: _thumbSignal,
               builder: (context, _) {
                 var scrollHeight = (maxExtent - minExtent);
-                var top = scrollHeight == 0
-                    ? 0.0
-                    : (position - minExtent) /
-                          scrollHeight *
-                          (height - _scrollIndicatorSize);
+                if (scrollHeight <= 80 || height <= _scrollIndicatorSize) {
+                  return const SizedBox.shrink();
+                }
+                var top = ((position - minExtent) /
+                        scrollHeight *
+                        (height - _scrollIndicatorSize))
+                    .clamp(0.0, height - _scrollIndicatorSize);
+                final scheme = context.colorScheme;
+                final thumbWidth = _isDragging ? 10.0 : 6.0;
                 return Positioned(
                   top: top + widget.topPadding,
-                  right: 0,
-                  child: AnimatedOpacity(
-                    opacity: _isVisible ? 1.0 : 0.0,
-                    duration: const Duration(milliseconds: 200),
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      onEnter: (_) => _showScrollbar(holdOpen: true),
-                      onExit: (_) => _scheduleHide(),
-                      child: Listener(
-                        behavior: HitTestBehavior.translucent,
-                        onPointerDown: (event) {
-                          // A faded-out thumb still hit-tests, so without this
-                          // it would fight page gestures (reorder handles,
-                          // swipe actions) for drags near the right edge.
-                          if (!_isVisible) return;
-                          _dragGestureRecognizer.addPointer(event);
-                        },
-                        child: SizedBox(
-                          width: _scrollIndicatorSize / 2,
-                          height: _scrollIndicatorSize,
-                          child: CustomPaint(
-                            painter: _ScrollIndicatorPainter(
-                              backgroundColor: context.colorScheme.surface,
-                              shadowColor: context.colorScheme.shadow,
-                            ),
-                            child: Column(
-                              children: [
-                                const Spacer(),
-                                Icon(Icons.arrow_drop_up, size: 18),
-                                Icon(Icons.arrow_drop_down, size: 18),
-                                const Spacer(),
-                              ],
-                            ).paddingLeft(4),
-                          ),
+                  right: 3,
+                  child: IgnorePointer(
+                    child: AnimatedOpacity(
+                      opacity: (_isVisible || _isDragging) ? 1.0 : 0.0,
+                      duration: const Duration(milliseconds: 180),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 120),
+                        width: thumbWidth,
+                        height: _scrollIndicatorSize,
+                        decoration: BoxDecoration(
+                          color: _isDragging
+                              ? scheme.primary.withValues(alpha: 0.92)
+                              : scheme.onSurfaceVariant.withValues(alpha: 0.45),
+                          borderRadius: BorderRadius.circular(thumbWidth),
+                          boxShadow: _isDragging
+                              ? [
+                                  BoxShadow(
+                                    color: scheme.shadow.withValues(alpha: 0.2),
+                                    blurRadius: 6,
+                                    offset: const Offset(0, 2),
+                                  ),
+                                ]
+                              : null,
                         ),
                       ),
                     ),
@@ -307,41 +369,6 @@ class _AppScrollBarState extends State<AppScrollBar> {
 /// public repaint signal for a scoped [ListenableBuilder].
 class _RepaintSignal extends ChangeNotifier {
   void notify() => notifyListeners();
-}
-
-class _ScrollIndicatorPainter extends CustomPainter {
-  final Color backgroundColor;
-
-  final Color shadowColor;
-
-  const _ScrollIndicatorPainter({
-    required this.backgroundColor,
-    required this.shadowColor,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    var path = Path()
-      ..moveTo(size.width, 0)
-      ..lineTo(size.width, size.height)
-      ..arcToPoint(Offset(size.width, 0), radius: Radius.circular(size.width));
-    canvas.drawShadow(path, shadowColor, 2, true);
-    var backgroundPaint = Paint()
-      ..color = backgroundColor
-      ..style = PaintingStyle.fill;
-    path = Path()
-      ..moveTo(size.width, 0)
-      ..lineTo(size.width, size.height)
-      ..arcToPoint(Offset(size.width, 0), radius: Radius.circular(size.width));
-    canvas.drawPath(path, backgroundPaint);
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) {
-    return oldDelegate is! _ScrollIndicatorPainter ||
-        oldDelegate.backgroundColor != backgroundColor ||
-        oldDelegate.shadowColor != shadowColor;
-  }
 }
 
 /// A [SelectableText] that never scrolls independently, even when content

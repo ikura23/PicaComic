@@ -270,6 +270,9 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
         return;
       }
     }
+    final readEps = _logic.history?.readEpisode ??
+        HistoryManager().findSync(id)?.readEpisode ??
+        const <int>{};
     if (UiMode.m1(App.globalContext!)) {
       showModalBottomSheet(
           context: App.globalContext!,
@@ -278,7 +281,7 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
               DownloadManager().addCustomDownload(data!, selectedEps);
               App.globalBack();
               showToast(message: "已加入下载队列".tl);
-            }, downloaded, chapters: data!.chapters);
+            }, downloaded, chapters: data!.chapters, readEps: readEps);
           });
     } else {
       showSideBar(
@@ -287,7 +290,7 @@ class _ComicPageImpl extends BaseComicPage<ComicInfoData> {
             DownloadManager().addCustomDownload(data!, selectedEps);
             App.globalBack();
             showToast(message: "已加入下载队列".tl);
-          }, downloaded, chapters: data!.chapters));
+          }, downloaded, chapters: data!.chapters, readEps: readEps));
     }
   }
 
@@ -1166,6 +1169,8 @@ class ComicPageLogic<T extends Object> extends StateController {
   int selectedGroupIndex = 0;
   int colorIndex = 0;
   bool? favoriteOnPlatform;
+  bool selectingReadEps = false;
+  final Set<int> selectedReadEps = {};
 
   void get(Future<Res<T>> Function() loadData,
       Future<bool> Function(T) loadFavorite, String Function() getId) async {
@@ -2509,6 +2514,23 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
                 ),
           const Spacer(),
           Tooltip(
+            message: _logic.selectingReadEps ? "完成" : "批量标记已读",
+            child: enableLiquidGlassUi
+                ? GlassIconActionButton(
+                    icon: _logic.selectingReadEps
+                        ? Icons.check
+                        : Icons.checklist,
+                    tooltip: _logic.selectingReadEps ? "完成" : "批量标记已读",
+                    onTap: _toggleBatchReadMode,
+                  )
+                : IconButton(
+                    icon: Icon(_logic.selectingReadEps
+                        ? Icons.check
+                        : Icons.checklist),
+                    onPressed: _toggleBatchReadMode,
+                  ),
+          ),
+          Tooltip(
             message: "排序".tl,
             child: enableLiquidGlassUi
                 ? GlassIconActionButton(
@@ -2531,6 +2553,14 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
       ),
     );
 
+    if (_logic.selectingReadEps) {
+      yield _buildBatchReadToolbar(
+        context,
+        colorScheme,
+        List<int>.generate(eps!.eps.length, (idx) => idx + 1),
+      );
+    }
+
     yield const SliverPadding(padding: EdgeInsets.all(6));
 
     int length = eps!.eps.length;
@@ -2546,17 +2576,27 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
           if (_logic.reverseEpsOrder) {
             i = eps!.eps.length - i - 1;
           }
+          final epNumber = i + 1;
           bool visited =
-              (_logic.history?.readEpisode ?? const {}).contains(i + 1);
+              (_logic.history?.readEpisode ?? const {}).contains(epNumber);
+          bool isSelected =
+              _logic.selectingReadEps && _logic.selectedReadEps.contains(epNumber);
           return Padding(
             padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
             child: InkWell(
               borderRadius: const BorderRadius.all(Radius.circular(16)),
               child: Material(
-                elevation: 5,
-                color: colorScheme.surface,
+                elevation: isSelected ? 0 : 5,
+                color: isSelected
+                    ? colorScheme.primaryContainer
+                    : colorScheme.surface,
                 surfaceTintColor: colorScheme.surfaceTint,
-                borderRadius: const BorderRadius.all(Radius.circular(12)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: const BorderRadius.all(Radius.circular(12)),
+                  side: isSelected
+                      ? BorderSide(color: colorScheme.primary, width: 1.5)
+                      : BorderSide.none,
+                ),
                 shadowColor: Colors.transparent,
                 child: Padding(
                   padding:
@@ -2568,12 +2608,26 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
                       textAlign: TextAlign.center,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                          color: visited ? colorScheme.outline : null),
+                        color: isSelected
+                            ? colorScheme.onPrimaryContainer
+                            : (visited ? colorScheme.outline : null),
+                      ),
                     ),
                   ),
                 ),
               ),
-              onTap: () => eps!.onTap(i),
+              onTap: () {
+                if (_logic.selectingReadEps) {
+                  if (_logic.selectedReadEps.contains(epNumber)) {
+                    _logic.selectedReadEps.remove(epNumber);
+                  } else {
+                    _logic.selectedReadEps.add(epNumber);
+                  }
+                  _logic.update();
+                } else {
+                  eps!.onTap(i);
+                }
+              },
             ),
           );
         }),
@@ -2613,9 +2667,11 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
       child: _GroupedChapterTabs(
         groupNames: groupNames,
         currentIndex: currentGroupIndex,
+        selectingReadEps: _logic.selectingReadEps,
+        onToggleBatchRead: _toggleBatchReadMode,
         onGroupChanged: (index) {
           _logic.selectedGroupIndex = index;
-          _logic.showFullEps = false;
+          _logic.showFullEps = _logic.selectingReadEps;
           _logic.update();
         },
         onReverseOrder: () {
@@ -2624,6 +2680,18 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
         },
       ),
     );
+
+    if (_logic.selectingReadEps) {
+      int groupOffset = 0;
+      for (int j = 0; j < currentGroupIndex; j++) {
+        groupOffset += eps!.groupedEps![groupNames[j]]!.length;
+      }
+      yield _buildBatchReadToolbar(
+        context,
+        colorScheme,
+        List<int>.generate(groupEps.length, (idx) => groupOffset + idx + 1),
+      );
+    }
 
     yield const SliverPadding(padding: EdgeInsets.all(4));
 
@@ -2646,17 +2714,27 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
             chapterIndex += eps!.groupedEps![groupNames[j]]!.length;
           }
           chapterIndex += epIndexInGroup;
+          final epNumber = chapterIndex + 1;
           bool visited = (_logic.history?.readEpisode ?? const {})
-              .contains(chapterIndex + 1);
+              .contains(epNumber);
+          bool isSelected =
+              _logic.selectingReadEps && _logic.selectedReadEps.contains(epNumber);
           return Padding(
             padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
             child: InkWell(
               borderRadius: const BorderRadius.all(Radius.circular(16)),
               child: Material(
-                elevation: 5,
-                color: colorScheme.surface,
+                elevation: isSelected ? 0 : 5,
+                color: isSelected
+                    ? colorScheme.primaryContainer
+                    : colorScheme.surface,
                 surfaceTintColor: colorScheme.surfaceTint,
-                borderRadius: const BorderRadius.all(Radius.circular(12)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: const BorderRadius.all(Radius.circular(12)),
+                  side: isSelected
+                      ? BorderSide(color: colorScheme.primary, width: 1.5)
+                      : BorderSide.none,
+                ),
                 shadowColor: Colors.transparent,
                 child: Padding(
                   padding:
@@ -2668,13 +2746,26 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
                       textAlign: TextAlign.center,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                          color: visited ? colorScheme.outline : null),
+                        color: isSelected
+                            ? colorScheme.onPrimaryContainer
+                            : (visited ? colorScheme.outline : null),
+                      ),
                     ),
                   ),
                 ),
               ),
-              onTap: () =>
-                  eps!.onGroupedTap!(currentGroupIndex, epIndexInGroup),
+              onTap: () {
+                if (_logic.selectingReadEps) {
+                  if (_logic.selectedReadEps.contains(epNumber)) {
+                    _logic.selectedReadEps.remove(epNumber);
+                  } else {
+                    _logic.selectedReadEps.add(epNumber);
+                  }
+                  _logic.update();
+                } else {
+                  eps!.onGroupedTap!(currentGroupIndex, epIndexInGroup);
+                }
+              },
             ),
           );
         }),
@@ -2701,6 +2792,99 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
         ),
       );
     }
+  }
+
+  void _toggleBatchReadMode() {
+    _logic.selectingReadEps = !_logic.selectingReadEps;
+    if (_logic.selectingReadEps) {
+      _logic.showFullEps = true;
+    } else {
+      _logic.selectedReadEps.clear();
+    }
+    _logic.update();
+  }
+
+  Future<void> _applyBatchReadStatus(bool isRead) async {
+    if (_logic.selectedReadEps.isEmpty) return;
+    final episodes = List<int>.from(_logic.selectedReadEps);
+    History? updatedHistory;
+    if (data is HistoryMixin) {
+      updatedHistory = await HistoryManager().setEpisodesRead(
+        data! as HistoryMixin,
+        episodes,
+        isRead,
+      );
+    } else if (_logic.history != null) {
+      if (isRead) {
+        _logic.history!.readEpisode.addAll(episodes);
+      } else {
+        _logic.history!.readEpisode.removeAll(episodes);
+      }
+      await HistoryManager().saveReadHistory(_logic.history!);
+      updatedHistory = _logic.history;
+    }
+    if (updatedHistory != null) {
+      _logic.history = updatedHistory;
+    }
+    _logic.selectedReadEps.clear();
+    _logic.selectingReadEps = false;
+    _logic.update();
+    showToast(message: isRead ? "已标记为已读" : "已标记为未读");
+  }
+
+  Widget _buildBatchReadToolbar(
+    BuildContext context,
+    ColorScheme colorScheme,
+    List<int> scopeEpNumbers,
+  ) {
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            TextButton(
+              onPressed: () {
+                _logic.selectedReadEps.addAll(scopeEpNumbers);
+                _logic.update();
+              },
+              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+              child: Text("全选".tl),
+            ),
+            TextButton(
+              onPressed: () {
+                for (final ep in scopeEpNumbers) {
+                  if (_logic.selectedReadEps.contains(ep)) {
+                    _logic.selectedReadEps.remove(ep);
+                  } else {
+                    _logic.selectedReadEps.add(ep);
+                  }
+                }
+                _logic.update();
+              },
+              style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+              child: Text("反选".tl),
+            ),
+            FilledButton.tonal(
+              onPressed: _logic.selectedReadEps.isEmpty
+                  ? null
+                  : () => _applyBatchReadStatus(true),
+              style: FilledButton.styleFrom(visualDensity: VisualDensity.compact),
+              child: Text("标为已读 (${_logic.selectedReadEps.length})"),
+            ),
+            OutlinedButton(
+              onPressed: _logic.selectedReadEps.isEmpty
+                  ? null
+                  : () => _applyBatchReadStatus(false),
+              style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+              child: const Text("标为未读"),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   List<Widget> buildIntroduction(BuildContext context) {
@@ -3349,12 +3533,16 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
 class _GroupedChapterTabs extends StatefulWidget {
   final List<String> groupNames;
   final int currentIndex;
+  final bool selectingReadEps;
+  final VoidCallback onToggleBatchRead;
   final ValueChanged<int> onGroupChanged;
   final VoidCallback onReverseOrder;
 
   const _GroupedChapterTabs({
     required this.groupNames,
     required this.currentIndex,
+    required this.selectingReadEps,
+    required this.onToggleBatchRead,
     required this.onGroupChanged,
     required this.onReverseOrder,
   });
@@ -3412,6 +3600,15 @@ class _GroupedChapterTabsState extends State<_GroupedChapterTabs>
               style: const TextStyle(fontWeight: FontWeight.w500, fontSize: 18),
             ),
             const Spacer(),
+            Tooltip(
+              message: widget.selectingReadEps ? "完成" : "批量标记已读",
+              child: IconButton(
+                icon: Icon(
+                  widget.selectingReadEps ? Icons.check : Icons.checklist,
+                ),
+                onPressed: widget.onToggleBatchRead,
+              ),
+            ),
             Tooltip(
               message: "排序".tl,
               child: IconButton(

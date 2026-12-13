@@ -5,6 +5,7 @@ import 'package:pica_comic/utils/translations.dart';
 class SelectDownloadChapter extends StatefulWidget {
   const SelectDownloadChapter(this.eps, this.finishSelect, this.downloadedEps,
       {this.chapters,
+      this.readEps,
       this.title,
       this.allActionText,
       this.selectedActionText,
@@ -14,6 +15,9 @@ class SelectDownloadChapter extends StatefulWidget {
   final void Function(List<int>) finishSelect;
   final List<int> downloadedEps;
   final ComicChapters? chapters;
+
+  /// 已读章节编号集合（1-based，与 History.readEpisode 一致）。
+  final Set<int>? readEps;
   final String? title;
   final String? allActionText;
   final String? selectedActionText;
@@ -24,7 +28,7 @@ class SelectDownloadChapter extends StatefulWidget {
 
 class _SelectDownloadChapterState extends State<SelectDownloadChapter>
     with SingleTickerProviderStateMixin {
-  List<int> selected = [];
+  final List<int> selected = [];
   int _selectedGroupIndex = 0;
   TabController? _tabController;
 
@@ -48,12 +52,70 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter>
     super.dispose();
   }
 
+  List<int> _currentGroupGlobalIndices() {
+    if (!_isGrouped) {
+      return List<int>.generate(widget.eps.length, (i) => i);
+    }
+    int offset = 0;
+    for (int j = 0; j < _selectedGroupIndex; j++) {
+      offset += widget.chapters!.getGroupByIndex(j).length;
+    }
+    final len = widget.chapters!.getGroupByIndex(_selectedGroupIndex).length;
+    return List<int>.generate(len, (i) => offset + i);
+  }
+
+  void _selectAllInCurrentGroup() {
+    final downloadedSet = widget.downloadedEps.toSet();
+    final indices = _currentGroupGlobalIndices();
+    setState(() {
+      for (final idx in indices) {
+        if (!downloadedSet.contains(idx) && !selected.contains(idx)) {
+          selected.add(idx);
+        }
+      }
+    });
+  }
+
+  void _invertCurrentGroup() {
+    final downloadedSet = widget.downloadedEps.toSet();
+    final indices = _currentGroupGlobalIndices();
+    setState(() {
+      for (final idx in indices) {
+        if (downloadedSet.contains(idx)) continue;
+        if (selected.contains(idx)) {
+          selected.remove(idx);
+        } else {
+          selected.add(idx);
+        }
+      }
+    });
+  }
+
+  void _selectUnreadInCurrentGroup() {
+    final downloadedSet = widget.downloadedEps.toSet();
+    final readSet = widget.readEps ?? const <int>{};
+    final indices = _currentGroupGlobalIndices();
+    setState(() {
+      // 先清除当前分组已有选择，再只选中当前分组中“未下载且未读”的章节
+      selected.removeWhere(indices.contains);
+      for (final idx in indices) {
+        if (!downloadedSet.contains(idx) && !readSet.contains(idx + 1)) {
+          selected.add(idx);
+        }
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final downloadedSet = widget.downloadedEps.toSet();
+    final readSet = widget.readEps ?? const <int>{};
+
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.title ?? "下载漫画".tl),
-        backgroundColor: Theme.of(context).colorScheme.surfaceContainerLow,
+        backgroundColor: colorScheme.surfaceContainerLow,
       ),
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -68,9 +130,9 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter>
                 labelPadding: const EdgeInsets.symmetric(horizontal: 12),
                 indicatorSize: TabBarIndicatorSize.label,
                 indicatorWeight: 2.5,
-                indicatorColor: Theme.of(context).colorScheme.primary,
-                labelColor: Theme.of(context).colorScheme.primary,
-                unselectedLabelColor: Theme.of(context).colorScheme.onSurface,
+                indicatorColor: colorScheme.primary,
+                labelColor: colorScheme.primary,
+                unselectedLabelColor: colorScheme.onSurface,
                 labelStyle:
                     const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                 unselectedLabelStyle: const TextStyle(
@@ -79,8 +141,8 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter>
                 onTap: (index) {
                   if (index != _selectedGroupIndex) {
                     setState(() {
+                      // 保留跨分组已选章节，不再清空 selected
                       _selectedGroupIndex = index;
-                      selected.clear();
                     });
                   }
                 },
@@ -88,6 +150,55 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter>
               ),
             ),
           ],
+          // 批量快捷选择栏
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              border: Border(
+                bottom: BorderSide(
+                  color: colorScheme.outlineVariant.withValues(alpha: 0.6),
+                ),
+              ),
+            ),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  TextButton(
+                    onPressed: _selectAllInCurrentGroup,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: Text("全选".tl),
+                  ),
+                  TextButton(
+                    onPressed: _invertCurrentGroup,
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    child: Text("反选".tl),
+                  ),
+                  if (widget.readEps != null)
+                    TextButton(
+                      onPressed: _selectUnreadInCurrentGroup,
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: const Text("仅选未读"),
+                    ),
+                  if (selected.isNotEmpty)
+                    TextButton(
+                      onPressed: () => setState(() => selected.clear()),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      child: Text("取消选择".tl),
+                    ),
+                ],
+              ),
+            ),
+          ),
           Expanded(
             child: Builder(builder: (context) {
               List<String> displayEps;
@@ -110,11 +221,38 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter>
                 itemCount: displayEps.length,
                 itemBuilder: (context, i) {
                   var globalIndex = epOffset(i);
+                  final isDownloaded = downloadedSet.contains(globalIndex);
+                  final isRead = readSet.contains(globalIndex + 1);
+                  final statusLabel = isDownloaded
+                      ? "已下载".tl
+                      : (isRead ? "已读" : null);
                   return CheckboxListTile(
-                    title: Text(displayEps[i]),
-                    value: selected.contains(globalIndex) ||
-                        widget.downloadedEps.contains(globalIndex),
-                    onChanged: widget.downloadedEps.contains(globalIndex)
+                    title: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            displayEps[i],
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: isRead ? colorScheme.outline : null,
+                            ),
+                          ),
+                        ),
+                        if (statusLabel != null) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            statusLabel,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: colorScheme.outline,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    value: selected.contains(globalIndex) || isDownloaded,
+                    onChanged: isDownloaded
                         ? null
                         : (v) {
                             setState(() {
@@ -134,8 +272,7 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter>
             height: 50,
             decoration: BoxDecoration(
               border: Border(
-                top: BorderSide(
-                    color: Theme.of(context).colorScheme.outlineVariant),
+                top: BorderSide(color: colorScheme.outlineVariant),
               ),
             ),
             child: Row(
@@ -146,7 +283,7 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter>
                     onPressed: () {
                       var res = <int>[];
                       for (int i = 0; i < widget.eps.length; i++) {
-                        if (!widget.downloadedEps.contains(i)) {
+                        if (!downloadedSet.contains(i)) {
                           res.add(i);
                         }
                       }
@@ -161,9 +298,14 @@ class _SelectDownloadChapterState extends State<SelectDownloadChapter>
                     onPressed: selected.isEmpty
                         ? null
                         : () {
-                            widget.finishSelect(selected);
+                            final sorted = List<int>.from(selected)..sort();
+                            widget.finishSelect(sorted);
                           },
-                    child: Text(widget.selectedActionText ?? "下载选中".tl),
+                    child: Text(
+                      selected.isEmpty
+                          ? (widget.selectedActionText ?? "下载选中".tl)
+                          : "${widget.selectedActionText ?? "下载选中".tl} (${selected.length})",
+                    ),
                   ),
                 ),
                 const SizedBox(width: 16),

@@ -1091,6 +1091,14 @@ class CustomComicTile extends ComicTile {
   get read => comic.id.startsWith("creator:")
       ? null
       : () async {
+    final downloadId = FavoriteItem.custom(comic).toDownloadId();
+    if (DownloadManager().isExists(downloadId)) {
+      final downloaded = await DownloadManager().getComicOrNull(downloadId);
+      if (downloaded != null) {
+        downloaded.read();
+        return;
+      }
+    }
     bool cancel = false;
     var dialog = showLoadingDialog(
       App.globalContext!,

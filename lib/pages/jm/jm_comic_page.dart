@@ -251,6 +251,8 @@ void downloadComic(JmComicInfo comic, BuildContext context) async {
     downloaded.addAll(downloadedComic.downloadedEps);
   }
 
+  final readEps =
+      HistoryManager().findSync("jm${comic.id}")?.readEpisode ?? const <int>{};
   if (UiMode.m1(App.globalContext!)) {
     showModalBottomSheet(
         context: App.globalContext!,
@@ -259,7 +261,7 @@ void downloadComic(JmComicInfo comic, BuildContext context) async {
             downloadManager.addJmDownload(comic, selectedEps);
             App.globalBack();
             showToast(message: "已加入下载队列".tl);
-          }, downloaded);
+          }, downloaded, readEps: readEps);
         });
   } else {
     showSideBar(
@@ -268,6 +270,6 @@ void downloadComic(JmComicInfo comic, BuildContext context) async {
           downloadManager.addJmDownload(comic, selectedEps);
           App.globalBack();
           showToast(message: "已加入下载队列".tl);
-        }, downloaded));
+        }, downloaded, readEps: readEps));
   }
 }

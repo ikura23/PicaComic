@@ -139,8 +139,13 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
         });
       }
     }
-    // 重置分页
-    resetPagination();
+    // 保留当前分页位置（仅做越界钳制，避免看漫返回时无故重置到第一页）
+    if (isPaginationMode) {
+      final totalPages = (comics.length / pageSize).ceil();
+      maxPage = totalPages < 1 ? 1 : totalPages;
+      if (currentPage > maxPage) currentPage = maxPage;
+      if (currentPage < 1) currentPage = 1;
+    }
     setState(() {});
   }
 
@@ -396,9 +401,11 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
       child: AppScrollBar(
         controller: scrollController,
         topPadding: MediaQuery.of(context).padding.top + 52,
+        bottomPadding: bottomInset,
         child: ScrollConfiguration(
           behavior: const ScrollBehavior().copyWith(scrollbars: false),
           child: CustomScrollView(
+            key: PageStorageKey('local_scroll_${widget.folder}'),
             controller: scrollController,
             slivers: [
         if (!searchMode && !multiSelectMode)
@@ -568,6 +575,7 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
           )
         else if (multiSelectMode)
           SliverAppBar(
+            pinned: true,
             leading: Tooltip(
               message: "取消".tl,
               child: _buildGlassToolbarIcon(
@@ -692,6 +700,7 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
           )
         else if (searchMode)
           SliverAppBar(
+            pinned: true,
             leading: Tooltip(
               message: "取消".tl,
               child: _buildGlassToolbarIcon(
