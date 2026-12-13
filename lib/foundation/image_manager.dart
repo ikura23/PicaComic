@@ -694,11 +694,16 @@ class ImageManager {
           await caching.writeBytes(data);
         }
         imageData.add(data);
+        // 需要脚本拼图（如 JM 反混淆）时，把下载阶段映射到 0~85%，拼图完成后再跃升 100%，避免圆圈假满干等
+        final reportedTotal = shouldModifyData
+            ? max(
+                expectedBytes != null ? (expectedBytes * 1.18).ceil() : 0,
+                (imageData.length * 1.18).ceil() + 1,
+              )
+            : (expectedBytes ?? imageData.length + 1);
         var progress = DownloadProgress(
           imageData.length,
-          shouldModifyData
-              ? max(expectedBytes ?? 0, imageData.length + 1)
-              : (expectedBytes ?? imageData.length + 1),
+          reportedTotal,
           url,
           savePath,
         );
@@ -729,7 +734,14 @@ class ImageManager {
         await caching.writeBytes(data);
       }
 
-      var ext = script != null ? 'png' : getExt(res);
+      var ext = script != null
+          ? ((result != null &&
+                  result.length >= 2 &&
+                  result[0] == 0xFF &&
+                  result[1] == 0xD8)
+              ? 'jpg'
+              : 'png')
+          : getExt(res);
       CacheManager().setType(cacheKey, ext);
       await caching.close();
       var length = result?.length ?? imageData.length;

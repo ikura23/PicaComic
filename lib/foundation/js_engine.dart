@@ -398,30 +398,43 @@ class JsEngine with _JSEngineApi {
         return false;
       }
 
-      try {
-        response = await sendOnce(targetUrl);
-        // 禁漫单条线路偶发 500/502/503/504 或返回假活 HTML 时，静默轮换到下一条真活域名重试 1 次
-        if (isJmRequest && isRetryableJmBadResponse(response)) {
-          final failedHost = Uri.tryParse(targetUrl)?.host ?? '';
-          final nextHost = healthMgr.rotateJmApiDomainOnFailure(failedHost);
-          if (nextHost != null && nextHost != failedHost) {
-            final retryUrl = Uri.parse(targetUrl).replace(host: nextHost).toString();
-            Log.info('JM', '分流 $failedHost 异常(${response?.statusCode})，自动切换 $nextHost 重试');
-            response = await sendOnce(retryUrl);
+      // 禁漫单条线路偶发 500/502/503/504/超时/假活 HTML 时，最多静默轮换 2 条真活域名重试，尽量让用户无感
+      final maxJmRetries = isJmRequest ? 2 : 0;
+      var currentUrl = targetUrl;
+      for (var attempt = 0; attempt <= maxJmRetries; attempt++) {
+        try {
+          response = await sendOnce(currentUrl);
+          if (!isJmRequest || !isRetryableJmBadResponse(response)) {
+            break;
           }
-        }
-      } catch (firstErr) {
-        if (isJmRequest) {
-          final failedHost = Uri.tryParse(targetUrl)?.host ?? '';
-          final nextHost = healthMgr.rotateJmApiDomainOnFailure(failedHost);
-          if (nextHost != null && nextHost != failedHost) {
-            final retryUrl = Uri.parse(targetUrl).replace(host: nextHost).toString();
-            Log.info('JM', '分流 $failedHost 请求失败，自动切换 $nextHost 重试');
-            response = await sendOnce(retryUrl);
-          } else {
-            rethrow;
+          if (attempt < maxJmRetries) {
+            final failedHost = Uri.tryParse(currentUrl)?.host ?? '';
+            final nextHost = healthMgr.rotateJmApiDomainOnFailure(failedHost);
+            if (nextHost != null && nextHost != failedHost) {
+              Log.info(
+                'JM',
+                '分流 $failedHost 异常(${response.statusCode})，自动切换 $nextHost 第 ${attempt + 1} 次静默重试',
+              );
+              currentUrl =
+                  Uri.parse(currentUrl).replace(host: nextHost).toString();
+              continue;
+            }
           }
-        } else {
+          break;
+        } catch (err) {
+          if (isJmRequest && attempt < maxJmRetries) {
+            final failedHost = Uri.tryParse(currentUrl)?.host ?? '';
+            final nextHost = healthMgr.rotateJmApiDomainOnFailure(failedHost);
+            if (nextHost != null && nextHost != failedHost) {
+              Log.info(
+                'JM',
+                '分流 $failedHost 请求失败，自动切换 $nextHost 第 ${attempt + 1} 次静默重试',
+              );
+              currentUrl =
+                  Uri.parse(currentUrl).replace(host: nextHost).toString();
+              continue;
+            }
+          }
           rethrow;
         }
       }

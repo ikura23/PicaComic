@@ -38,10 +38,41 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             appdata.updateSettings();
           },
         ),
+        SelectSetting(
+          leading: const Icon(Icons.vertical_align_center_outlined),
+          title: "画面对齐方式".tl,
+          initialValue: appdata.settings.length > 113
+              ? (int.tryParse(appdata.settings[113]) ?? 0)
+              : 0,
+          values: [
+            "居中".tl,
+            "靠上贴边".tl,
+            "靠下贴边".tl,
+          ],
+          onChanged: (i) {
+            while (appdata.settings.length <= 113) {
+              appdata.settings.add("0");
+            }
+            appdata.settings[113] = i.toString();
+            appdata.updateSettings();
+          },
+        ),
         SwitchSetting(
           title: "点按翻页".tl,
           settingsIndex: 0,
           icon: const Icon(Icons.touch_app_outlined),
+        ),
+        SwitchSetting(
+          title: "点按翻页动效".tl,
+          subTitle: "丝滑缓动翻页，关闭后瞬切".tl,
+          settingsIndex: 115,
+          icon: const Icon(Icons.animation_outlined),
+        ),
+        SwitchSetting(
+          title: "左右点击均向下一页".tl,
+          subTitle: "单手点左或点右都向下翻页".tl,
+          settingsIndex: 114,
+          icon: const Icon(Icons.touch_app),
         ),
         SwitchSetting(
           title: "反转点按翻页".tl,

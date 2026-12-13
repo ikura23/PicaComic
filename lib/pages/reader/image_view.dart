@@ -28,7 +28,22 @@ extension ImageExt on ComicReadingPage {
     ScrollExtension.futurePosition = null;
     Widget buildType4() {
       final showChapterTransitionPage = _shouldShowChapterTransitionPage(logic);
+      final alignMode = appdata.getReaderSetting(
+        target,
+        logic.data.sourceKey,
+        113,
+      );
+      final mediaPadding = MediaQuery.of(context).padding;
+      final listPadding = switch (alignMode) {
+        "0" => EdgeInsets.only(
+            top: mediaPadding.top + 24,
+            bottom: mediaPadding.bottom + 24,
+          ),
+        "2" => EdgeInsets.only(bottom: mediaPadding.bottom),
+        _ => EdgeInsets.zero,
+      };
       return ScrollablePositionedList.builder(
+        padding: listPadding,
         itemScrollController: logic.itemScrollController,
         itemPositionsListener: logic.itemScrollListener,
         itemCount: logic.urls.length + (showChapterTransitionPage ? 1 : 0),
@@ -65,14 +80,17 @@ extension ImageExt on ComicReadingPage {
           precacheComicImage(logic, context, index + 1, target);
 
           ImageProvider image = createImageProvider(type, logic, index, target);
-          return ComicImage(
-            filterQuality: FilterQuality.medium,
-            image: image,
-            width: imageWidth,
-            height: imageWidth * 1.2,
-            fit: BoxFit.cover,
-            onInit: (state) => logic.imageStates.add(state),
-            onDispose: (state) => logic.imageStates.remove(state),
+          return Center(
+            child: ComicImage(
+              filterQuality: FilterQuality.medium,
+              image: image,
+              width: imageWidth,
+              height: imageWidth * 1.2,
+              fit: BoxFit.cover,
+              alignment: Alignment.center,
+              onInit: (state) => logic.imageStates.add(state),
+              onDispose: (state) => logic.imageStates.remove(state),
+            ),
           );
         },
       );

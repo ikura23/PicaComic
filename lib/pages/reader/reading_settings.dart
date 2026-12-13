@@ -256,7 +256,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             leading: const Icon(Icons.chrome_reader_mode),
             title: Text("阅读模式".tl),
             trailing: Select(
-              width: 136,
+              width: 148,
               initialValue: int.parse(appdata.getReaderSetting(
                     isEnabledSpecificSettings ? comicId : null,
                     isEnabledSpecificSettings ? sourceKey : null,
@@ -280,6 +280,38 @@ class _ReadingSettingsState extends State<ReadingSettings> {
                 );
                 appdata.updateSettings();
                 setValue(i + 1);
+              },
+            ),
+          ),
+        ),
+        // 画面对齐方式（置顶展示，所有模式均可用：条漫连续模式控制翻页对齐与居中留白，单/双页控制垂直对齐）
+        SliverToBoxAdapter(
+          child: ListTile(
+            leading: const Icon(Icons.vertical_align_center_outlined),
+            title: Text("画面对齐方式".tl),
+            subtitle: Text("居中或紧贴屏幕上/下边缘".tl),
+            trailing: Select(
+              width: 132,
+              initialValue: int.tryParse(appdata.getReaderSetting(
+                    isEnabledSpecificSettings ? comicId : null,
+                    isEnabledSpecificSettings ? sourceKey : null,
+                    113,
+                  )) ??
+                  0,
+              values: ["居中".tl, "靠上贴边".tl, "靠下贴边".tl],
+              onChange: (int i) {
+                while (appdata.settings.length <= 113) {
+                  appdata.settings.add("0");
+                }
+                appdata.setReaderSetting(
+                  isEnabledSpecificSettings ? comicId : null,
+                  isEnabledSpecificSettings ? sourceKey : null,
+                  113,
+                  i.toString(),
+                );
+                appdata.updateSettings();
+                logic.update();
+                setState(() {});
               },
             ),
           ),
@@ -568,6 +600,62 @@ class _ReadingSettingsState extends State<ReadingSettings> {
               ),
             ),
           ),
+        // 点按翻页动效（默认开启，可关闭恢复瞬切）
+        if (appdata.getReaderSetting(
+              isEnabledSpecificSettings ? comicId : null,
+              isEnabledSpecificSettings ? sourceKey : null,
+              0,
+            ) ==
+            "1") ...[
+          SliverToBoxAdapter(
+            child: SwitchListTile(
+              title: Text("点按翻页动效".tl),
+              subtitle: Text("丝滑缓动翻页，关闭后立即瞬切".tl),
+              value: appdata.getReaderSetting(
+                    isEnabledSpecificSettings ? comicId : null,
+                    isEnabledSpecificSettings ? sourceKey : null,
+                    115,
+                  ) !=
+                  "0",
+              onChanged: (b) => setState(() {
+                while (appdata.settings.length <= 115) {
+                  appdata.settings.add("1");
+                }
+                appdata.setReaderSetting(
+                  isEnabledSpecificSettings ? comicId : null,
+                  isEnabledSpecificSettings ? sourceKey : null,
+                  115,
+                  b ? "1" : "0",
+                );
+                appdata.updateSettings();
+              }),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: SwitchListTile(
+              title: Text("左右点击均向下一页".tl),
+              subtitle: Text("单手点屏幕左边或右边都翻下一页".tl),
+              value: appdata.getReaderSetting(
+                    isEnabledSpecificSettings ? comicId : null,
+                    isEnabledSpecificSettings ? sourceKey : null,
+                    114,
+                  ) ==
+                  "1",
+              onChanged: (b) => setState(() {
+                while (appdata.settings.length <= 114) {
+                  appdata.settings.add("0");
+                }
+                appdata.setReaderSetting(
+                  isEnabledSpecificSettings ? comicId : null,
+                  isEnabledSpecificSettings ? sourceKey : null,
+                  114,
+                  b ? "1" : "0",
+                );
+                appdata.updateSettings();
+              }),
+            ),
+          ),
+        ],
         // 反转点按翻页
         SliverToBoxAdapter(
           child: SwitchListTile(
@@ -776,34 +864,6 @@ class _ReadingSettingsState extends State<ReadingSettings> {
                     2 => BoxFit.fitHeight,
                     _ => BoxFit.contain,
                   });
-                },
-              ),
-            ),
-          ),
-        // 画面垂直对齐（居中 / 靠上贴边 / 靠下贴边）
-        if (logic.readingMethod != ReadingMethod.topToBottomContinuously)
-          SliverToBoxAdapter(
-            child: ListTile(
-              leading: const Icon(Icons.vertical_align_center_outlined),
-              title: Text("画面对齐方式".tl),
-              subtitle: Text("居中或紧贴屏幕上/下边缘".tl),
-              trailing: Select(
-                initialValue: int.tryParse(appdata.getReaderSetting(
-                      isEnabledSpecificSettings ? comicId : null,
-                      isEnabledSpecificSettings ? sourceKey : null,
-                      113,
-                    )) ??
-                    0,
-                values: ["居中".tl, "靠上贴边".tl, "靠下贴边".tl],
-                onChange: (int i) {
-                  appdata.setReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    113,
-                    i.toString(),
-                  );
-                  appdata.updateSettings();
-                  logic.update();
                 },
               ),
             ),

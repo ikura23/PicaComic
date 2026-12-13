@@ -29,25 +29,6 @@ extension ToolBar on ComicReadingPage {
     );
   }
 
-  Widget _buildToolbarJumpButton({
-    required BuildContext context,
-    required IconData icon,
-    required VoidCallback onPressed,
-  }) {
-    if (enableLiquidGlassUi) {
-      return GlassIconActionButton(
-        icon: icon,
-        tooltip: "",
-        onTap: onPressed,
-        size: 40,
-      );
-    }
-    return IconButton.filledTonal(
-      onPressed: onPressed,
-      icon: Icon(icon),
-    );
-  }
-
   Widget _buildToolbarSurface({
     required BuildContext context,
     required Widget child,
@@ -71,24 +52,125 @@ extension ToolBar on ComicReadingPage {
     }
     return Container(
       decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surface,
-        border: Border(
-          top: top
-              ? BorderSide.none
-              : BorderSide(
-                  color: Theme.of(context).colorScheme.outlineVariant,
-                  width: 0.6,
-                ),
-          bottom: top
-              ? BorderSide(
-                  color: Colors.grey.toOpacity(0.5),
-                  width: 0.5,
-                )
-              : BorderSide.none,
-        ),
+        color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.92),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.08),
+            blurRadius: 12,
+            offset: top ? const Offset(0, 2) : const Offset(0, -2),
+          ),
+        ],
       ),
       padding: padding,
       child: child,
+    );
+  }
+
+  Widget _buildQuickActionTile({
+    required BuildContext context,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool active = false,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    final fg = active ? cs.primary : cs.onSurfaceVariant;
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 22, color: fg),
+              const SizedBox(height: 3),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: fg,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showQuickReadingModeSheet(
+    BuildContext context,
+    ComicReadingPageLogic logic,
+  ) {
+    final modes = <String>[
+      "从左至右".tl,
+      "从右至左".tl,
+      "从上至下".tl,
+      "从上至下(连续)".tl,
+      "双页".tl,
+      "双页(反向)".tl,
+    ];
+    final current = (int.tryParse(appdata.settings[9]) ?? 4) - 1;
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetCtx) {
+        final cs = Theme.of(sheetCtx).colorScheme;
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      "阅读模式".tl,
+                      style: Theme.of(sheetCtx)
+                          .textTheme
+                          .titleSmall
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+                for (var i = 0; i < modes.length; i++)
+                  ListTile(
+                    leading: Icon(
+                      i == current
+                          ? Icons.radio_button_checked
+                          : Icons.radio_button_off,
+                      color: i == current ? cs.primary : cs.outline,
+                    ),
+                    title: Text(modes[i]),
+                    onTap: () {
+                      Navigator.of(sheetCtx).pop();
+                      appdata.settings[9] = (i + 1).toString();
+                      appdata.writeData();
+                      logic.tools = false;
+                      logic.showSettings = false;
+                      logic.index = 1;
+                      logic.pageController = logic._createPageController(1);
+                      logic.clearPhotoViewControllers();
+                      logic.update();
+                    },
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -102,245 +184,213 @@ extension ToolBar on ComicReadingPage {
       child: StateBuilder<ComicReadingPageLogic>(
         id: "ToolBar",
         builder: (logic) {
-          var text = "E${logic.order} : P${logic.index}";
-          if (logic.order == 0) {
-            text = "P${logic.index}";
-          }
+          final cs = Theme.of(context).colorScheme;
+          final totalPages = logic.urls.isEmpty ? 1 : logic.urls.length;
+          final pageLabel = '${logic.index} / $totalPages';
+          final alignMode = logic.pageAlignMode;
+          final alignLabel = switch (alignMode) {
+            1 => '靠上'.tl,
+            2 => '靠下'.tl,
+            _ => '居中'.tl,
+          };
+          final alignIcon = switch (alignMode) {
+            1 => Icons.vertical_align_top_rounded,
+            2 => Icons.vertical_align_bottom_rounded,
+            _ => Icons.vertical_align_center_rounded,
+          };
 
-          Widget child = SizedBox(
-            height: 105 + MediaQuery.of(context).padding.bottom,
-            child: Column(
+          // 上层：悬浮圆角进度胶囊（上一章 | 滑条 + 页码 | 下一章）
+          final progressPill = Container(
+            margin: EdgeInsets.fromLTRB(
+              14 + MediaQuery.of(context).padding.left,
+              0,
+              14 + MediaQuery.of(context).padding.right,
+              10,
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+            decoration: BoxDecoration(
+              color: cs.surface.withValues(alpha: 0.94),
+              borderRadius: BorderRadius.circular(28),
+              border: Border.all(
+                color: cs.outlineVariant.withValues(alpha: 0.45),
+                width: 0.6,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.10),
+                  blurRadius: 14,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: Row(
               children: [
-                const SizedBox(
-                  height: 8,
+                if (showEps)
+                  IconButton(
+                    tooltip: !isReversed ? "上一章".tl : "下一章".tl,
+                    icon: const Icon(Icons.skip_previous_rounded, size: 22),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => !isReversed
+                        ? logic.jumpToLastChapter()
+                        : logic.jumpToNextChapter(),
+                  )
+                else
+                  const SizedBox(width: 10),
+                Expanded(child: buildSlider(logic)),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: cs.secondaryContainer.withValues(alpha: 0.75),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(
+                    pageLabel,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: cs.onSecondaryContainer,
+                    ),
+                  ),
                 ),
-                Row(
-                  children: [
-                    const SizedBox(
-                      width: 8,
-                    ),
-                    _buildToolbarJumpButton(
-                      context: context,
-                      icon: Icons.first_page,
-                      onPressed: () => !isReversed
-                          ? logic.jumpToLastChapter()
-                          : logic.jumpToNextChapter(),
-                    ),
-                    Expanded(
-                      child: buildSlider(logic),
-                    ),
-                    _buildToolbarJumpButton(
-                      context: context,
-                      icon: Icons.last_page,
-                      onPressed: () => !isReversed
-                          ? logic.jumpToNextChapter()
-                          : logic.jumpToLastChapter(),
-                    ),
-                    const SizedBox(
-                      width: 8,
-                    ),
-                  ],
-                ),
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final buttons = <Widget>[
-                      _buildToolIconButton(
-                        context: context,
-                        tooltip: "收藏图片".tl,
-                        icon: Icons.favorite_outline,
-                        onPressed: () async {
-                          try {
-                            final id =
-                                "${logic.data.sourceKey}-${logic.data.id}";
-                            var image = await _persistentCurrentImage();
-                            if (image != null) {
-                              image = image.split("/").last;
-                              var otherInfo = <String, dynamic>{};
-                              if (logic.data.type == ReadingType.ehentai) {
-                                otherInfo["gallery"] =
-                                    (logic.data as EhReadingData)
-                                        .gallery
-                                        .toJson();
-                              } else if (logic.data.type ==
-                                  ReadingType.hitomi) {
-                                otherInfo["hitomi"] =
-                                    (readingData as HitomiReadingData)
-                                        .images
-                                        .map((e) => e.toMap())
-                                        .toList();
-                                otherInfo["galleryId"] = readingData.id;
-                              } else if (logic.data.type == ReadingType.jm) {
-                                otherInfo["jmEpNames"] =
-                                    readingData.eps!.values.toList();
-                                otherInfo["epsId"] = readingData.eps!.keys
-                                        .elementAtOrNull(logic.order - 1) ??
-                                    readingData.id;
-                                otherInfo["bookId"] = readingData.id;
-                              }
-                              if (logic.data.type != ComicType.other) {
-                                otherInfo["eps"] =
-                                    readingData.eps?.keys.toList() ?? [];
-                              } else {
-                                otherInfo["eps"] = readingData.eps;
-                              }
-                              otherInfo["url"] = logic.urls[logic.index - 1];
-                              otherInfo["epTotalPages"] = logic.urls.length;
-                              var favorite = ImageFavorite(
-                                  id,
-                                  image,
-                                  readingData.title,
-                                  logic.order,
-                                  logic.index,
-                                  otherInfo);
-                              if (!ImageFavoriteManager.exist(
-                                  id, logic.order, logic.index)) {
-                                ImageFavoriteManager.add(favorite);
-                                showToast(message: "已添加至图片收藏".tl);
-                              } else {
-                                ImageFavoriteManager.delete(favorite);
-                                showToast(message: "已取消图片收藏".tl);
-                              }
-                            }
-                          } catch (e) {
-                            showToast(message: e.toString());
-                          }
-                        },
-                      ),
-                      if (App.isWindows)
-                        _buildToolIconButton(
-                          context: context,
-                          tooltip: "${"全屏".tl}(F12)",
-                          icon: Icons.fullscreen,
-                          onPressed: () {
-                            logic.fullscreen();
-                          },
-                        ),
-                      if (App.isAndroid && appdata.settings[76] == "0")
-                        _buildToolIconButton(
-                          context: context,
-                          tooltip: "屏幕方向".tl,
-                          icon: logic.rotation == null
-                              ? Icons.screen_rotation_alt
-                              : logic.rotation == false
-                                  ? Icons.screen_lock_portrait
-                                  : Icons.screen_lock_landscape,
-                          onPressed: () {
-                            if (logic.rotation == null) {
-                              logic.rotation = false;
-                              logic.update();
-                              SystemChrome.setPreferredOrientations([
-                                DeviceOrientation.portraitUp,
-                                DeviceOrientation.portraitDown,
-                              ]);
-                            } else if (logic.rotation == false) {
-                              logic.rotation = true;
-                              logic.update();
-                              SystemChrome.setPreferredOrientations([
-                                DeviceOrientation.landscapeLeft,
-                                DeviceOrientation.landscapeRight
-                              ]);
-                            } else {
-                              logic.rotation = null;
-                              logic.update();
-                              SystemChrome.setPreferredOrientations(
-                                  DeviceOrientation.values);
-                            }
-                          },
-                        ),
-                      _buildToolIconButton(
-                        context: context,
-                        tooltip: "自动翻页".tl,
-                        icon: logic.runningAutoPageTurning
-                            ? Icons.timer
-                            : Icons.timer_sharp,
-                        onPressed: () {
-                          logic.runningAutoPageTurning =
-                              !logic.runningAutoPageTurning;
-                          logic.update();
-                          logic.autoPageTurning();
-                        },
-                      ),
-                      if (showEps)
-                        _buildToolIconButton(
-                          context: context,
-                          tooltip: "章节".tl,
-                          icon: Icons.library_books,
-                          onPressed: openEpsDrawer,
-                        ),
-                      _buildToolIconButton(
-                        context: context,
-                        tooltip: "保存图片".tl,
-                        icon: Icons.download,
-                        onPressed: saveCurrentImage,
-                      ),
-                      _buildToolIconButton(
-                        context: context,
-                        tooltip: "分享".tl,
-                        icon: Icons.share,
-                        onPressed: share,
-                      ),
-                    ];
-
-                    final small =
-                        (constraints.maxWidth - buttons.length * 50) < 120;
-                    final pageTag = enableLiquidGlassUi
-                        ? GlassChipTag(label: text)
-                        : Container(
-                            height: 24,
-                            padding: const EdgeInsets.fromLTRB(6, 2, 6, 0),
-                            decoration: BoxDecoration(
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .tertiaryContainer,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            child: Center(child: Text(text)),
-                          );
-
-                    if (enableLiquidGlassUi && small) {
-                      return Row(
-                        children: [
-                          const SizedBox(width: 8),
-                          Flexible(
-                            fit: FlexFit.loose,
-                            child: ConstrainedBox(
-                              constraints: const BoxConstraints(maxWidth: 84),
-                              child: pageTag,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          for (var button in buttons)
-                            button.paddingHorizontal(2),
-                          const SizedBox(width: 4),
-                        ],
-                      );
-                    }
-
-                    return Row(
-                      children: [
-                        if (!small) pageTag.paddingLeft(16),
-                        const Spacer(),
-                        for (var button in buttons)
-                          if (!small)
-                            button.paddingHorizontal(4)
-                          else ...[button, const Spacer()],
-                        if (!small) const SizedBox(width: 4),
-                      ],
-                    );
-                  },
-                )
+                if (showEps)
+                  IconButton(
+                    tooltip: !isReversed ? "下一章".tl : "上一章".tl,
+                    icon: const Icon(Icons.skip_next_rounded, size: 22),
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => !isReversed
+                        ? logic.jumpToNextChapter()
+                        : logic.jumpToLastChapter(),
+                  )
+                else
+                  const SizedBox(width: 10),
               ],
             ),
           );
 
-          child = _buildToolbarSurface(
+          // 下层：极简高频快捷栏（下载/分享/收藏已进长按浮框，章节已进顶栏标题）
+          final actionBar = _buildToolbarSurface(
             context: context,
             top: false,
-            padding: EdgeInsets.only(
-              left: MediaQuery.of(context).padding.left,
-              right: MediaQuery.of(context).padding.right,
+            padding: EdgeInsets.fromLTRB(
+              8 + MediaQuery.of(context).padding.left,
+              4,
+              8 + MediaQuery.of(context).padding.right,
+              4 + MediaQuery.of(context).padding.bottom,
             ),
-            child: child,
+            child: Row(
+              children: [
+                _buildQuickActionTile(
+                  context: context,
+                  icon: Icons.chrome_reader_mode_outlined,
+                  label: "阅读模式".tl,
+                  onTap: () => _showQuickReadingModeSheet(context, logic),
+                ),
+                _buildQuickActionTile(
+                  context: context,
+                  icon: alignIcon,
+                  label: "对齐:$alignLabel",
+                  active: alignMode != 0,
+                  onTap: () {
+                    final next = (alignMode + 1) % 3;
+                    while (appdata.settings.length <= 113) {
+                      appdata.settings.add("0");
+                    }
+                    final useSpecific = appdata.isComicSpecificSettingsEnabled(
+                      logic.data.id,
+                      logic.data.sourceKey,
+                    );
+                    appdata.setReaderSetting(
+                      useSpecific ? logic.data.id : null,
+                      useSpecific ? logic.data.sourceKey : null,
+                      113,
+                      next.toString(),
+                    );
+                    appdata.updateSettings();
+                    logic.update();
+                    final label = switch (next) {
+                      1 => '靠上贴边',
+                      2 => '靠下贴边',
+                      _ => '居中',
+                    };
+                    showToast(message: '画面对齐已切换为：$label');
+                  },
+                ),
+                _buildQuickActionTile(
+                  context: context,
+                  icon: logic.runningAutoPageTurning
+                      ? Icons.pause_circle_outline_rounded
+                      : Icons.play_circle_outline_rounded,
+                  label: logic.runningAutoPageTurning ? "停止翻页".tl : "自动翻页".tl,
+                  active: logic.runningAutoPageTurning,
+                  onTap: () {
+                    logic.runningAutoPageTurning =
+                        !logic.runningAutoPageTurning;
+                    logic.update();
+                    logic.autoPageTurning();
+                  },
+                ),
+                if (App.isAndroid && appdata.settings[76] == "0")
+                  _buildQuickActionTile(
+                    context: context,
+                    icon: logic.rotation == null
+                        ? Icons.screen_rotation_alt_rounded
+                        : logic.rotation == false
+                            ? Icons.screen_lock_portrait_rounded
+                            : Icons.screen_lock_landscape_rounded,
+                    label: logic.rotation == null
+                        ? "旋转".tl
+                        : logic.rotation == false
+                            ? "竖屏".tl
+                            : "横屏".tl,
+                    active: logic.rotation != null,
+                    onTap: () {
+                      if (logic.rotation == null) {
+                        logic.rotation = false;
+                        logic.update();
+                        SystemChrome.setPreferredOrientations([
+                          DeviceOrientation.portraitUp,
+                          DeviceOrientation.portraitDown,
+                        ]);
+                      } else if (logic.rotation == false) {
+                        logic.rotation = true;
+                        logic.update();
+                        SystemChrome.setPreferredOrientations([
+                          DeviceOrientation.landscapeLeft,
+                          DeviceOrientation.landscapeRight,
+                        ]);
+                      } else {
+                        logic.rotation = null;
+                        logic.update();
+                        SystemChrome.setPreferredOrientations(
+                            DeviceOrientation.values);
+                      }
+                    },
+                  )
+                else if (App.isWindows)
+                  _buildQuickActionTile(
+                    context: context,
+                    icon: Icons.fullscreen_rounded,
+                    label: "全屏".tl,
+                    onTap: () => logic.fullscreen(),
+                  )
+                else
+                  _buildQuickActionTile(
+                    context: context,
+                    icon: Icons.more_horiz_rounded,
+                    label: "单图操作".tl,
+                    onTap: () => showPageActionsSheet(context, logic),
+                  ),
+              ],
+            ),
+          );
+
+          final child = Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              progressPill,
+              actionBar,
+            ],
           );
 
           return AnimatedSwitcher(
@@ -495,43 +545,74 @@ extension ToolBar on ComicReadingPage {
                           ),
                         ),
                         Expanded(
-                          child: Container(
-                            height: 50,
-                            constraints: BoxConstraints(
-                                maxWidth:
-                                    MediaQuery.of(context).size.width - 75),
-                            child: Builder(builder: (context) {
-                              var epName = readingData.eps?.values
-                                  .elementAtOrNull(
-                                      comicReadingPageLogic.order - 1);
-                              if (epName == null) {
-                                return Padding(
-                                  padding: const EdgeInsets.only(top: 10),
-                                  child: Text(
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: readingData.hasEp ? openEpsDrawer : null,
+                            child: Container(
+                              height: 52,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 4,
+                              ),
+                              alignment: Alignment.centerLeft,
+                              child: Builder(builder: (context) {
+                                final cs = Theme.of(context).colorScheme;
+                                var epName = readingData.eps?.values
+                                    .elementAtOrNull(
+                                        comicReadingPageLogic.order - 1);
+                                if (epName == null) {
+                                  return Text(
                                     readingData.title,
                                     overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 20),
-                                  ),
-                                );
-                              } else {
-                                return Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisAlignment: MainAxisAlignment.center,
-                                  children: [
-                                    Text(
-                                      readingData.title,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 16),
+                                    style: const TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
                                     ),
-                                    Text(
-                                      epName,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 12),
-                                    ),
-                                  ],
-                                );
-                              }
-                            }),
+                                  );
+                                } else {
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Text(
+                                        readingData.title,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          fontSize: 15,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 1),
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              epName,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: cs.primary,
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                            ),
+                                          ),
+                                          if (readingData.hasEp) ...[
+                                            const SizedBox(width: 2),
+                                            Icon(
+                                              Icons.keyboard_arrow_down_rounded,
+                                              size: 16,
+                                              color: cs.primary,
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                    ],
+                                  );
+                                }
+                              }),
+                            ),
                           ),
                         ),
                         //const Spacer(),

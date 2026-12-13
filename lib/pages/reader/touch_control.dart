@@ -123,9 +123,21 @@ class TapController {
     if (appdata.settings[55] == "1") {
       _tapDownPointer = _TapDownPointer(event.pointer);
       Future.delayed(const Duration(milliseconds: 300), () {
-        if (event.pointer == _tapDownPointer?.id) {
+        if (event.pointer == _tapDownPointer?.id && fingers == 1) {
           onTapUpReplacement = _handleLongPressEnd;
           _handleLongPressStart(event.position);
+        }
+      });
+    } else if (!logic.tools) {
+      // 默认长按 420ms 弹出 EhViewer 同款底部操作浮框（分享/保存/收藏/重载单图）
+      _tapDownPointer = _TapDownPointer(event.pointer);
+      Future.delayed(const Duration(milliseconds: 420), () {
+        if (event.pointer == _tapDownPointer?.id && fingers == 1) {
+          _tapDownPointer = null;
+          _tapOffset = null;
+          onTapUpReplacement = (_) {};
+          HapticFeedback.mediumImpact();
+          logic.onLongPressPage?.call();
         }
       });
     }
@@ -136,9 +148,9 @@ class TapController {
 
     if (logic.tools &&
         (event.position.dy <
-                MediaQuery.of(App.globalContext!).padding.top + 50 ||
+                MediaQuery.of(App.globalContext!).padding.top + 56 ||
             MediaQuery.of(App.globalContext!).size.height - event.position.dy <
-                105 + MediaQuery.of(App.globalContext!).padding.bottom)) {
+                148 + MediaQuery.of(App.globalContext!).padding.bottom)) {
       return;
     }
 
@@ -246,7 +258,7 @@ class TapController {
     final logic = StateController.find<ComicReadingPageLogic>();
     if (event.pointer == _tapDownPointer?.id) {
       _tapDownPointer!.offset += event.delta;
-      if (_tapDownPointer!.getDistance() > 1) {
+      if (_tapDownPointer!.getDistance() > 144) {
         _tapDownPointer = null;
       }
     }
@@ -267,48 +279,69 @@ class TapController {
     bool flag2 = false;
     final range = int.parse(appdata.settings[40]) / 100;
     if (appdata.settings[0] == "1" && !logic.tools) {
+      final bothSidesNext = logic.tapBothSidesNext;
       void updatePageWithSetting(bool next) {
+        if (bothSidesNext) {
+          logic.jumpToNextPage();
+          return;
+        }
         if (appdata.settings[70] == "1") {
           next = !next;
         }
         next ? logic.jumpToNextPage() : logic.jumpToLastPage();
       }
 
-      switch (appdata.settings[9]) {
-        case "1":
-        case "5":
-          detail.position.dx > MediaQuery.of(context).size.width * (1 - range)
-              ? updatePageWithSetting(true)
-              : flag = true;
-          detail.position.dx < MediaQuery.of(context).size.width * range
-              ? updatePageWithSetting(false)
-              : flag2 = true;
-          break;
-        case "2":
-        case "6":
-          detail.position.dx > MediaQuery.of(context).size.width * (1 - range)
-              ? updatePageWithSetting(false)
-              : flag = true;
-          detail.position.dx < MediaQuery.of(context).size.width * range
-              ? updatePageWithSetting(true)
-              : flag2 = true;
-          break;
-        case "3":
-          detail.position.dy > MediaQuery.of(context).size.height * (1 - range)
-              ? updatePageWithSetting(true)
-              : flag = true;
-          detail.position.dy < MediaQuery.of(context).size.height * range
-              ? updatePageWithSetting(false)
-              : flag2 = true;
-          break;
-        case "4":
-          detail.position.dy > MediaQuery.of(context).size.height * (1 - range)
-              ? logic.jumpToNextPage()
-              : flag = true;
-          detail.position.dy < MediaQuery.of(context).size.height * range
-              ? logic.jumpToLastPage()
-              : flag2 = true;
-          break;
+      final screenW = MediaQuery.of(context).size.width;
+      final screenH = MediaQuery.of(context).size.height;
+
+      if (bothSidesNext) {
+        // 「左右点击均向下一页」：点屏幕左/右边缘或底部区域都向下一页，点中央呼出菜单
+        final hitLeft = detail.position.dx < screenW * range;
+        final hitRight = detail.position.dx > screenW * (1 - range);
+        final hitBottom = (appdata.settings[9] == "3" || appdata.settings[9] == "4") &&
+            detail.position.dy > screenH * (1 - range);
+        if (hitLeft || hitRight || hitBottom) {
+          logic.jumpToNextPage();
+        } else {
+          flag = flag2 = true;
+        }
+      } else {
+        switch (appdata.settings[9]) {
+          case "1":
+          case "5":
+            detail.position.dx > screenW * (1 - range)
+                ? updatePageWithSetting(true)
+                : flag = true;
+            detail.position.dx < screenW * range
+                ? updatePageWithSetting(false)
+                : flag2 = true;
+            break;
+          case "2":
+          case "6":
+            detail.position.dx > screenW * (1 - range)
+                ? updatePageWithSetting(false)
+                : flag = true;
+            detail.position.dx < screenW * range
+                ? updatePageWithSetting(true)
+                : flag2 = true;
+            break;
+          case "3":
+            detail.position.dy > screenH * (1 - range)
+                ? updatePageWithSetting(true)
+                : flag = true;
+            detail.position.dy < screenH * range
+                ? updatePageWithSetting(false)
+                : flag2 = true;
+            break;
+          case "4":
+            detail.position.dy > screenH * (1 - range)
+                ? updatePageWithSetting(true)
+                : flag = true;
+            detail.position.dy < screenH * range
+                ? updatePageWithSetting(false)
+                : flag2 = true;
+            break;
+        }
       }
     } else {
       flag = flag2 = true;

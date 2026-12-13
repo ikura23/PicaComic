@@ -71,55 +71,109 @@ class NetworkError extends StatelessWidget {
         }
       };
     }
+    final cs = Theme.of(context).colorScheme;
+    final isEmptyStateHint = displayMessage.contains('没有探索页面') ||
+        displayMessage.contains('请添加一些源');
+    final isNetworkHint = displayMessage.contains('超时') ||
+        displayMessage.contains('连不上') ||
+        displayMessage.contains('代理') ||
+        displayMessage.contains('网络');
+
     Widget body = Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Center(
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  Icons.error_outline,
-                  size: 28,
-                  color: context.colorScheme.error,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 340),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                  color: cs.surfaceContainerHighest.withValues(alpha: 0.72),
+                  shape: BoxShape.circle,
                 ),
-                const SizedBox(width: 8),
+                child: Icon(
+                  cfe != null
+                      ? Icons.verified_user_outlined
+                      : isEmptyStateHint
+                          ? Icons.explore_outlined
+                          : Icons.cloud_off_rounded,
+                  size: 28,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 14),
+              if (!isEmptyStateHint) ...[
                 Text(
-                  "错误".tl,
-                  style: ts.withColor(context.colorScheme.error).s16,
+                  cfe != null ? "需要完成安全验证".tl : "暂时连不上".tl,
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: cs.onSurface,
+                      ),
+                ),
+                const SizedBox(height: 6),
+              ],
+              Text(
+                displayMessage,
+                textAlign: TextAlign.center,
+                maxLines: 4,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  height: 1.5,
+                  color: cs.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 18),
+              if (effectiveRetry != null)
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    if (cfe != null)
+                      FilledButton.tonal(
+                        onPressed: () => passCloudflare(
+                          CloudflareException.fromString(message)!,
+                          effectiveRetry!,
+                        ),
+                        child: Text('继续验证'.tl),
+                      )
+                    else
+                      FilledButton.tonalIcon(
+                        onPressed: effectiveRetry,
+                        icon: const Icon(Icons.refresh_rounded, size: 18),
+                        label: Text(effectiveButtonText ?? '重试'.tl),
+                      ),
+                    if (isNetworkHint && cfe == null)
+                      OutlinedButton.icon(
+                        onPressed: () =>
+                            App.globalTo(() => const SettingsPage(initialPage: 8)),
+                        icon: const Icon(Icons.tune_rounded, size: 17),
+                        label: Text('网络设置'.tl),
+                      ),
+                  ],
+                ),
+              if (!isEmptyStateHint) ...[
+                const SizedBox(height: 12),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: cs.outline,
+                    textStyle: const TextStyle(fontSize: 12),
+                  ),
+                  onPressed: () {
+                    saveFile(
+                      data: utf8.encode(LogManager().toString()),
+                      filename: 'log.txt',
+                    );
+                  },
+                  child: Text("导出日志".tl),
                 ),
               ],
-            ),
+            ],
           ),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24),
-            child: Text(
-              displayMessage,
-              textAlign: TextAlign.center,
-              maxLines: 4,
-            ),
-          ),
-          TextButton(
-            onPressed: () {
-              saveFile(
-                data: utf8.encode(LogManager().toString()),
-                filename: 'log.txt',
-              );
-            },
-            child: Text("导出日志".tl),
-          ),
-          const SizedBox(height: 8),
-          if (effectiveRetry != null)
-            if (cfe != null)
-              FilledButton(
-                onPressed: () => passCloudflare(CloudflareException.fromString(message)!, effectiveRetry!),
-                child: Text('继续'.tl),
-              )
-            else
-              FilledButton(onPressed: effectiveRetry, child: Text(effectiveButtonText ?? '重试'.tl))
-        ],
+        ),
       ),
     );
     if (withAppbar) {
@@ -133,6 +187,7 @@ class NetworkError extends StatelessWidget {
       );
     }
     return Material(
+      color: cs.surface,
       child: body,
     );
   }

@@ -259,17 +259,147 @@ class ComicReadingPageLogic extends StateController {
   ReadingMethod get readingMethod =>
       ReadingMethod.values[int.parse(appdata.settings[9]) - 1];
 
+  VoidCallback? onLongPressPage;
+
+  bool get useTapPageAnimation {
+    final val = appdata.getReaderSetting(data.id, data.sourceKey, 115);
+    return val != "0";
+  }
+
+  bool get tapBothSidesNext =>
+      appdata.getReaderSetting(data.id, data.sourceKey, 114) == "1";
+
+  int get pageAlignMode =>
+      int.tryParse(appdata.getReaderSetting(data.id, data.sourceKey, 113)) ?? 0;
+
+  /// 重新加载当前页（供长按浮框「重新加载此页」使用）。
+  void reloadCurrentPage() {
+    for (final state in imageStates.whereType<_ComicImageState>()) {
+      if (state.mounted) {
+        state._retry();
+      }
+    }
+    showToast(message: '正在重新加载当前页'.tl);
+  }
+
+  void _animatePageControllerTo(int targetPage) {
+    if (useTapPageAnimation && !mouseScroll) {
+      pageController.animateToPage(
+        targetPage,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      pageController.jumpToPage(targetPage);
+    }
+  }
+
+  /// 对标 EhViewer WebtoonPageScroll：条漫连续模式下按页边缘与对齐偏好丝滑翻页。
+  void _scrollContinuousPage({required bool forward}) {
+    if (!scrollController.hasClients) return;
+    final viewportHeight = scrollController.position.viewportDimension;
+    final step = viewportHeight > 0 ? viewportHeight * 0.82 : 600.0;
+    final animate = useTapPageAnimation && !mouseScroll;
+
+    void scrollByDelta(double delta) {
+      final minExt = scrollController.position.minScrollExtent;
+      final maxExt = scrollController.position.maxScrollExtent;
+      final target = (scrollController.position.pixels + delta).clamp(minExt, maxExt);
+      if (animate) {
+        scrollController.animateTo(
+          target,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+        );
+      } else {
+        scrollController.jumpTo(target);
+      }
+    }
+
+    final positions = itemScrollListener.itemPositions.value
+        .where((p) => p.index >= 0 && p.index < urls.length)
+        .toList();
+    if (positions.isEmpty) {
+      scrollByDelta(forward ? step : -step);
+      return;
+    }
+
+    // 优先取覆盖视口中心点(0.5)的条目作为当前页，避免被边缘短图抢占
+    final currentItem = positions.firstWhere(
+      (p) => p.itemLeadingEdge <= 0.5 && p.itemTrailingEdge >= 0.5,
+      orElse: () => positions.first,
+    );
+
+    if (forward) {
+      // 长图底部尚未进入视口时，先向下滚看本页剩余部分
+      if (currentItem.itemTrailingEdge > 1.03) {
+        scrollByDelta(step);
+        return;
+      }
+      final nextIdx = currentItem.index + 1;
+      if (nextIdx >= urls.length) {
+        scrollByDelta(step);
+        return;
+      }
+      _scrollContinuousToIndex(nextIdx, positions, animate: animate);
+    } else {
+      // 长图顶部尚未进入视口时，先向上滚看本页上半部分
+      if (currentItem.itemLeadingEdge < -0.03) {
+        scrollByDelta(-step);
+        return;
+      }
+      final prevIdx = currentItem.index - 1;
+      if (prevIdx < 0) {
+        scrollByDelta(-step);
+        return;
+      }
+      _scrollContinuousToIndex(prevIdx, positions, animate: animate);
+    }
+  }
+
+  void _scrollContinuousToIndex(
+    int targetIdx,
+    List<ItemPosition> visiblePositions, {
+    required bool animate,
+  }) {
+    final mode = pageAlignMode; // 0-居中, 1-靠上, 2-靠下
+    double alignment = 0.0;
+    if (mode == 0 || mode == 2) {
+      final hit = visiblePositions.where((p) => p.index == targetIdx);
+      double frac = 0.72;
+      if (hit.isNotEmpty) {
+        frac = (hit.first.itemTrailingEdge - hit.first.itemLeadingEdge)
+            .clamp(0.2, 1.0);
+      }
+      if (mode == 0) {
+        alignment = ((1.0 - frac) / 2.0).clamp(0.0, 0.42);
+      } else {
+        alignment = (1.0 - frac).clamp(0.0, 0.85);
+      }
+    }
+    if (animate) {
+      itemScrollController.scrollTo(
+        index: targetIdx,
+        alignment: alignment,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+      );
+    } else {
+      itemScrollController.jumpTo(index: targetIdx, alignment: alignment);
+    }
+  }
+
   void jumpToNextPage() {
     if (isAtChapterEnd) {
       jumpToNextChapter();
       return;
     }
     if (readingMethod.index < 3) {
-      pageController.jumpToPage(index + 1);
+      _animatePageControllerTo(index + 1);
     } else if (readingMethod == ReadingMethod.topToBottomContinuously) {
-      scrollController.jumpTo(scrollController.position.pixels + 600);
+      _scrollContinuousPage(forward: true);
     } else {
-      pageController.jumpToPage(pageController.page!.round() + 1);
+      _animatePageControllerTo(pageController.page!.round() + 1);
     }
   }
 
@@ -279,11 +409,11 @@ class ComicReadingPageLogic extends StateController {
       return;
     }
     if (readingMethod.index < 3) {
-      pageController.jumpToPage(index - 1);
+      _animatePageControllerTo(index - 1);
     } else if (readingMethod == ReadingMethod.topToBottomContinuously) {
-      scrollController.jumpTo(scrollController.position.pixels - 600);
+      _scrollContinuousPage(forward: false);
     } else {
-      pageController.jumpToPage(pageController.page!.round() - 1);
+      _animatePageControllerTo(pageController.page!.round() - 1);
     }
   }
 

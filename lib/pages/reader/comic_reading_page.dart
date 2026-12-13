@@ -331,6 +331,12 @@ class ComicReadingPage extends StatelessWidget {
       ImageTranslationService.instance
           .addListener(logic.refreshTranslatedImages);
       logic.openEpsView = openEpsDrawer;
+      logic.onLongPressPage = () {
+        final ctx = App.globalContext;
+        if (ctx != null && ctx.mounted) {
+          showPageActionsSheet(ctx, logic);
+        }
+      };
       logic.continuationIndexCallback ??= (_) {
         unawaited(syncReaderContinuationState(readingData, logic));
       };
@@ -779,6 +785,143 @@ class ComicReadingPage extends StatelessWidget {
         readingData.loadImage(logic.order, index, logic.urls[index]));
 
     return persistentCurrentImage(file);
+  }
+
+  /// 切换当前页的图片收藏状态（供长按浮框调用）。
+  Future<void> toggleFavoriteCurrentImage(ComicReadingPageLogic logic) async {
+    try {
+      final id = "${logic.data.sourceKey}-${logic.data.id}";
+      var image = await _persistentCurrentImage();
+      if (image != null) {
+        image = image.split("/").last;
+        var otherInfo = <String, dynamic>{};
+        if (logic.data.type == ReadingType.ehentai) {
+          otherInfo["gallery"] =
+              (logic.data as EhReadingData).gallery.toJson();
+        } else if (logic.data.type == ReadingType.hitomi) {
+          otherInfo["hitomi"] = (readingData as HitomiReadingData)
+              .images
+              .map((e) => e.toMap())
+              .toList();
+          otherInfo["galleryId"] = readingData.id;
+        } else if (logic.data.type == ReadingType.jm) {
+          otherInfo["jmEpNames"] = readingData.eps!.values.toList();
+          otherInfo["epsId"] =
+              readingData.eps!.keys.elementAtOrNull(logic.order - 1) ??
+                  readingData.id;
+          otherInfo["bookId"] = readingData.id;
+        }
+        if (logic.data.type != ComicType.other) {
+          otherInfo["eps"] = readingData.eps?.keys.toList() ?? [];
+        } else {
+          otherInfo["eps"] = readingData.eps;
+        }
+        otherInfo["url"] = logic.urls[logic.index - 1];
+        otherInfo["epTotalPages"] = logic.urls.length;
+        var favorite = ImageFavorite(
+          id,
+          image,
+          readingData.title,
+          logic.order,
+          logic.index,
+          otherInfo,
+        );
+        if (!ImageFavoriteManager.exist(id, logic.order, logic.index)) {
+          ImageFavoriteManager.add(favorite);
+          showToast(message: "已添加至图片收藏".tl);
+        } else {
+          ImageFavoriteManager.delete(favorite);
+          showToast(message: "已取消图片收藏".tl);
+        }
+      }
+    } catch (e) {
+      showToast(message: e.toString());
+    }
+  }
+
+  /// 长按画面弹出 EhViewer 同款圆角底部操作浮框（保存、分享、收藏、重新加载单张图片）。
+  void showPageActionsSheet(
+    BuildContext context,
+    ComicReadingPageLogic logic,
+  ) {
+    final id = "${logic.data.sourceKey}-${logic.data.id}";
+    final isFav = ImageFavoriteManager.exist(id, logic.order, logic.index);
+    final epName = readingData.eps?.values.elementAtOrNull(logic.order - 1);
+    final pageTitle = epName != null
+        ? '$epName · 第 ${logic.index} / ${logic.urls.length} 页'
+        : '第 ${logic.index} / ${logic.urls.length} 页';
+
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetCtx) {
+        final cs = Theme.of(sheetCtx).colorScheme;
+        return SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                  child: Text(
+                    pageTitle,
+                    style: Theme.of(sheetCtx).textTheme.titleSmall?.copyWith(
+                          color: cs.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.download_outlined),
+                  title: Text("保存单张图片".tl),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    saveCurrentImage();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.share_outlined),
+                  title: Text("分享图片".tl),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    share();
+                  },
+                ),
+                ListTile(
+                  leading: Icon(
+                    isFav ? Icons.favorite : Icons.favorite_outline,
+                    color: isFav ? cs.primary : null,
+                  ),
+                  title: Text(isFav ? "取消图片收藏".tl : "收藏此图片".tl),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    toggleFavoriteCurrentImage(logic);
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(Icons.refresh_rounded),
+                  title: Text("重新加载此页".tl),
+                  onTap: () {
+                    Navigator.of(sheetCtx).pop();
+                    logic.reloadCurrentPage();
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   void saveCurrentImage() async {
