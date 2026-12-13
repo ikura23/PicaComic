@@ -329,10 +329,10 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     }
 
     var width = widget.width??MediaQuery.of(context).size.width;
-    double? height;
+    double? height = widget.height;
 
     Size? cacheSize = _cache[widget.image.hashCode];
-    if(cacheSize != null){
+    if(height == null && cacheSize != null){
       height = cacheSize.height * (width / cacheSize.width);
       height = height.ceilToDouble();
     }
@@ -387,7 +387,8 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       result = SizedBox(
         width: width,
         height: height,
-        child: Center(
+        child: Align(
+          alignment: widget.alignment,
           child: result,
         ),
       );

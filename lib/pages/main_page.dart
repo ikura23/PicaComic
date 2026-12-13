@@ -24,6 +24,7 @@ import 'history_page.dart';
 import 'pre_search_page.dart';
 import 'settings/settings_page.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/source_health_manager.dart';
 import 'me_page.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart';
 import 'package:pica_comic/utils/android_first_use_manager.dart';
@@ -274,6 +275,14 @@ class MainPageState extends State<MainPage> {
       _checkUpdates();
       _checkDownload();
     }
+    // 后台延迟 2 秒静默巡检漫画源脚本更新与失效分流切换（6 小时冷却，正常零打扰）
+    SourceHealthManager.instance.runStartupCheck(
+      onAutoFixMessage: (msg) {
+        if (mounted && msg.isNotEmpty) {
+          showToast(message: '✨ $msg');
+        }
+      },
+    );
 
     if (appdata.firstUse[3] == "0") {
       appdata.firstUse[3] = "1";

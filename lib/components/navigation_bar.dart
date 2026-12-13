@@ -1234,6 +1234,89 @@ class _NaviMainViewState extends State<_NaviMainView> {
             body: Stack(
               children: [
                 Positioned.fill(child: mainContent),
+                if (shouldShowAppBar)
+                  ValueListenableBuilder<UpdateInfo?>(
+                    valueListenable: AutoUpdater().availableUpdate,
+                    builder: (context, updateInfo, _) {
+                      if (updateInfo == null) return const SizedBox.shrink();
+                      final bottomInset = useLiquidGlassBottomBar
+                          ? state.liquidGlassBottomBarHeight + 10
+                          : 12.0;
+                      final cs = Theme.of(context).colorScheme;
+                      return Positioned(
+                        left: 14,
+                        right: 14,
+                        bottom: bottomInset,
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 460),
+                            child: Material(
+                              elevation: 4,
+                              borderRadius: BorderRadius.circular(24),
+                              color: cs.inverseSurface,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 8,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Icons.system_update_outlined,
+                                      size: 18,
+                                      color: cs.onInverseSurface,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        '发现新版本 v${updateInfo.version}',
+                                        style: TextStyle(
+                                          color: cs.onInverseSurface,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    TextButton(
+                                      style: TextButton.styleFrom(
+                                        foregroundColor: cs.inversePrimary,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                        ),
+                                        minimumSize: const Size(0, 32),
+                                        tapTargetSize:
+                                            MaterialTapTargetSize.shrinkWrap,
+                                      ),
+                                      onPressed: () =>
+                                          AutoUpdater().presentAvailableUpdate(),
+                                      child: Text('查看更新'.tl),
+                                    ),
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(
+                                        minWidth: 28,
+                                        minHeight: 28,
+                                      ),
+                                      icon: Icon(
+                                        Icons.close,
+                                        size: 18,
+                                        color: cs.onInverseSurface
+                                            .withValues(alpha: 0.78),
+                                      ),
+                                      onPressed: () =>
+                                          AutoUpdater().dismissAvailableUpdate(),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 if (useLiquidGlassBottomBar && shouldShowAppBar)
                   Positioned(
                     left: 0,

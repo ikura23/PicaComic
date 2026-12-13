@@ -6,18 +6,87 @@ import 'package:pica_comic/utils/extensions.dart';
 import '../base.dart';
 import '../foundation/app.dart';
 
+/// 解析代理字符串（自动剥离误填的 http:// 或 https:// 前缀，并分离 user:pass@ 认证信息）。
+class ParsedProxyConfig {
+  const ParsedProxyConfig({
+    required this.host,
+    required this.port,
+    this.username,
+    this.password,
+  });
+
+  final String host;
+  final int port;
+  final String? username;
+  final String? password;
+
+  String get hostPort => '$host:$port';
+  String get findProxyDirective => 'PROXY $host:$port;';
+  bool get hasCredentials =>
+      username != null && username!.isNotEmpty && password != null;
+}
+
+ParsedProxyConfig? parseManualProxyConfig(String? raw) {
+  if (raw == null) return null;
+  var cleaned = raw.trim();
+  if (cleaned.isEmpty || cleaned == '0' || cleaned == 'direct' || cleaned == 'system') {
+    return null;
+  }
+  cleaned = cleaned.replaceFirst(RegExp(r'^https?://', caseSensitive: false), '');
+  if (cleaned.endsWith('/')) {
+    cleaned = cleaned.substring(0, cleaned.length - 1);
+  }
+  if (cleaned.isEmpty) return null;
+
+  String? username;
+  String? password;
+  var hostPart = cleaned;
+  final atIdx = cleaned.lastIndexOf('@');
+  if (atIdx != -1) {
+    final cred = cleaned.substring(0, atIdx);
+    hostPart = cleaned.substring(atIdx + 1);
+    final colonIdx = cred.indexOf(':');
+    if (colonIdx != -1) {
+      username = cred.substring(0, colonIdx);
+      password = cred.substring(colonIdx + 1);
+    } else {
+      username = cred;
+      password = '';
+    }
+  }
+
+  final lastColon = hostPart.lastIndexOf(':');
+  if (lastColon <= 0 || lastColon == hostPart.length - 1) {
+    return null;
+  }
+  final host = hostPart.substring(0, lastColon).trim();
+  final port = int.tryParse(hostPart.substring(lastColon + 1).trim());
+  if (host.isEmpty || port == null || port <= 0 || port > 65535) {
+    return null;
+  }
+  return ParsedProxyConfig(
+    host: host,
+    port: port,
+    username: username,
+    password: password,
+  );
+}
+
 ///获取系统设置中的代理, 仅windows,安卓有效
 Future<String?> getProxy() async {
   if (appdata.settings[58] == "1") {
     final file = File("${App.dataPath}/rule.json");
-    var json = const JsonDecoder().convert(file.readAsStringSync());
-    return "${InternetAddress.loopbackIPv4.address}:${json["port"]}";
+    if (file.existsSync()) {
+      var json = const JsonDecoder().convert(file.readAsStringSync());
+      return "${InternetAddress.loopbackIPv4.address}:${json["port"]}";
+    }
   }
 
-  //手动设置的代理
-  if (appdata.settings[8].removeAllBlank == "") return null;
-  if (appdata.settings[8] != "0") return appdata.settings[8];
-  //对于安卓, 将获取WIFI设置中的代理
+  // 手动设置的代理（同时兼容 direct / "" 为直连，system / "0" 为系统代理）
+  final rawSetting = appdata.settings[8].removeAllBlank;
+  if (rawSetting.isEmpty || rawSetting == "direct") return null;
+  if (rawSetting != "0" && rawSetting != "system") return rawSetting;
+  // 对于安卓/Windows, 获取系统代理
 
   String res;
   if (!App.isLinux) {
@@ -32,7 +101,6 @@ Future<String?> getProxy() async {
   }
   if (res == "No Proxy") return null;
   //windows上部分代理工具会将代理设置为http=127.0.0.1:8888;https=127.0.0.1:8888;ftp=127.0.0.1:7890的形式
-  //下面的代码从中提取正确的代理地址
   if (res.contains("https")) {
     var proxies = res.split(";");
     for (String proxy in proxies) {
@@ -42,7 +110,6 @@ Future<String?> getProxy() async {
       }
     }
   }
-  // 执行最终检查
   final RegExp regex = RegExp(
     r'^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}:\d+$',
     caseSensitive: false,
@@ -57,44 +124,84 @@ Future<String?> getProxy() async {
 
 ProxyHttpOverrides? proxyHttpOverrides;
 
+/// 全局代理变更版本号，用于通知单例 AppHttpAdapter 立即关闭旧连接并重建适配器。
+int proxyEpoch = 0;
+
 ///获取代理设置并应用
 Future<void> setNetworkProxy() async {
-  //Image加载使用的是Image.network()和CachedNetworkImage(), 均使用flutter内置http进行网络请求
-  var proxy = await getProxy();
-
-  if (proxy != null) {
-    proxy = "PROXY $proxy;";
-  }
+  var rawProxy = await getProxy();
+  final parsed = parseManualProxyConfig(rawProxy);
+  final proxyDirective = parsed != null
+      ? parsed.findProxyDirective
+      : (rawProxy != null && rawProxy.trim().isNotEmpty
+          ? "PROXY ${rawProxy.trim()};"
+          : null);
 
   if (proxyHttpOverrides == null) {
-    proxyHttpOverrides = ProxyHttpOverrides(proxy);
+    proxyHttpOverrides = ProxyHttpOverrides(proxyDirective, parsed: parsed);
     HttpOverrides.global = proxyHttpOverrides;
-    Log.info("Network", "Set Proxy $proxy");
-  } else if (proxyHttpOverrides!.proxy != proxy) {
-    proxyHttpOverrides!.proxy = proxy;
-    Log.info("Network", "Set Proxy $proxy");
+    proxyEpoch++;
+    Log.info("Network", "Set Proxy $proxyDirective (epoch=$proxyEpoch)");
+  } else if (proxyHttpOverrides!.proxy != proxyDirective ||
+      proxyHttpOverrides!.parsed?.username != parsed?.username ||
+      proxyHttpOverrides!.parsed?.password != parsed?.password) {
+    proxyHttpOverrides!.proxy = proxyDirective;
+    proxyHttpOverrides!.parsed = parsed;
+    HttpOverrides.global = proxyHttpOverrides;
+    proxyEpoch++;
+    Log.info("Network", "Set Proxy $proxyDirective (epoch=$proxyEpoch)");
   }
 }
 
-void setProxy(String? proxy) {
-  if (proxy != null) {
-    proxy = "PROXY $proxy;";
-  }
-  var proxyHttpOverrides = ProxyHttpOverrides(proxy);
+void setProxy(String? rawProxy) {
+  final parsed = parseManualProxyConfig(rawProxy);
+  final proxyDirective = parsed != null
+      ? parsed.findProxyDirective
+      : (rawProxy != null && rawProxy.trim().isNotEmpty
+          ? "PROXY ${rawProxy.trim()};"
+          : null);
+  proxyHttpOverrides = ProxyHttpOverrides(proxyDirective, parsed: parsed);
   HttpOverrides.global = proxyHttpOverrides;
+  proxyEpoch++;
 }
 
 class ProxyHttpOverrides extends HttpOverrides {
   String? proxy;
-  ProxyHttpOverrides(this.proxy);
+  ParsedProxyConfig? parsed;
+  ProxyHttpOverrides(this.proxy, {this.parsed});
 
   String? get proxyStr =>
+      parsed?.hostPort ??
       proxy?.replaceAll("PROXY", "").replaceAll(" ", "").replaceAll(";", "");
+
+  Uri? get proxyUri {
+    final cfg = parsed;
+    if (cfg != null) {
+      return Uri(
+        scheme: 'http',
+        host: cfg.host,
+        port: cfg.port,
+        userInfo: cfg.hasCredentials ? '${cfg.username}:${cfg.password}' : null,
+      );
+    }
+    final str = proxyStr;
+    if (str == null || str.isEmpty) return null;
+    return Uri.tryParse('http://$str');
+  }
 
   @override
   HttpClient createHttpClient(SecurityContext? context) {
     final client = super.createHttpClient(context);
     client.connectionTimeout = const Duration(seconds: 5);
+    final cfg = parsed;
+    if (cfg != null && cfg.hasCredentials) {
+      client.addProxyCredentials(
+        cfg.host,
+        cfg.port,
+        '',
+        HttpClientBasicCredentials(cfg.username!, cfg.password!),
+      );
+    }
     client.findProxy = (uri) => proxy ?? "DIRECT";
     client.idleTimeout = const Duration(seconds: 100);
     client.badCertificateCallback =

@@ -72,6 +72,7 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
               ),
             ),
           buildCard(context),
+          _buildSourceHealthSliver(context),
           _SliverBuiltInSources(
             onAdd: handleAddSource,
             onDelete: delete,
@@ -100,6 +101,128 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
               padding: EdgeInsets.only(
                   bottom: MediaQuery.of(context).padding.bottom)),
         ],
+      ),
+    );
+  }
+
+  Widget _buildSourceHealthSliver(BuildContext context) {
+    final mgr = SourceHealthManager.instance;
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+        child: ValueListenableBuilder<bool>(
+          valueListenable: mgr.isChecking,
+          builder: (context, checking, _) {
+            return ValueListenableBuilder<Map<String, SourceHealthStatus>>(
+              valueListenable: mgr.statuses,
+              builder: (context, statusMap, _) {
+                final cs = Theme.of(context).colorScheme;
+                return Card(
+                  elevation: 0,
+                  color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Icon(Icons.health_and_safety_outlined,
+                                size: 20, color: cs.primary),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '漫画源智能巡检与分流自愈'.tl,
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            FilledButton.tonalIcon(
+                              onPressed: checking
+                                  ? null
+                                  : () async {
+                                      final report =
+                                          await mgr.runFullCheck(manual: true);
+                                      if (!context.mounted) return;
+                                      if (report.hasAutoFix) {
+                                        showToast(
+                                          message:
+                                              '✨ ${report.buildSummaryToast()}',
+                                        );
+                                      } else {
+                                        showToast(
+                                          message: '体检完成，已更新状态灯'.tl,
+                                        );
+                                      }
+                                      if (mounted) setState(() {});
+                                    },
+                              icon: checking
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.bolt, size: 16),
+                              label: Text(checking ? '体检中...'.tl : '一键体检修复'.tl),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 4),
+                        SwitchListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title: Text('启动时自动检测更新源脚本并切换健康分流'.tl),
+                          subtitle: Text(
+                            '每 6 小时静默巡检一次；正常零打扰，失效自动切分流（JM 裸连直测）'.tl,
+                          ),
+                          value: mgr.autoCheckEnabled,
+                          onChanged: (v) async {
+                            await mgr.savePrefs(enabled: v);
+                            if (mounted) setState(() {});
+                          },
+                        ),
+                        if (statusMap.isNotEmpty) ...[
+                          const Divider(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: statusMap.values.map((st) {
+                              final dotColor = switch (st.state) {
+                                SourceHealthState.healthy => Colors.green,
+                                SourceHealthState.autoFixed => Colors.orange,
+                                SourceHealthState.unhealthy => Colors.red,
+                                SourceHealthState.unknown => Colors.grey,
+                              };
+                              final text = st.latencyMs != null
+                                  ? '${st.sourceName} ${st.latencyMs}ms'
+                                  : '${st.sourceName} · ${st.message}';
+                              return Tooltip(
+                                message: st.message,
+                                child: Chip(
+                                  visualDensity: VisualDensity.compact,
+                                  avatar: Icon(Icons.circle,
+                                      size: 10, color: dotColor),
+                                  label: Text(text,
+                                      style: const TextStyle(fontSize: 12)),
+                                ),
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+        ),
       ),
     );
   }

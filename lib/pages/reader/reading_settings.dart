@@ -780,6 +780,34 @@ class _ReadingSettingsState extends State<ReadingSettings> {
               ),
             ),
           ),
+        // 画面垂直对齐（居中 / 靠上贴边 / 靠下贴边）
+        if (logic.readingMethod != ReadingMethod.topToBottomContinuously)
+          SliverToBoxAdapter(
+            child: ListTile(
+              leading: const Icon(Icons.vertical_align_center_outlined),
+              title: Text("画面对齐方式".tl),
+              subtitle: Text("居中或紧贴屏幕上/下边缘".tl),
+              trailing: Select(
+                initialValue: int.tryParse(appdata.getReaderSetting(
+                      isEnabledSpecificSettings ? comicId : null,
+                      isEnabledSpecificSettings ? sourceKey : null,
+                      113,
+                    )) ??
+                    0,
+                values: ["居中".tl, "靠上贴边".tl, "靠下贴边".tl],
+                onChange: (int i) {
+                  appdata.setReaderSetting(
+                    isEnabledSpecificSettings ? comicId : null,
+                    isEnabledSpecificSettings ? sourceKey : null,
+                    113,
+                    i.toString(),
+                  );
+                  appdata.updateSettings();
+                  logic.update();
+                },
+              ),
+            ),
+          ),
         // 双击缩放
         SliverToBoxAdapter(
           child: SwitchListTile(

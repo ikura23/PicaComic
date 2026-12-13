@@ -33,6 +33,8 @@ class MainActivity: FlutterFragmentActivity() {
     private var pendingStorageAccessResult: MethodChannel.Result? = null
     private var widgetChannel: MethodChannel? = null
     private var pendingWidgetAction: String? = null
+    private var migrationChannel: MethodChannel? = null
+    private var pendingIncomingBackupPath: String? = null
 
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -194,17 +196,148 @@ class MainActivity: FlutterFragmentActivity() {
                 }
             }
         }
+
+        migrationChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            MIGRATION_CHANNEL,
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "detectInstalledOldApps" -> result.success(detectInstalledOldApps())
+                    "launchApp" -> {
+                        val pkg = call.argument<String>("packageName")
+                        result.success(!pkg.isNullOrEmpty() && launchInstalledApp(pkg))
+                    }
+                    "getPendingIncomingBackup" -> {
+                        val path = pendingIncomingBackupPath
+                        pendingIncomingBackupPath = null
+                        result.success(path)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleWidgetIntent(intent)
+        handleBackupIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         handleWidgetIntent(intent)
+        handleBackupIntent(intent)
+    }
+
+    /** 检测手机上已安装的旧版 PicaComic（自动排除本应用自身包名）。 */
+    private fun detectInstalledOldApps(): List<Map<String, String>> {
+        val candidates = listOf(
+            "com.github.pacalini.pica_comic" to "PicaComic (ccbkv / Pacalini)",
+            "com.github.wgh136.pica_comic" to "PicaComic (原版 wgh136)",
+            "com.example.pica_comic" to "PicaComic (衍生版)",
+            "com.apple.pica_comic" to "PicaComic (衍生版)",
+        )
+        val found = mutableListOf<Map<String, String>>()
+        for ((pkg, defaultLabel) in candidates) {
+            if (pkg == packageName) continue
+            try {
+                val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(pkg, 0)
+                }
+                val label = info.applicationInfo?.let {
+                    packageManager.getApplicationLabel(it)?.toString()
+                }?.takeIf { it.isNotBlank() } ?: defaultLabel
+                found.add(
+                    mapOf(
+                        "packageName" to pkg,
+                        "appName" to label,
+                        "versionName" to (info.versionName ?: ""),
+                    )
+                )
+            } catch (_: PackageManager.NameNotFoundException) {
+                // 未安装该包名，静默跳过
+            } catch (_: Throwable) {
+                // 忽略个别 ROM 权限异常
+            }
+        }
+        return found
+    }
+
+    /** 一键拉起已安装的旧版 PicaComic，方便用户导出备份。 */
+    private fun launchInstalledApp(targetPackage: String): Boolean {
+        return try {
+            val launchIntent = packageManager.getLaunchIntentForPackage(targetPackage)
+                ?: return false
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(launchIntent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** 接收通过“用其他应用打开 / 分享给 Pica Comic”传入的 .picadata 备份文件。 */
+    private fun handleBackupIntent(intent: Intent?) {
+        if (intent == null) return
+        val uri: Uri? = when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                val data = intent.data
+                if (data != null && data.scheme != "http" && data.scheme != "https") data else null
+            }
+            Intent.ACTION_SEND -> {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+            }
+            else -> null
+        }
+        if (uri == null) return
+
+        CoroutineScope(Dispatchers.IO).launch {
+            val cachedPath = copyIncomingBackupToCache(uri) ?: return@launch
+            runOnUiThread {
+                val channel = migrationChannel
+                if (channel != null) {
+                    channel.invokeMethod("onIncomingBackup", cachedPath)
+                } else {
+                    pendingIncomingBackupPath = cachedPath
+                }
+            }
+        }
+    }
+
+    private fun copyIncomingBackupToCache(uri: Uri): String? {
+        return try {
+            val stream = contentResolver.openInputStream(uri) ?: return null
+            stream.use { input ->
+                val header = ByteArray(2)
+                val readHeader = input.read(header)
+                // 仅接收有效 ZIP / .picadata 魔数（PK），防止误把无关文件当作备份弹窗
+                if (readHeader < 2 || header[0] != 0x50.toByte() || header[1] != 0x4B.toByte()) {
+                    return null
+                }
+                val outFile = java.io.File(
+                    cacheDir,
+                    "incoming_backup_${System.currentTimeMillis()}.picadata",
+                )
+                outFile.outputStream().use { output ->
+                    output.write(header, 0, readHeader)
+                    input.copyTo(output)
+                }
+                outFile.absolutePath
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun handleWidgetIntent(intent: Intent?) {
@@ -504,6 +637,7 @@ class MainActivity: FlutterFragmentActivity() {
 
     companion object {
         private const val DIRECTORY_CHANNEL = "ezvenera/directory"
+        private const val MIGRATION_CHANNEL = "pica_comic/migration"
         private const val DOWNLOAD_SERVICE_CHANNEL =
             "com.github.pacalini.pica_comic/download_service"
         private const val DIRECTORY_REQUEST_CODE = 14021

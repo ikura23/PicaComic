@@ -15,6 +15,7 @@ import 'package:pica_comic/base.dart';
 import 'history_page.dart';
 import 'package:pica_comic/utils/translations.dart';
 import 'package:pica_comic/utils/data_sync.dart';
+import 'package:pica_comic/utils/history_reader_launcher.dart';
 import 'image_favorites.dart';
 import 'local_add_comic.dart';
 import 'package:pica_comic/pages/pre_search_page.dart';
@@ -161,6 +162,45 @@ class MePage extends StatelessWidget {
     );
   }
 
+  static bool _openingContinueRead = false;
+
+  /// 轻点「继续阅读」卡片时直达上次话/页，缺失在线漫画源时温和引导。
+  Future<void> _continueReadingFromHistory(
+    BuildContext context,
+    History item,
+  ) async {
+    if (_openingContinueRead) return;
+    _openingContinueRead = true;
+    try {
+      if (isLocalHistoryEntry(item)) {
+        openLocalHistory(item);
+        return;
+      }
+      final ok = await openHistoryReader(
+        type: item.type.value,
+        target: item.target,
+        ep: item.ep,
+        page: item.page,
+      );
+      if (!ok && context.mounted) {
+        toComicPageWithHistory(context, item);
+      }
+    } finally {
+      _openingContinueRead = false;
+    }
+  }
+
+  String _formatHistoryProgress(History item) {
+    final epPart = item.ep > 0 ? '第${item.ep}话' : '';
+    final pagePart = item.page > 0
+        ? (item.maxPage != null && item.maxPage! > 0
+            ? '${item.page}/${item.maxPage}页'
+            : '第${item.page}页')
+        : '刚打开';
+    if (epPart.isEmpty) return pagePart;
+    return '$epPart · $pagePart';
+  }
+
   Widget buildHistory(BuildContext context) {
     return StateBuilder<SimpleController>(
         tag: "me_page_history",
@@ -175,8 +215,8 @@ class MePage extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   fluent.ListTile(
-                    leading: const Icon(fluent.FluentIcons.history),
-                    title: Text("历史记录".tl),
+                    leading: const Icon(fluent.FluentIcons.reading_mode),
+                    title: Text("继续阅读".tl),
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -197,86 +237,145 @@ class MePage extends StatelessWidget {
                             style: ts.s12,
                           ),
                         ),
+                        Text("全部历史".tl, style: ts.s12),
+                        const SizedBox(width: 4),
                         const Icon(fluent.FluentIcons.chevron_right),
                       ],
                     ),
                     onPressed: () => context.to(() => const HistoryPage()),
                   ),
                   const SizedBox(height: 8),
-                  SizedBox(
-                    height: appdata.appSettings.homePageHistoryDisplayType == 0
-                        ? 128
-                        : 88,
-                    child: ListView.builder(
-                      scrollDirection: Axis.horizontal,
-                      itemCount: history.length,
-                      itemBuilder: (context, index) {
-                        if (appdata.appSettings.homePageHistoryDisplayType ==
-                            1) {
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8),
-                            child: SizedBox(
-                              width: 220,
-                              child: fluent.HoverButton(
-                                onPressed: () => toComicPageWithHistory(
-                                    context, history[index]),
-                                builder: (context, states) {
-                                  return Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 10, vertical: 10),
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(8),
-                                      color: fluent.FluentTheme.of(context)
-                                          .resources
-                                          .cardBackgroundFillColorSecondary,
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            history[index].title,
+                  if (history.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                      child: Text(
+                        "最近看过的漫画会出现在这里，轻点一键续读".tl,
+                        style: ts.s12,
+                      ),
+                    )
+                  else
+                    SizedBox(
+                      height: appdata.appSettings.homePageHistoryDisplayType == 0
+                          ? 172
+                          : 88,
+                      child: ListView.builder(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: history.length,
+                        itemBuilder: (context, index) {
+                          final item = history[index];
+                          if (appdata.appSettings.homePageHistoryDisplayType ==
+                              1) {
+                            return Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                              child: SizedBox(
+                                width: 220,
+                                child: fluent.HoverButton(
+                                  onPressed: () =>
+                                      _continueReadingFromHistory(context, item),
+                                  builder: (context, states) {
+                                    return Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 10, vertical: 10),
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(8),
+                                        color: fluent.FluentTheme.of(context)
+                                            .resources
+                                            .cardBackgroundFillColorSecondary,
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.spaceBetween,
+                                        children: [
+                                          Text(
+                                            item.title,
                                             maxLines: 2,
                                             overflow: TextOverflow.ellipsis,
                                           ),
+                                          Text(
+                                            _formatHistoryProgress(item),
+                                            style: const TextStyle(fontSize: 11),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            );
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: SizedBox(
+                              width: 104,
+                              child: fluent.HoverButton(
+                                onPressed: () =>
+                                    _continueReadingFromHistory(context, item),
+                                builder: (context, states) {
+                                  return Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      SizedBox(
+                                        width: 104,
+                                        height: 132,
+                                        child: ClipRRect(
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                          child: Stack(
+                                            fit: StackFit.expand,
+                                            children: [
+                                              buildHistoryCover(
+                                                item,
+                                                width: 104,
+                                                height: 132,
+                                              ),
+                                              Positioned(
+                                                left: 0,
+                                                right: 0,
+                                                bottom: 0,
+                                                child: Container(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 3),
+                                                  color: Colors.black54,
+                                                  child: Text(
+                                                    _formatHistoryProgress(item),
+                                                    style: const TextStyle(
+                                                      color: Colors.white,
+                                                      fontSize: 10,
+                                                    ),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
                                         ),
-                                        const SizedBox(width: 8),
-                                        Text(
-                                          history[index].type.name,
-                                          style: const TextStyle(fontSize: 12),
-                                        ),
-                                      ],
-                                    ),
+                                      ),
+                                      const SizedBox(height: 4),
+                                      Text(
+                                        item.title,
+                                        style: const TextStyle(fontSize: 12),
+                                        maxLines: 2,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
                                   );
                                 },
                               ),
                             ),
                           );
-                        }
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          child: fluent.HoverButton(
-                            onPressed: () =>
-                                toComicPageWithHistory(context, history[index]),
-                            builder: (context, states) {
-                              return Container(
-                                width: 96,
-                                height: 128,
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                clipBehavior: Clip.antiAlias,
-                                child: buildHistoryCover(
-                                  history[index],
-                                  width: 96,
-                                  height: 128,
-                                ),
-                              );
-                            },
-                          ),
-                        );
-                      },
+                        },
+                      ),
                     ),
-                  ),
                 ],
               ),
             );
@@ -288,24 +387,27 @@ class MePage extends StatelessWidget {
                 color: Theme.of(context).colorScheme.outlineVariant,
                 width: 0.6,
               ),
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(12),
             ),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(8),
-              onTap: () => context.to(() => const HistoryPage()),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SizedBox(
-                    height: 48,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                InkWell(
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(12)),
+                  onTap: () => context.to(() => const HistoryPage()),
+                  child: SizedBox(
+                    height: 46,
                     child: Row(
                       children: [
-                        const Icon(Icons.history).paddingLeft(16),
-                        const SizedBox(width: 12),
-                        Center(
-                          child: Text("历史记录".tl, style: ts.s16),
-                        ),
+                        Icon(
+                          Icons.menu_book_rounded,
+                          size: 20,
+                          color: Theme.of(context).colorScheme.primary,
+                        ).paddingLeft(14),
+                        const SizedBox(width: 10),
+                        Text("继续阅读".tl, style: ts.s16),
                         Container(
                           margin: const EdgeInsets.symmetric(horizontal: 8),
                           padding: const EdgeInsets.symmetric(
@@ -324,27 +426,49 @@ class MePage extends StatelessWidget {
                           ),
                         ),
                         const Spacer(),
-                        const Icon(Icons.arrow_right).paddingRight(16),
+                        Text(
+                          "全部历史".tl,
+                          style: ts.s12.withColor(
+                              Theme.of(context).colorScheme.outline),
+                        ),
+                        const Icon(Icons.chevron_right, size: 18)
+                            .paddingRight(10),
                       ],
                     ),
                   ),
+                ),
+                if (history.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
+                    child: Text(
+                      "最近看过的漫画会出现在这里，轻点直接续读，长按看详情".tl,
+                      style: ts.s12.withColor(
+                          Theme.of(context).colorScheme.outline),
+                    ),
+                  )
+                else
                   SizedBox(
                     height: appdata.appSettings.homePageHistoryDisplayType == 0
-                        ? 128
+                        ? 176
                         : 88,
                     child: ListView.builder(
                       scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
                       itemCount: history.length,
                       itemBuilder: (context, index) {
+                        final item = history[index];
                         if (appdata.appSettings.homePageHistoryDisplayType ==
                             1) {
                           return InkWell(
                             onTap: () =>
-                                toComicPageWithHistory(context, history[index]),
+                                _continueReadingFromHistory(context, item),
+                            onLongPress: () =>
+                                toComicPageWithHistory(context, item),
                             borderRadius: BorderRadius.circular(8),
                             child: Container(
                               width: 220,
-                              margin: const EdgeInsets.symmetric(horizontal: 8),
+                              margin:
+                                  const EdgeInsets.symmetric(horizontal: 6),
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 10, vertical: 10),
                               decoration: BoxDecoration(
@@ -353,52 +477,140 @@ class MePage extends StatelessWidget {
                                     .colorScheme
                                     .secondaryContainer,
                               ),
-                              child: Row(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Expanded(
-                                    child: Text(
-                                      history[index].title,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
                                   Text(
-                                    history[index].type.name,
-                                    style: const TextStyle(fontSize: 12),
+                                    item.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  Text(
+                                    '${item.type.name} · ${_formatHistoryProgress(item)}',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ],
                               ),
                             ),
                           );
                         }
-                        return InkWell(
-                          onTap: () =>
-                              toComicPageWithHistory(context, history[index]),
-                          borderRadius: BorderRadius.circular(8),
-                          child: Container(
-                            width: 96,
-                            height: 128,
-                            margin: const EdgeInsets.symmetric(horizontal: 8),
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(8),
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .secondaryContainer,
-                            ),
-                            clipBehavior: Clip.antiAlias,
-                            child: buildHistoryCover(
-                              history[index],
-                              width: 96,
-                              height: 128,
+                        return SizedBox(
+                          width: 114,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 5),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () =>
+                                  _continueReadingFromHistory(context, item),
+                              onLongPress: () =>
+                                  toComicPageWithHistory(context, item),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Container(
+                                    width: 104,
+                                    height: 132,
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(8),
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .secondaryContainer,
+                                    ),
+                                    clipBehavior: Clip.antiAlias,
+                                    child: Stack(
+                                      fit: StackFit.expand,
+                                      children: [
+                                        buildHistoryCover(
+                                          item,
+                                          width: 104,
+                                          height: 132,
+                                        ),
+                                        Positioned(
+                                          top: 4,
+                                          right: 4,
+                                          child: Material(
+                                            color: Colors.black45,
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            child: InkWell(
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                              onTap: () =>
+                                                  toComicPageWithHistory(
+                                                      context, item),
+                                              child: const Padding(
+                                                padding: EdgeInsets.all(3),
+                                                child: Icon(
+                                                  Icons.info_outline,
+                                                  size: 14,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        Positioned(
+                                          left: 0,
+                                          right: 0,
+                                          bottom: 0,
+                                          child: Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 3,
+                                            ),
+                                            decoration: const BoxDecoration(
+                                              gradient: LinearGradient(
+                                                begin: Alignment.topCenter,
+                                                end: Alignment.bottomCenter,
+                                                colors: [
+                                                  Colors.transparent,
+                                                  Colors.black87,
+                                                ],
+                                              ),
+                                            ),
+                                            child: Text(
+                                              _formatHistoryProgress(item),
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 10,
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    item.title,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      height: 1.2,
+                                    ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         );
                       },
                     ),
-                  ).paddingHorizontal(8).paddingBottom(12),
-                ],
-              ),
+                  ).paddingBottom(10),
+              ],
             ),
           );
         });

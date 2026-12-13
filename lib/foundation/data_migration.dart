@@ -618,3 +618,73 @@ void _copyDirectorySync(Directory source, Directory destination) {
     }
   }
 }
+
+/// 扫描常见下载/文档目录中最近生成的 `.picadata` 备份文件（按修改时间倒序返回）。
+/// 遇到无权限或不存在的目录会自动静默跳过，绝不抛出异常。
+Future<List<File>> scanRecentBackupFiles({
+  List<String>? searchDirs,
+  Duration maxAge = const Duration(hours: 24),
+  DateTime? modifiedAfter,
+}) async {
+  final dirs = searchDirs ?? _defaultBackupSearchDirs();
+  final cutoff = modifiedAfter ?? DateTime.now().subtract(maxAge);
+  final found = <File>[];
+  final seenPaths = <String>{};
+
+  for (final dirPath in dirs) {
+    final dir = Directory(dirPath);
+    try {
+      if (!dir.existsSync()) continue;
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File) continue;
+        final lower = p.basename(entity.path).toLowerCase();
+        if (!lower.endsWith('.picadata')) continue;
+        if (!seenPaths.add(entity.path)) continue;
+        final stat = entity.statSync();
+        if (stat.size >= 22 && !stat.modified.isBefore(cutoff)) {
+          found.add(entity);
+        }
+      }
+    } catch (_) {
+      // Android 11+ 未授存储权限或系统受限目录时静默跳过
+    }
+  }
+
+  found.sort((a, b) {
+    try {
+      return b.lastModifiedSync().compareTo(a.lastModifiedSync());
+    } catch (_) {
+      return 0;
+    }
+  });
+  return found;
+}
+
+List<String> _defaultBackupSearchDirs() {
+  if (Platform.isAndroid) {
+    return const [
+      '/storage/emulated/0/Download',
+      '/storage/emulated/0/Documents',
+      '/storage/emulated/0/Download/PicaComic',
+      '/storage/emulated/0/PicaComic',
+    ];
+  }
+  if (Platform.isWindows) {
+    final userProfile = Platform.environment['USERPROFILE'];
+    if (userProfile != null && userProfile.isNotEmpty) {
+      return [
+        p.join(userProfile, 'Downloads'),
+        p.join(userProfile, 'Documents'),
+        p.join(userProfile, 'Desktop'),
+      ];
+    }
+  }
+  final home = Platform.environment['HOME'];
+  if (home != null && home.isNotEmpty) {
+    return [
+      p.join(home, 'Downloads'),
+      p.join(home, 'Documents'),
+    ];
+  }
+  return const [];
+}

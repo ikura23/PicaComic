@@ -328,14 +328,11 @@ class TapController {
         controller.getInitialScale?.call() == null) {
       return;
     }
-    if (!logic.readingMethod.useComicImage) {
-      controller.onDoubleClick?.call();
-      return;
-    }
-    if (controller.scale != controller.getInitialScale?.call()) {
-      target = controller.getInitialScale!.call()!;
+    final initialScale = controller.getInitialScale!.call()!;
+    if ((controller.scale! - initialScale).abs() > 0.05) {
+      target = initialScale;
     } else {
-      target = controller.getInitialScale!.call()! * 1.75;
+      target = initialScale * 1.75;
     }
     var size = MediaQuery.of(App.globalContext!).size;
     controller.animateScale?.call(target,

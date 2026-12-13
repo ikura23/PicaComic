@@ -393,6 +393,10 @@ class AutoUpdater {
     return Map<String, dynamic>.from(data);
   }
 
+  /// 自动检查到可用更新时用于驱动主界面底栏非打扰轻量浮窗（不再强弹窗打断看漫）
+  final ValueNotifier<UpdateInfo?> availableUpdate =
+      ValueNotifier<UpdateInfo?>(null);
+
   /// 自动检查更新（仅在启用自动更新时）
   Future<void> autoCheckForUpdates() async {
     if (appdata.settings[2] != "1") return;
@@ -410,12 +414,26 @@ class AutoUpdater {
 
       final updateInfo = await checkForUpdates();
       if (updateInfo != null) {
-        _showUpdateDialog(updateInfo, isAutoCheck: true);
+        availableUpdate.value = updateInfo;
       }
     } catch (e) {
       // 自动检查失败时不显示错误
       KazumiLogger().w('Update: auto check for updates failed', error: e);
     }
+  }
+
+  /// 用户点击非打扰浮窗中的「更新」时展示完整更新对话框。
+  void presentAvailableUpdate() {
+    final info = availableUpdate.value;
+    if (info == null) return;
+    availableUpdate.value = null;
+    _showUpdateDialog(info, isAutoCheck: false);
+  }
+
+  /// 用户点击非打扰浮窗的「×」忽略本次提醒，写入冷却时间戳。
+  void dismissAvailableUpdate() {
+    availableUpdate.value = null;
+    appdata.writeLastCheckUpdate(DateTime.now().millisecondsSinceEpoch);
   }
 
   /// 手动检查更新
@@ -1059,14 +1077,17 @@ class AutoUpdater {
       throw Exception(downloadRes.errorMessageWithoutNull);
     }
 
-    // 下载完成后验证文件哈希
-    final downloadedHash = await calculateFileHash(file);
-    if (downloadedHash != expectedHash) {
-      // 哈希不匹配，删除文件并抛出异常
-      await file.delete();
-      throw Exception('文件完整性验证失败: 期望 $expectedHash，实际 $downloadedHash');
+    // 下载完成后仅在远端提供了预期哈希时验证文件完整性，避免无 digest 字段时误判失败
+    if (expectedHash.isNotEmpty) {
+      final downloadedHash = await calculateFileHash(file);
+      if (downloadedHash != expectedHash) {
+        await file.delete();
+        throw Exception('文件完整性验证失败: 期望 $expectedHash，实际 $downloadedHash');
+      }
+      KazumiLogger().i('Update: file downloaded and hash verified: $filePath');
+    } else {
+      KazumiLogger().i('Update: file downloaded (no remote digest provided): $filePath');
     }
-    KazumiLogger().i('Update: file downloaded and hash verified: $filePath');
 
     return filePath;
   }

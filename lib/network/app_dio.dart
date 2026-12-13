@@ -97,6 +97,7 @@ class MyLogInterceptor extends Interceptor {
 
 class AppHttpAdapter implements HttpClientAdapter{
   HttpClientAdapter? adapter;
+  int _adapterProxyEpoch = -1;
 
   final bool http2;
 
@@ -106,8 +107,9 @@ class AppHttpAdapter implements HttpClientAdapter{
     return http2 ? Http2Adapter(ConnectionManager(
       idleTimeout: const Duration(seconds: 15),
       onClientCreate: (_, config) {
-        if (proxyHttpOverrides?.proxyStr != null && appdata.settings[58] != "1") {
-          config.proxy = Uri.parse('http://${proxyHttpOverrides?.proxyStr}');
+        final uri = proxyHttpOverrides?.proxyUri;
+        if (uri != null && appdata.settings[58] != "1") {
+          config.proxy = uri;
         }
       },
     ),) : IOHttpClientAdapter();
@@ -132,7 +134,14 @@ class AppHttpAdapter implements HttpClientAdapter{
 
   @override
   Future<ResponseBody> fetch(RequestOptions o, Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async{
-    adapter ??= await createAdapter(http2);
+    if (adapter != null && _adapterProxyEpoch != proxyEpoch) {
+      adapter!.close(force: true);
+      adapter = null;
+    }
+    if (adapter == null) {
+      adapter = await createAdapter(http2);
+      _adapterProxyEpoch = proxyEpoch;
+    }
     int retry = 0;
     while(true){
       try{

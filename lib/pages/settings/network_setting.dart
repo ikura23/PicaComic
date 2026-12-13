@@ -161,6 +161,11 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
   String username = '';
   String password = '';
 
+  late final TextEditingController _hostController;
+  late final TextEditingController _portController;
+  late final TextEditingController _usernameController;
+  late final TextEditingController _passwordController;
+
   // USERNAME:PASSWORD@HOST:PORT
   String toProxyStr() {
     if (type == 'direct') {
@@ -224,7 +229,20 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
     } else {
       parseProxyString(proxy);
     }
+    _hostController = TextEditingController(text: host);
+    _portController = TextEditingController(text: port);
+    _usernameController = TextEditingController(text: username);
+    _passwordController = TextEditingController(text: password);
     super.initState();
+  }
+
+  @override
+  void dispose() {
+    _hostController.dispose();
+    _portController.dispose();
+    _usernameController.dispose();
+    _passwordController.dispose();
+    super.dispose();
   }
 
   @override
@@ -296,9 +314,9 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
                 border: const OutlineInputBorder(),
                 labelText: "主机".tl,
               ),
-              controller: TextEditingController(text: host),
+              controller: _hostController,
               onChanged: (v) {
-                host = v;
+                host = v.trim();
               },
               validator: (v) {
                 if (v?.isEmpty ?? false) {
@@ -315,9 +333,9 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
                 border: const OutlineInputBorder(),
                 labelText: "端口".tl,
               ),
-              controller: TextEditingController(text: port),
+              controller: _portController,
               onChanged: (v) {
-                port = v;
+                port = v.trim();
               },
               validator: (v) {
                 if (v?.isEmpty ?? true) {
@@ -337,9 +355,9 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
                 border: const OutlineInputBorder(),
                 labelText: "用户名".tl,
               ),
-              controller: TextEditingController(text: username),
+              controller: _usernameController,
               onChanged: (v) {
-                username = v;
+                username = v.trim();
               },
               validator: (v) {
                 if ((v?.isEmpty ?? false) && password.isNotEmpty) {
@@ -356,7 +374,7 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
                 border: const OutlineInputBorder(),
                 labelText: "密码".tl,
               ),
-              controller: TextEditingController(text: password),
+              controller: _passwordController,
               onChanged: (v) {
                 password = v;
               },
@@ -366,12 +384,14 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
           Padding(
             padding: const EdgeInsets.all(8.0),
             child: FilledButton(
-              onPressed: () {
+              onPressed: () async {
                 if (formKey.currentState?.validate() ?? false) {
                   appdata.settings[8] = toProxyStr();
-                  appdata.writeData();
-                  setNetworkProxy();
-                  Navigator.of(context).pop();
+                  await appdata.writeData();
+                  await setNetworkProxy();
+                  if (mounted) {
+                    Navigator.of(context).pop();
+                  }
                 }
               },
               child: Text("保存".tl),

@@ -18,6 +18,7 @@ import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/foundation/comic_source/built_in/jm.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/source_health_manager.dart';
 import 'package:pica_comic/foundation/image_enhance_shader.dart';
 import 'package:pica_comic/pages/settings/image_enhance_preview.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';

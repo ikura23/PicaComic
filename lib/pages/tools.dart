@@ -172,10 +172,12 @@ void openTool(BuildContext context) {
                       if (ComicSource.find('jm') == null) {
                         return "请先添加禁漫漫画源".tl;
                       }
-                      // 不调用 App.globalBack()，让 showInputDialog 自己关闭
-                      // 也不关闭工具侧边栏，直接导航到新页面
-                      App.mainNavigatorKey?.currentContext
-                          ?.to(() => ComicPage(sourceKey: 'jm', id: value));
+                      // showInputDialog 约 100ms 后自动关闭自身弹窗，随后自动收起工具侧边栏并直达漫画详情页
+                      Future.delayed(const Duration(milliseconds: 140), () {
+                        App.globalBack();
+                        App.mainNavigatorKey?.currentContext
+                            ?.to(() => ComicPage(sourceKey: 'jm', id: value));
+                      });
                       return null;
                     },
                   );

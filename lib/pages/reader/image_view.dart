@@ -136,14 +136,39 @@ extension ImageExt on ComicReadingPage {
 
           logic.photoViewControllers[index] ??= PhotoViewController();
 
+          final verticalAlignMode = appdata.getReaderSetting(
+            target,
+            logic.data.sourceKey,
+            113,
+          );
+          final Alignment singlePageAlignment = switch (verticalAlignMode) {
+            "1" => Alignment.topCenter,
+            "2" => Alignment.bottomCenter,
+            _ => Alignment.center,
+          };
+          final screenSize = MediaQuery.of(context).size;
+          final topSafePad =
+              (verticalAlignMode == "1" && appdata.settings.length > 95 && appdata.settings[95] == "1")
+                  ? MediaQuery.of(context).padding.top
+                  : 0.0;
+
           return PhotoViewGalleryPageOptions.customChild(
             controller: logic.photoViewControllers[index],
+            initialScale: 1.0,
+            minScale: 1.0,
+            maxScale: 2.5,
             heroAttributes:
                 PhotoViewHeroAttributes(tag: "$index/${logic.urls.length}"),
-            child: ComicImage(
-              filterQuality: FilterQuality.medium,
-              image: imageProvider,
-              fit: getFit(),
+            child: Padding(
+              padding: EdgeInsets.only(top: topSafePad),
+              child: ComicImage(
+                filterQuality: FilterQuality.medium,
+                image: imageProvider,
+                fit: getFit(),
+                alignment: singlePageAlignment,
+                height: verticalAlignMode == "0"
+                    ? null
+                    : (screenSize.height - topSafePad),
               errorBuilder: (_, error, s, retry) {
                 return Center(
                   child: SizedBox(
@@ -195,6 +220,7 @@ extension ImageExt on ComicReadingPage {
               },
               onInit: (state) => logic.imageStates.add(state),
               onDispose: (state) => logic.imageStates.remove(state),
+              ),
             ),
           );
         },
@@ -289,6 +315,22 @@ extension ImageExt on ComicReadingPage {
             images = images.reversed.toList();
           }
 
+          final verticalAlignMode = appdata.getReaderSetting(
+            target,
+            logic.data.sourceKey,
+            113,
+          );
+          final leftPageAlignment = switch (verticalAlignMode) {
+            "1" => Alignment.topRight,
+            "2" => Alignment.bottomRight,
+            _ => Alignment.centerRight,
+          };
+          final rightPageAlignment = switch (verticalAlignMode) {
+            "1" => Alignment.topLeft,
+            "2" => Alignment.bottomLeft,
+            _ => Alignment.centerLeft,
+          };
+
           return PhotoViewGalleryPageOptions.customChild(
               controller: logic.photoViewControllers[index],
               child: Row(
@@ -297,14 +339,14 @@ extension ImageExt on ComicReadingPage {
                     child: buildComicImageOrEmpty(
                       imageIndex: images[0],
                       fit: BoxFit.contain,
-                      alignment: Alignment.centerRight,
+                      alignment: leftPageAlignment,
                     ),
                   ),
                   Expanded(
                     child: buildComicImageOrEmpty(
                       imageIndex: images[1],
                       fit: BoxFit.contain,
-                      alignment: Alignment.centerLeft,
+                      alignment: rightPageAlignment,
                     ),
                   ),
                 ],

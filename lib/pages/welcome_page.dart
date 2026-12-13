@@ -9,7 +9,9 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/components/migration_dialog.dart';
+import 'package:pica_comic/foundation/data_migration.dart';
 import 'package:pica_comic/pages/main_page.dart';
+import 'package:pica_comic/utils/native_migration_bridge.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/app_dio.dart';
@@ -78,6 +80,11 @@ class _WelcomePageState extends State<WelcomePage> {
   void next() {
     controller.animateToPage((controller.page! + 1).round(),
         duration: const Duration(milliseconds: 200), curve: Curves.ease);
+  }
+
+  void jumpToPage(int targetPage) {
+    controller.animateToPage(targetPage,
+        duration: const Duration(milliseconds: 220), curve: Curves.ease);
   }
 
   void back() {
@@ -168,28 +175,135 @@ mixin class _WelcomePageComponents {
   }
 }
 
-class _AppIcon extends StatelessWidget with _WelcomePageComponents {
+class _AppIcon extends StatefulWidget {
   const _AppIcon();
 
   @override
+  State<_AppIcon> createState() => _AppIconState();
+}
+
+class _AppIconState extends State<_AppIcon> with _WelcomePageComponents {
+  List<InstalledOldApp> _installedOldApps = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _detectOldApps();
+  }
+
+  Future<void> _detectOldApps() async {
+    final apps = await NativeMigrationBridge.detectInstalledOldApps();
+    if (!mounted) return;
+    setState(() => _installedOldApps = apps);
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final state = context.findAncestorStateOfType<_WelcomePageState>()!;
+    final hasOld = _installedOldApps.isNotEmpty;
     return buildView(
       children: [
-        buildTitle("欢迎".tl),
+        buildTitle("欢迎使用 Pica Comic".tl),
         Expanded(
-          child: Center(
-            child: Container(
-              width: 256,
-              height: 256,
-              decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(50),
-                  image: const DecorationImage(
+          child: SingleChildScrollView(
+            child: Column(
+              children: [
+                const SizedBox(height: 8),
+                Container(
+                  width: 96,
+                  height: 96,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(24),
+                    image: const DecorationImage(
                       image: AssetImage("images/app_icon_no_bg.png"),
-                      filterQuality: FilterQuality.medium)),
+                      filterQuality: FilterQuality.medium,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  "你之前用过其他版本的 PicaComic 吗？".tl,
+                  textAlign: TextAlign.center,
+                  style: context.width > 500
+                      ? ts.s20.withHeight(1.4)
+                      : ts.s18.withHeight(1.4),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  "本版本使用独立包名，可与旧版并存安装；把收藏、历史、账号和漫画源搬过来确认无误后再卸载旧版即可。"
+                      .tl,
+                  textAlign: TextAlign.center,
+                  style: ts.s12.withColor(context.colorScheme.outline),
+                ),
+                if (hasOld) ...[
+                  const SizedBox(height: 12),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: context.colorScheme.primaryContainer
+                          .withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.check_circle_outline,
+                          size: 18,
+                          color: context.colorScheme.primary,
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            "已检测到本机旧版：${_installedOldApps.first.displayLabel}",
+                            style: ts.s12
+                                .withColor(context.colorScheme.onPrimaryContainer),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 20),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  alignment: WrapAlignment.center,
+                  children: [
+                    Button.filled(
+                      onPressed: () => state.jumpToPage(1),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.drive_file_move_outlined),
+                          const SizedBox(width: 8),
+                          Text(
+                            hasOld ? "用过旧版，一键搬家".tl : "我有旧版数据，去迁移".tl,
+                          ),
+                        ],
+                      ),
+                    ),
+                    Button.outlined(
+                      onPressed: () => state.jumpToPage(2),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(Icons.rocket_launch_outlined),
+                          const SizedBox(width: 8),
+                          Text("我是新用户，直接开始".tl),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ],
             ),
           ),
         ),
-        buildBottom(context, 0)
+        const SizedBox(height: 12),
       ],
     );
   }
@@ -203,8 +317,113 @@ class _ImportBackup extends StatefulWidget {
 }
 
 class _ImportBackupState extends State<_ImportBackup>
-    with _WelcomePageComponents {
+    with _WelcomePageComponents, WidgetsBindingObserver {
   bool _isImporting = false;
+  bool _waitingReturnFromOldApp = false;
+  DateTime? _launchedOldAppAt;
+  List<InstalledOldApp> _installedOldApps = const [];
+  File? _detectedRecentBackup;
+  String? _statusHint;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _initDetection();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  Future<void> _initDetection() async {
+    final apps = await NativeMigrationBridge.detectInstalledOldApps();
+    final recent = await scanRecentBackupFiles(
+      maxAge: const Duration(days: 7),
+    );
+    if (!mounted) return;
+    setState(() {
+      _installedOldApps = apps;
+      _detectedRecentBackup = recent.isNotEmpty ? recent.first : null;
+    });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        _waitingReturnFromOldApp &&
+        !_isImporting) {
+      _waitingReturnFromOldApp = false;
+      _scanAndPromptAfterReturn();
+    }
+  }
+
+  Future<void> _scanAndPromptAfterReturn() async {
+    // 稍微等待系统文件系统把 SAF 写出的 .picadata 刷盘完成
+    await Future.delayed(const Duration(milliseconds: 600));
+    if (!mounted || _isImporting) return;
+    final after = _launchedOldAppAt?.subtract(const Duration(minutes: 2));
+    final files = await scanRecentBackupFiles(
+      modifiedAfter: after,
+      maxAge: const Duration(hours: 24),
+    );
+    if (!mounted) return;
+    if (files.isEmpty) {
+      setState(() {
+        _statusHint =
+            '未自动扫到刚导出的文件（可能未授存储权限或保存在自定义目录），请点击下方「手动选择本地备份」或直接从文件管理器分享给本 App。';
+      });
+      return;
+    }
+    final latest = files.first;
+    setState(() {
+      _detectedRecentBackup = latest;
+      _statusHint = '已自动检测到最新备份：${latest.uri.pathSegments.last}';
+    });
+    await _importLocalBackup(presetFilePath: latest.path);
+  }
+
+  Future<void> _launchOldAppForExport() async {
+    if (_installedOldApps.isEmpty) return;
+    final target = _installedOldApps.first;
+    // 提前温柔尝试申请存储读取权限，方便切回后自动扫出 Download/ 下刚保存的备份；拒绝也能走手动/分享
+    await NativeMigrationBridge.ensureStorageAccess();
+    if (!mounted) return;
+    final ok = await NativeMigrationBridge.launchOldApp(target.packageName);
+    if (!mounted) return;
+    if (ok) {
+      setState(() {
+        _waitingReturnFromOldApp = true;
+        _launchedOldAppAt = DateTime.now();
+        _statusHint =
+            '已打开旧版！请在旧版点「设置 → 导出用户数据（不含下载更快）→ 保存」，然后切回本 App 即可自动识别导入。';
+      });
+    } else {
+      showToast(message: '未能自动打开旧版，请手动切换去旧版导出后再回来。'.tl);
+    }
+  }
+
+  Future<void> _manualScanDownloads() async {
+    await NativeMigrationBridge.ensureStorageAccess();
+    final files = await scanRecentBackupFiles(
+      maxAge: const Duration(days: 30),
+    );
+    if (!mounted) return;
+    if (files.isEmpty) {
+      setState(() {
+        _detectedRecentBackup = null;
+        _statusHint = '下载目录暂未扫到 .picadata 文件，请点击「手动选择本地备份」。';
+      });
+      return;
+    }
+    setState(() {
+      _detectedRecentBackup = files.first;
+      _statusHint = '已扫到最新备份：${files.first.uri.pathSegments.last}';
+    });
+    await _importLocalBackup(presetFilePath: files.first.path);
+  }
 
   Future<void> _finishMigration() async {
     appdata.firstUse[3] = "1";
@@ -224,11 +443,14 @@ class _ImportBackupState extends State<_ImportBackup>
     }
   }
 
-  Future<void> _importLocalBackup() async {
+  Future<void> _importLocalBackup({String? presetFilePath}) async {
     if (_isImporting) return;
     setState(() => _isImporting = true);
     try {
-      final result = await runGuidedBackupMigration(context);
+      final result = await runGuidedBackupMigration(
+        context,
+        filePath: presetFilePath,
+      );
       if (!mounted) return;
       if (result != null && result.success) {
         await _finishMigration();
@@ -256,75 +478,157 @@ class _ImportBackupState extends State<_ImportBackup>
 
   @override
   Widget build(BuildContext context) {
+    final hasOld = _installedOldApps.isNotEmpty;
     return buildView(
       children: [
-        buildTitle("无缝迁移数据".tl),
-        const SizedBox(height: 8),
-        Text(
-          "支持直接从原版 PicaComic / Pacalini / ccbkv 一键迁移设置、账号、本地收藏、阅读历史与外置下载目录，可与旧版并存验证后再卸载。"
-              .tl,
-          style: context.width > 500
-              ? ts.s16.withHeight(1.7)
-              : ts.s14.withHeight(1.5),
-        ),
-        const SizedBox(height: 12),
-        Text(
-          "导入前会先体检预览数据清单，并自动创建失败回滚快照。".tl,
-          style: (context.width > 500 ? ts.s14 : ts.s12)
-              .withColor(context.colorScheme.outline),
-        ),
-        const Spacer(),
-        Center(
+        buildTitle("傻瓜式一键搬家".tl),
+        Expanded(
           child: _isImporting
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const CircularProgressIndicator(),
-                    const SizedBox(height: 16),
-                    Text("正在迁移...".tl),
-                  ],
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const CircularProgressIndicator(),
+                      const SizedBox(height: 16),
+                      Text("正在无损迁移...".tl),
+                    ],
+                  ),
                 )
-              : Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Wrap(
-                      spacing: 12,
-                      runSpacing: 12,
-                      alignment: WrapAlignment.center,
-                      children: [
-                        Button.filled(
-                          onPressed: _importLocalBackup,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
+              : SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (hasOld) ...[
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: context.colorScheme.primaryContainer
+                                .withValues(alpha: 0.45),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Icon(Icons.file_open),
-                              const SizedBox(width: 8),
-                              Text("选择本地备份 (.picadata)".tl),
+                              Text(
+                                "推荐：从旧版一键导出并自动识别".tl,
+                                style: ts.s14.withColor(
+                                  context.colorScheme.onPrimaryContainer,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                "1. 点下方按钮打开旧版（${_installedOldApps.first.displayLabel}）\n"
+                                "2. 在旧版点「设置 → 导出用户数据（不含下载更快）→ 保存」\n"
+                                "3. 切回本 App，自动弹出体检确认卡一键搬完！"
+                                    .tl,
+                                style: ts.s12.withHeight(1.5),
+                              ),
+                              const SizedBox(height: 10),
+                              Button.filled(
+                                onPressed: _launchOldAppForExport,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.open_in_new),
+                                    const SizedBox(width: 8),
+                                    Text("① 一键打开旧版去导出".tl),
+                                  ],
+                                ),
+                              ),
                             ],
                           ),
                         ),
-                        Button.outlined(
-                          onPressed: _importFromWebDav,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(Icons.cloud_download_outlined),
-                              const SizedBox(width: 8),
-                              Text("从 WebDAV 一键恢复".tl),
-                            ],
-                          ),
-                        ),
+                        const SizedBox(height: 12),
                       ],
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      "全新用户可直接点击右下角“继续”跳过".tl,
-                      style: ts.s12.withColor(context.colorScheme.outline),
-                    ),
-                  ],
+                      if (_detectedRecentBackup != null) ...[
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: context.colorScheme.secondaryContainer
+                                .withValues(alpha: 0.5),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.auto_awesome, size: 20),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  "发现已有备份：${_detectedRecentBackup!.uri.pathSegments.last}",
+                                  style: ts.s12,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Button.filled(
+                                onPressed: () => _importLocalBackup(
+                                  presetFilePath: _detectedRecentBackup!.path,
+                                ),
+                                child: Text("直接导入".tl),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      if (_statusHint != null) ...[
+                        Text(
+                          _statusHint!,
+                          style: ts.s12.withColor(context.colorScheme.primary),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        children: [
+                          Button.filled(
+                            onPressed: () => _importLocalBackup(),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.file_open),
+                                const SizedBox(width: 6),
+                                Text("手动选择本地备份".tl),
+                              ],
+                            ),
+                          ),
+                          Button.outlined(
+                            onPressed: _importFromWebDav,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.cloud_download_outlined),
+                                const SizedBox(width: 6),
+                                Text("从 WebDAV 恢复".tl),
+                              ],
+                            ),
+                          ),
+                          Button.text(
+                            onPressed: _manualScanDownloads,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.refresh),
+                                const SizedBox(width: 4),
+                                Text("扫描下载目录".tl),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        "提示：也可以在文件管理器/微信/QQ 中直接点击 .picadata 备份，选“用 Pica Comic 打开”或“分享给 Pica Comic”直接导入。"
+                            .tl,
+                        style: ts.s12.withColor(context.colorScheme.outline),
+                      ),
+                    ],
+                  ),
                 ),
         ),
-        const Spacer(),
         buildBottom(context, 1),
       ],
     );

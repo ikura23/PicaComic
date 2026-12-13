@@ -7,6 +7,8 @@ bool get _useCodeberg =>
     appdata.settings.length > 105 && appdata.settings[105] == "1";
 
 const _githubComicSourceRepositoryUrl =
+    "https://raw.githubusercontent.com/ikura23/pica_configs/refs/heads/master/";
+const _legacyGithubComicSourceRepositoryUrl =
     "https://raw.githubusercontent.com/ccbkv/pica_configs/refs/heads/master/";
 const _codebergComicSourceRepositoryUrl =
     "https://codeberg.org/ccbkv/pica_configs/raw/branch/master/";
@@ -27,13 +29,24 @@ String get kHtApiListUrl => _useCodeberg
 String get kGroupUrl => kProjectIssuesUrl;
 
 String resolveComicSourceUrl(String url) {
-  if (_useCodeberg && url.startsWith(_githubComicSourceRepositoryUrl)) {
-    return url.replaceFirst(
-        _githubComicSourceRepositoryUrl, _codebergComicSourceRepositoryUrl);
-  }
-  if (!_useCodeberg && url.startsWith(_codebergComicSourceRepositoryUrl)) {
-    return url.replaceFirst(
-        _codebergComicSourceRepositoryUrl, _githubComicSourceRepositoryUrl);
+  if (_useCodeberg) {
+    if (url.startsWith(_githubComicSourceRepositoryUrl)) {
+      return url.replaceFirst(
+          _githubComicSourceRepositoryUrl, _codebergComicSourceRepositoryUrl);
+    }
+    if (url.startsWith(_legacyGithubComicSourceRepositoryUrl)) {
+      return url.replaceFirst(_legacyGithubComicSourceRepositoryUrl,
+          _codebergComicSourceRepositoryUrl);
+    }
+  } else {
+    if (url.startsWith(_codebergComicSourceRepositoryUrl)) {
+      return url.replaceFirst(
+          _codebergComicSourceRepositoryUrl, _githubComicSourceRepositoryUrl);
+    }
+    if (url.startsWith(_legacyGithubComicSourceRepositoryUrl)) {
+      return url.replaceFirst(_legacyGithubComicSourceRepositoryUrl,
+          _githubComicSourceRepositoryUrl);
+    }
   }
   return url;
 }

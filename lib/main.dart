@@ -33,7 +33,10 @@ import 'package:pica_comic/utils/tags_translation.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'components/components.dart';
+import 'components/migration_dialog.dart';
 import 'network/webdav.dart';
+import 'utils/native_migration_bridge.dart';
+import 'utils/translations.dart';
 
 void main(List<String> args) {
   if (runWebViewTitleBarWidget(args)) {
@@ -49,7 +52,7 @@ void main(List<String> args) {
           "${details.exception}\n${details.stack}");
     };
 
-    setNetworkProxy();
+    await setNetworkProxy();
     String? initialWidgetAction;
     if (PlatformUtils.isOhos) {
       await OhosWidgetService.instance.initialize();
@@ -223,6 +226,22 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     }
     WidgetsBinding.instance.addObserver(this);
     notifications.init();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      NativeMigrationBridge.listenIncomingBackups((filePath) async {
+        final ctx = App.globalContext;
+        if (ctx == null || !ctx.mounted) return;
+        final res = await runGuidedBackupMigration(ctx, filePath: filePath);
+        if (res != null && res.success) {
+          appdata.firstUse[3] = "1";
+          await appdata.writeData();
+          if (App.isAndroid) {
+            AndroidFirstUseManager.instance.setFirstUse3("1");
+          }
+          showToast(message: "外部备份迁移完成".tl);
+          MyApp.updater?.call();
+        }
+      });
+    });
 
     // 安全检查截图阻止设置
     try {

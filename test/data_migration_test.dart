@@ -232,4 +232,26 @@ void main() {
       isFalse,
     );
   });
+
+  test('scanRecentBackupFiles 按修改时间倒序扫出最新 .picadata 并跳过无关文件', () async {
+    final scanDir = Directory(p.join(workDir.path, 'downloads'))
+      ..createSync(recursive: true);
+    final oldFile = File(p.join(scanDir.path, 'old.picadata'))
+      ..writeAsBytesSync(List<int>.filled(64, 0x50));
+    final newFile = File(p.join(scanDir.path, 'new.picadata'))
+      ..writeAsBytesSync(List<int>.filled(64, 0x50));
+    File(p.join(scanDir.path, 'ignore.txt')).writeAsStringSync('not backup');
+
+    final now = DateTime.now();
+    oldFile.setLastModifiedSync(now.subtract(const Duration(minutes: 30)));
+    newFile.setLastModifiedSync(now.subtract(const Duration(minutes: 1)));
+
+    final results = await scanRecentBackupFiles(
+      searchDirs: [scanDir.path, p.join(workDir.path, 'non_existent')],
+      maxAge: const Duration(hours: 2),
+    );
+    expect(results.length, 2);
+    expect(p.basename(results.first.path), 'new.picadata');
+    expect(p.basename(results.last.path), 'old.picadata');
+  });
 }

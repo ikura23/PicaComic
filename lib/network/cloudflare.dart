@@ -73,7 +73,8 @@ class CloudflareInterceptor extends Interceptor {
 
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
-    if (err.response?.statusCode == 403) {
+    final code = err.response?.statusCode;
+    if (code == 403 || code == 503) {
       handler.next(_check(err.response!) ?? err);
     } else {
       handler.next(err);
@@ -82,7 +83,8 @@ class CloudflareInterceptor extends Interceptor {
 
   @override
   void onResponse(Response response, ResponseInterceptorHandler handler) {
-    if (response.statusCode == 403) {
+    final code = response.statusCode;
+    if (code == 403 || code == 503) {
       var err = _check(response);
       if (err != null) {
         handler.reject(err);
@@ -95,6 +97,23 @@ class CloudflareInterceptor extends Interceptor {
   CloudflareException? _check(Response response) {
     if (response.headers['cf-mitigated']?.firstOrNull == "challenge") {
       return CloudflareException(response.requestOptions.uri.toString());
+    }
+    // 针对 503 仅当命中 Cloudflare 响应头或质询页面特征时才判定为 CF 盾，避免误判普通服务器过载
+    if (response.statusCode == 503) {
+      final server =
+          response.headers['server']?.join(' ').toLowerCase() ?? '';
+      final hasCfHeader =
+          server.contains('cloudflare') || response.headers['cf-ray'] != null;
+      final bodyStr = response.data is String
+          ? (response.data as String).toLowerCase()
+          : '';
+      final hasChallengeBody = bodyStr.contains('just a moment') ||
+          bodyStr.contains('cf-browser-verification') ||
+          bodyStr.contains('challenge-platform') ||
+          bodyStr.contains('__cf_chl_');
+      if (hasCfHeader || hasChallengeBody) {
+        return CloudflareException(response.requestOptions.uri.toString());
+      }
     }
     return null;
   }
