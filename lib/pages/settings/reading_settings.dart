@@ -299,11 +299,6 @@ class _ReadingSettingsState extends State<ReadingSettings> {
           icon: const Icon(Icons.zoom_out_map),
         ),
         SwitchSetting(
-          title: "长按缩放".tl,
-          settingsIndex: 55,
-          icon: const Icon(Icons.zoom_in),
-        ),
-        SwitchSetting(
           title: "显示页面信息".tl,
           settingsIndex: 57,
           icon: const Icon(Icons.insert_drive_file_outlined),

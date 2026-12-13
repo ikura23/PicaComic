@@ -326,37 +326,10 @@ class MePage extends StatelessWidget {
                                         child: ClipRRect(
                                           borderRadius:
                                               BorderRadius.circular(8),
-                                          child: Stack(
-                                            fit: StackFit.expand,
-                                            children: [
-                                              buildHistoryCover(
-                                                item,
-                                                width: 104,
-                                                height: 132,
-                                              ),
-                                              Positioned(
-                                                left: 0,
-                                                right: 0,
-                                                bottom: 0,
-                                                child: Container(
-                                                  padding: const EdgeInsets
-                                                      .symmetric(
-                                                      horizontal: 6,
-                                                      vertical: 3),
-                                                  color: Colors.black54,
-                                                  child: Text(
-                                                    _formatHistoryProgress(item),
-                                                    style: const TextStyle(
-                                                      color: Colors.white,
-                                                      fontSize: 10,
-                                                    ),
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
+                                          child: buildHistoryCover(
+                                            item,
+                                            width: 104,
+                                            height: 132,
                                           ),
                                         ),
                                       ),
@@ -526,70 +499,10 @@ class MePage extends StatelessWidget {
                                           .secondaryContainer,
                                     ),
                                     clipBehavior: Clip.antiAlias,
-                                    child: Stack(
-                                      fit: StackFit.expand,
-                                      children: [
-                                        buildHistoryCover(
-                                          item,
-                                          width: 104,
-                                          height: 132,
-                                        ),
-                                        Positioned(
-                                          top: 4,
-                                          right: 4,
-                                          child: Material(
-                                            color: Colors.black45,
-                                            borderRadius:
-                                                BorderRadius.circular(12),
-                                            child: InkWell(
-                                              borderRadius:
-                                                  BorderRadius.circular(12),
-                                              onTap: () =>
-                                                  toComicPageWithHistory(
-                                                      context, item),
-                                              child: const Padding(
-                                                padding: EdgeInsets.all(3),
-                                                child: Icon(
-                                                  Icons.info_outline,
-                                                  size: 14,
-                                                  color: Colors.white,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        Positioned(
-                                          left: 0,
-                                          right: 0,
-                                          bottom: 0,
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 6,
-                                              vertical: 3,
-                                            ),
-                                            decoration: const BoxDecoration(
-                                              gradient: LinearGradient(
-                                                begin: Alignment.topCenter,
-                                                end: Alignment.bottomCenter,
-                                                colors: [
-                                                  Colors.transparent,
-                                                  Colors.black87,
-                                                ],
-                                              ),
-                                            ),
-                                            child: Text(
-                                              _formatHistoryProgress(item),
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 10,
-                                                fontWeight: FontWeight.w500,
-                                              ),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
+                                    child: buildHistoryCover(
+                                      item,
+                                      width: 104,
+                                      height: 132,
                                     ),
                                   ),
                                   const SizedBox(height: 5),

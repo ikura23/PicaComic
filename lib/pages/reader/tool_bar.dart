@@ -69,34 +69,23 @@ extension ToolBar on ComicReadingPage {
   Widget _buildQuickActionTile({
     required BuildContext context,
     required IconData icon,
-    required String label,
+    required String tooltip,
     required VoidCallback onTap,
     bool active = false,
   }) {
     final cs = Theme.of(context).colorScheme;
     final fg = active ? cs.primary : cs.onSurfaceVariant;
     return Expanded(
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 22, color: fg),
-              const SizedBox(height: 3),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: fg,
-                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                ),
-              ),
-            ],
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: SizedBox(
+            height: 44,
+            child: Center(
+              child: Icon(icon, size: 24, color: fg),
+            ),
           ),
         ),
       ),
@@ -187,17 +176,6 @@ extension ToolBar on ComicReadingPage {
           final cs = Theme.of(context).colorScheme;
           final totalPages = logic.urls.isEmpty ? 1 : logic.urls.length;
           final pageLabel = '${logic.index} / $totalPages';
-          final alignMode = logic.pageAlignMode;
-          final alignLabel = switch (alignMode) {
-            1 => '靠上'.tl,
-            2 => '靠下'.tl,
-            _ => '居中'.tl,
-          };
-          final alignIcon = switch (alignMode) {
-            1 => Icons.vertical_align_top_rounded,
-            2 => Icons.vertical_align_bottom_rounded,
-            _ => Icons.vertical_align_center_rounded,
-          };
 
           // 上层：悬浮圆角进度胶囊（上一章 | 滑条 + 页码 | 下一章）
           final progressPill = Container(
@@ -268,7 +246,7 @@ extension ToolBar on ComicReadingPage {
             ),
           );
 
-          // 下层：极简高频快捷栏（下载/分享/收藏已进长按浮框，章节已进顶栏标题）
+          // 下层：极简纯图标 4 栏（阅读模式 / 自动翻页 / 旋转 / 设置）
           final actionBar = _buildToolbarSurface(
             context: context,
             top: false,
@@ -283,45 +261,15 @@ extension ToolBar on ComicReadingPage {
                 _buildQuickActionTile(
                   context: context,
                   icon: Icons.chrome_reader_mode_outlined,
-                  label: "阅读模式".tl,
+                  tooltip: "阅读模式".tl,
                   onTap: () => _showQuickReadingModeSheet(context, logic),
-                ),
-                _buildQuickActionTile(
-                  context: context,
-                  icon: alignIcon,
-                  label: "对齐:$alignLabel",
-                  active: alignMode != 0,
-                  onTap: () {
-                    final next = (alignMode + 1) % 3;
-                    while (appdata.settings.length <= 113) {
-                      appdata.settings.add("0");
-                    }
-                    final useSpecific = appdata.isComicSpecificSettingsEnabled(
-                      logic.data.id,
-                      logic.data.sourceKey,
-                    );
-                    appdata.setReaderSetting(
-                      useSpecific ? logic.data.id : null,
-                      useSpecific ? logic.data.sourceKey : null,
-                      113,
-                      next.toString(),
-                    );
-                    appdata.updateSettings();
-                    logic.update();
-                    final label = switch (next) {
-                      1 => '靠上贴边',
-                      2 => '靠下贴边',
-                      _ => '居中',
-                    };
-                    showToast(message: '画面对齐已切换为：$label');
-                  },
                 ),
                 _buildQuickActionTile(
                   context: context,
                   icon: logic.runningAutoPageTurning
                       ? Icons.pause_circle_outline_rounded
                       : Icons.play_circle_outline_rounded,
-                  label: logic.runningAutoPageTurning ? "停止翻页".tl : "自动翻页".tl,
+                  tooltip: logic.runningAutoPageTurning ? "停止翻页".tl : "自动翻页".tl,
                   active: logic.runningAutoPageTurning,
                   onTap: () {
                     logic.runningAutoPageTurning =
@@ -338,7 +286,7 @@ extension ToolBar on ComicReadingPage {
                         : logic.rotation == false
                             ? Icons.screen_lock_portrait_rounded
                             : Icons.screen_lock_landscape_rounded,
-                    label: logic.rotation == null
+                    tooltip: logic.rotation == null
                         ? "旋转".tl
                         : logic.rotation == false
                             ? "竖屏".tl
@@ -371,16 +319,22 @@ extension ToolBar on ComicReadingPage {
                   _buildQuickActionTile(
                     context: context,
                     icon: Icons.fullscreen_rounded,
-                    label: "全屏".tl,
+                    tooltip: "全屏".tl,
                     onTap: () => logic.fullscreen(),
                   )
                 else
                   _buildQuickActionTile(
                     context: context,
                     icon: Icons.more_horiz_rounded,
-                    label: "单图操作".tl,
+                    tooltip: "单图操作".tl,
                     onTap: () => showPageActionsSheet(context, logic),
                   ),
+                _buildQuickActionTile(
+                  context: context,
+                  icon: Icons.settings_outlined,
+                  tooltip: "阅读设置".tl,
+                  onTap: () => showSettings(context),
+                ),
               ],
             ),
           );
@@ -630,16 +584,7 @@ extension ToolBar on ComicReadingPage {
                           ),
                         ...buildTranslationControls(
                             comicReadingPageLogic, context),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(10, 0, 10, 0),
-                          child: _buildToolIconButton(
-                            context: context,
-                            tooltip: "阅读设置".tl,
-                            icon: Icons.settings,
-                            onPressed: () => showSettings(context),
-                            iconSize: 25,
-                          ),
-                        ),
+                        const SizedBox(width: 10),
                       ],
                     ),
                   ).paddingTop(MediaQuery.of(context).padding.top),

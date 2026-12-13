@@ -54,7 +54,6 @@ class _SettingsSearchEntry {
   String? get fallbackTitle => switch (title) {
         '页漫阅读模式' => '自适应阅读模式',
         '夜览遮罩颜色' || '夜览强度' => '夜览模式',
-        '长按缩放位置' => '长按缩放',
         '自定义翻页点击区域' => '翻页模式',
         '点击顶部区域' || '点击底部区域' || '点击左侧区域' || '点击右侧区域' => '翻页模式',
         '图片宽度（占屏幕高度的百分比）' => '限制图片宽度',
@@ -110,8 +109,6 @@ class _SettingsSearchEntry {
       if (const [
         '翻页模式',
         '双击缩放',
-        '长按缩放',
-        '长按缩放位置',
         '使用音量键翻页',
         '自定义翻页点击区域',
         '点击顶部区域',
@@ -364,8 +361,6 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
   _SettingsSearchEntry("鼠标滚动速度", 1, keywords: ["scroll"]),
   _SettingsSearchEntry("预加载图片数量", 1, keywords: ["preload"]),
   _SettingsSearchEntry("双击缩放", 1, keywords: ["gesture", "zoom"]),
-  _SettingsSearchEntry("长按缩放", 1, keywords: ["gesture", "zoom"]),
-  _SettingsSearchEntry("长按缩放位置", 1, keywords: ["zoom"]),
   _SettingsSearchEntry('自定义翻页点击区域', 1, keywords: ['gesture']),
   _SettingsSearchEntry('点击顶部区域', 1, keywords: ['gesture']),
   _SettingsSearchEntry('点击底部区域', 1, keywords: ['gesture']),

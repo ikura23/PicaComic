@@ -914,28 +914,6 @@ class _ReadingSettingsState extends State<ReadingSettings> {
               }),
             ),
           ),
-        // 长按缩放
-        SliverToBoxAdapter(
-          child: SwitchListTile(
-            title: Text("长按缩放".tl),
-            value: appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  55,
-                ) ==
-                "1",
-            onChanged: (b) => setState(() {
-              appdata.setReaderSetting(
-                isEnabledSpecificSettings ? comicId : null,
-                isEnabledSpecificSettings ? sourceKey : null,
-                55,
-                b ? "1" : "0",
-              );
-              appdata.updateSettings();
-              Future.microtask(() => logic.update());
-            }),
-          ),
-        ),
         // 显示页面信息
         SliverToBoxAdapter(
           child: SwitchListTile(

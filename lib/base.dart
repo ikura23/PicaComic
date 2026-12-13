@@ -84,7 +84,7 @@ class Appdata {
     "1", //52 favorites
     "0", //53 本地收藏添加位置(尾/首)
     "0", //54 阅读后移动本地收藏(否/尾/首)
-    "1", //55 长按缩放
+    "0", //55 长按缩放(已停用，保留槽位兼容旧配置)
     "https://18comic.vip", //56 jm domain
     "1", //57 show page info in reader
     "0", //58 hosts

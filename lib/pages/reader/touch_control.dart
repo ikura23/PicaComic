@@ -96,8 +96,6 @@ class TapController {
 
   static bool ignoreNextTap = false;
 
-  static bool longTimePressScale = false;
-
   static _TapDownPointer? _tapDownPointer;
 
   static void Function(PointerUpEvent event)? onTapUpReplacement;
@@ -120,23 +118,14 @@ class TapController {
     }
     var logic = StateController.find<ComicReadingPageLogic>();
 
-    if (appdata.settings[55] == "1") {
-      _tapDownPointer = _TapDownPointer(event.pointer);
-      Future.delayed(const Duration(milliseconds: 300), () {
-        if (event.pointer == _tapDownPointer?.id && fingers == 1) {
-          onTapUpReplacement = _handleLongPressEnd;
-          _handleLongPressStart(event.position);
-        }
-      });
-    } else if (!logic.tools) {
-      // 默认长按 420ms 弹出 EhViewer 同款底部操作浮框（分享/保存/收藏/重载单图）
+    if (!logic.tools) {
+      // 长按 420ms 静默弹出底部操作浮框（保存/分享/收藏/重载单图），全程不震动
       _tapDownPointer = _TapDownPointer(event.pointer);
       Future.delayed(const Duration(milliseconds: 420), () {
         if (event.pointer == _tapDownPointer?.id && fingers == 1) {
           _tapDownPointer = null;
           _tapOffset = null;
           onTapUpReplacement = (_) {};
-          HapticFeedback.mediumImpact();
           logic.onLongPressPage?.call();
         }
       });
@@ -370,32 +359,5 @@ class TapController {
     var size = MediaQuery.of(App.globalContext!).size;
     controller.animateScale?.call(target,
         Offset(size.width / 2 - position.dx, size.height / 2 - position.dy));
-  }
-
-  static void _handleLongPressStart(Offset position) {
-    var logic = StateController.find<ComicReadingPageLogic>();
-    var controller = logic.photoViewController;
-    if (controller.scale != controller.getInitialScale?.call() ||
-        controller.scale == null ||
-        controller.getInitialScale?.call() == null) {
-      return;
-    }
-    final target = controller.getInitialScale!.call()! * 1.75;
-    var size = MediaQuery.of(App.globalContext!).size;
-    controller.animateScale?.call(target,
-        Offset(size.width / 2 - position.dx, size.height / 2 - position.dy));
-    controller.updateState?.call(null);
-  }
-
-  static void _handleLongPressEnd(PointerUpEvent event) {
-    var logic = StateController.find<ComicReadingPageLogic>();
-    var controller = logic.photoViewController;
-    if (controller.scale == controller.getInitialScale?.call() ||
-        controller.scale == null) {
-      return;
-    }
-    final target = controller.getInitialScale?.call();
-    controller.animateScale?.call(target ?? 1);
-    controller.updateState?.call(null);
   }
 }
