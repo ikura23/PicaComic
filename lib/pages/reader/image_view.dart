@@ -496,8 +496,12 @@ extension ImageExt on ComicReadingPage {
   /// create a image provider
   ImageProvider createImageProvider(
       ReadingType type, ComicReadingPageLogic logic, int index, String target) {
-    return logic.data
+    final provider = logic.data
         .createImageProvider(logic.order, index, logic.urls[index]);
+    if (provider is FileImage) {
+      return AcceleratedFileImage(provider.file, scale: provider.scale);
+    }
+    return provider;
   }
 
   /// check current location of [PageView], update location when it is out of range.

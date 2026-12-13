@@ -5,6 +5,7 @@ import 'dart:ui' as ui show Codec;
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:pica_comic/foundation/animated_image_accelerator.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 
@@ -15,10 +16,11 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
   @override
   ImageStreamCompleter loadImage(T key, ImageDecoderCallback decode) {
     final chunkEvents = StreamController<ImageChunkEvent>();
-    return MultiFrameImageStreamCompleter(
+    return AcceleratedMultiFrameImageStreamCompleter(
       codec: _loadBufferAsync(key, chunkEvents, decode),
       chunkEvents: chunkEvents.stream,
       scale: 1.0,
+      debugLabel: key.toString(),
       informationCollector: () sync* {
         yield DiagnosticsProperty<ImageProvider>(
           'Image provider: $this \n Image key: $key',
@@ -88,7 +90,11 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
 
       try {
         final buffer = await ImmutableBuffer.fromUint8List(data);
-        return await decode(buffer);
+        return await decodeCodecWithAnimatedAcceleration(
+          buffer: buffer,
+          maybeAnimated: isAnimatedImageBytes(data),
+          fallbackDecode: decode,
+        );
       } catch (e) {
         await CacheManager().delete(this.key);
         Object error = e;

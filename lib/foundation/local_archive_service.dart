@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart' as archive;
 import 'package:collection/collection.dart';
@@ -10,6 +11,12 @@ import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/platform_utils.dart';
 import 'package:pica_comic/network/base_comic.dart';
+import 'package:pica_comic/network/eh_network/eh_main_network.dart';
+import 'package:pica_comic/network/hitomi_network/hitomi_main_network.dart';
+import 'package:pica_comic/network/htmanga_network/htmanga_main_network.dart';
+import 'package:pica_comic/network/jm_network/jm_network.dart';
+import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
+import 'package:pica_comic/network/picacg_network/methods.dart';
 import 'package:pica_comic/utils/comic_info_xml.dart';
 import 'package:zip_flutter/zip_flutter.dart' as zip_flutter;
 
@@ -68,6 +75,10 @@ class LocalComicMetadata {
       summary.isNotEmpty ||
       tags.isNotEmpty ||
       sourceKey.isNotEmpty;
+
+  /// 是否已实际补全了作者、简介或标签等详情信息（区别于仅记录了 sourceKey 壳子）。
+  bool get hasRichDetails =>
+      author.isNotEmpty || summary.isNotEmpty || tags.isNotEmpty;
 
   Map<String, dynamic> toJson() => {
         'title': title,
@@ -178,6 +189,17 @@ bool _isArchiveImageName(String entryName) {
   return kLocalArchiveImageExtensions.contains(ext);
 }
 
+/// 去除 EhViewer 下载文件夹/文件常见的前导数字编号前缀（如 `3456789-漫画标题` → `漫画标题`）。
+/// 若裁剪后名称为空则原样保留，避免把纯数字文件夹裁空。
+String stripLeadingNumericId(String rawName) {
+  final trimmed = rawName.trim();
+  if (trimmed.isEmpty) return trimmed;
+  final stripped = trimmed
+      .replaceFirst(RegExp(r'^\s*\d{4,}\s*[-_]\s*'), '')
+      .trim();
+  return stripped.isNotEmpty ? stripped : trimmed;
+}
+
 /// 移植 EhViewer 清洗书名逻辑：去除前导编号与常见汉化组/展会方括号前缀，便于标题搜索匹配。
 String cleanLocalComicTitleForSearch(String rawTitle) {
   var title = rawTitle.trim();
@@ -209,6 +231,225 @@ String cleanLocalComicTitleForSearch(String rawTitle) {
       .trim();
   cleaned = stripPrefixes(cleaned);
   return cleaned.length >= 2 ? cleaned : title.trim();
+}
+
+/// 从 `.ehviewer` 原始字节解析 E-Hentai GID 与 10 位 token。
+/// 同时兼容新版 EhViewer CBOR 二进制 `SpiderInfo` 与旧版纯文本格式。
+({String gid, String token})? parseEhViewerInfoBytes(Uint8List bytes) {
+  if (bytes.isEmpty) return null;
+  final fromCbor = _parseEhViewerCborBytes(bytes);
+  if (fromCbor != null) return fromCbor;
+  final text = utf8.decode(bytes, allowMalformed: true);
+  return parseEhViewerInfoText(text);
+}
+
+/// 轻量纯 Dart CBOR 解码，专门提取 EhViewer `SpiderInfo` 中的 `gid` 与 `token`。
+({String gid, String token})? _parseEhViewerCborBytes(Uint8List bytes) {
+  try {
+    final reader = _SimpleCborReader(bytes);
+    final decoded = reader.readValue();
+    if (decoded is Map) {
+      final rawGid = decoded['gid'];
+      final rawToken = decoded['token'];
+      final gidStr = rawGid is int && rawGid > 0
+          ? rawGid.toString()
+          : (rawGid is String && RegExp(r'^\d{5,}$').hasMatch(rawGid.trim())
+              ? rawGid.trim()
+              : null);
+      final tokenStr = rawToken is String
+          ? rawToken.trim().toLowerCase()
+          : null;
+      if (gidStr != null &&
+          tokenStr != null &&
+          RegExp(r'^[0-9a-f]{10}$').hasMatch(tokenStr)) {
+        return (gid: gidStr, token: tokenStr);
+      }
+    }
+  } catch (_) {
+    // 非标准 CBOR 或截断流，继续走后续兜底
+  }
+
+  // 兜底：部分 CBOR 文件末尾被截断但头部已有 `gid` 与 `token` 键值，直接按字节序列安全扫描
+  try {
+    String? gidStr;
+    String? tokenStr;
+    // 查找 CBOR 文本键 "gid" (0x63 0x67 0x69 0x64)
+    for (int i = 0; i <= bytes.length - 5; i++) {
+      if (bytes[i] == 0x63 &&
+          bytes[i + 1] == 0x67 &&
+          bytes[i + 2] == 0x69 &&
+          bytes[i + 3] == 0x64) {
+        final r = _SimpleCborReader(bytes, offset: i + 4);
+        final v = r.readValue();
+        if (v is int && v >= 10000) {
+          gidStr = v.toString();
+          break;
+        }
+      }
+    }
+    // 查找 CBOR 文本键 "token" (0x65 0x74 0x6F 0x6B 0x65 0x6E)
+    for (int i = 0; i <= bytes.length - 17; i++) {
+      if (bytes[i] == 0x65 &&
+          bytes[i + 1] == 0x74 &&
+          bytes[i + 2] == 0x6F &&
+          bytes[i + 3] == 0x6B &&
+          bytes[i + 4] == 0x65 &&
+          bytes[i + 5] == 0x6E) {
+        final r = _SimpleCborReader(bytes, offset: i + 6);
+        final v = r.readValue();
+        if (v is String && RegExp(r'^[0-9a-fA-F]{10}$').hasMatch(v)) {
+          tokenStr = v.toLowerCase();
+          break;
+        }
+      }
+    }
+    if (gidStr != null && tokenStr != null) {
+      return (gid: gidStr, token: tokenStr);
+    }
+  } catch (_) {}
+
+  return null;
+}
+
+class _SimpleCborReader {
+  _SimpleCborReader(this.data, {this.offset = 0});
+
+  final Uint8List data;
+  int offset;
+
+  dynamic readValue() {
+    if (offset >= data.length) {
+      throw const FormatException('Unexpected end of CBOR data');
+    }
+    final initial = data[offset++];
+    final major = initial >> 5;
+    final additional = initial & 0x1F;
+
+    switch (major) {
+      case 0: // 无符号整数
+        return _readLength(additional);
+      case 1: // 负整数
+        return -1 - _readLength(additional);
+      case 2: // 字节串
+        if (additional == 31) {
+          final chunks = <int>[];
+          while (offset < data.length && data[offset] != 0xFF) {
+            final chunk = readValue();
+            if (chunk is List<int>) chunks.addAll(chunk);
+          }
+          if (offset < data.length) offset++;
+          return Uint8List.fromList(chunks);
+        }
+        final len = _readLength(additional);
+        final slice = data.sublist(offset, offset + len);
+        offset += len;
+        return slice;
+      case 3: // UTF-8 字符串
+        if (additional == 31) {
+          final sb = StringBuffer();
+          while (offset < data.length && data[offset] != 0xFF) {
+            final chunk = readValue();
+            if (chunk is String) sb.write(chunk);
+          }
+          if (offset < data.length) offset++;
+          return sb.toString();
+        }
+        final len = _readLength(additional);
+        final str = utf8.decode(
+          data.sublist(offset, offset + len),
+          allowMalformed: true,
+        );
+        offset += len;
+        return str;
+      case 4: // 数组
+        final list = <dynamic>[];
+        if (additional == 31) {
+          while (offset < data.length && data[offset] != 0xFF) {
+            list.add(readValue());
+          }
+          if (offset < data.length) offset++;
+        } else {
+          final len = _readLength(additional);
+          for (int i = 0; i < len; i++) {
+            list.add(readValue());
+          }
+        }
+        return list;
+      case 5: // Map
+        final map = <dynamic, dynamic>{};
+        if (additional == 31) {
+          while (offset < data.length && data[offset] != 0xFF) {
+            final k = readValue();
+            final v = readValue();
+            map[k] = v;
+          }
+          if (offset < data.length) offset++;
+        } else {
+          final len = _readLength(additional);
+          for (int i = 0; i < len; i++) {
+            final k = readValue();
+            final v = readValue();
+            map[k] = v;
+          }
+        }
+        return map;
+      case 6: // 语义标签
+        _readLength(additional);
+        return readValue();
+      case 7: // 简单值/浮点
+        if (additional == 20) return false;
+        if (additional == 21) return true;
+        if (additional == 22 || additional == 23) return null;
+        if (additional == 24) {
+          offset += 1;
+          return null;
+        }
+        if (additional == 25) {
+          offset += 2;
+          return 0.0;
+        }
+        if (additional == 26) {
+          offset += 4;
+          return 0.0;
+        }
+        if (additional == 27) {
+          offset += 8;
+          return 0.0;
+        }
+        return null;
+      default:
+        return null;
+    }
+  }
+
+  int _readLength(int additional) {
+    if (additional < 24) return additional;
+    if (additional == 24) {
+      return data[offset++];
+    }
+    if (additional == 25) {
+      final v = (data[offset] << 8) | data[offset + 1];
+      offset += 2;
+      return v;
+    }
+    if (additional == 26) {
+      final v = (data[offset] << 24) |
+          (data[offset + 1] << 16) |
+          (data[offset + 2] << 8) |
+          data[offset + 3];
+      offset += 4;
+      return v;
+    }
+    if (additional == 27) {
+      int v = 0;
+      for (int i = 0; i < 8; i++) {
+        v = (v << 8) | data[offset + i];
+      }
+      offset += 8;
+      return v;
+    }
+    throw FormatException('Unsupported CBOR additional info: $additional');
+  }
 }
 
 /// 从 `.ehviewer` 文本解析 E-Hentai GID 与 10 位 token（移植 EhViewer `SpiderInfo` 规则）。
@@ -401,13 +642,13 @@ ProbedLocalArchive? probeLocalComicArchiveSync(
   String? comicInfoEntry;
   String? ehViewerEntry;
 
-  String? readTextEntry(String targetEntryName) {
+  Uint8List? readBytesEntry(String targetEntryName) {
     if (usePortableDecoder || PlatformUtils.isOhos) {
       final bytes = file.readAsBytesSync();
       final decoded = archive.ZipDecoder().decodeBytes(bytes);
       for (final item in decoded) {
         if (item.isFile && item.name == targetEntryName) {
-          return utf8.decode(item.content as List<int>, allowMalformed: true);
+          return Uint8List.fromList(item.content as List<int>);
         }
       }
       return null;
@@ -422,7 +663,7 @@ ProbedLocalArchive? probeLocalComicArchiveSync(
             '${Directory.systemTemp.path}/pica_meta_${DateTime.now().microsecondsSinceEpoch}.tmp',
           );
           entry.writeToFile(tmp.path);
-          return utf8.decode(tmp.readAsBytesSync(), allowMalformed: true);
+          return tmp.readAsBytesSync();
         }
       }
     } finally {
@@ -434,6 +675,12 @@ ProbedLocalArchive? probeLocalComicArchiveSync(
       }
     }
     return null;
+  }
+
+  String? readTextEntry(String targetEntryName) {
+    final bytes = readBytesEntry(targetEntryName);
+    if (bytes == null) return null;
+    return utf8.decode(bytes, allowMalformed: true);
   }
 
   try {
@@ -514,9 +761,9 @@ ProbedLocalArchive? probeLocalComicArchiveSync(
   ({String gid, String token})? ehHint;
   if (ehViewerEntry != null) {
     try {
-      final text = readTextEntry(ehViewerEntry);
-      if (text != null) {
-        ehHint = parseEhViewerInfoText(text);
+      final rawBytes = readBytesEntry(ehViewerEntry);
+      if (rawBytes != null) {
+        ehHint = parseEhViewerInfoBytes(rawBytes);
       }
     } catch (_) {}
   }
@@ -530,7 +777,7 @@ ProbedLocalArchive? probeLocalComicArchiveSync(
     orElse: () => imageEntries.first,
   );
 
-  final fileTitle = p.basenameWithoutExtension(archivePath);
+  final fileTitle = stripLeadingNumericId(p.basenameWithoutExtension(archivePath));
   final displayTitle = (comicInfo != null && comicInfo.title.isNotEmpty)
       ? comicInfo.title
       : fileTitle;
@@ -730,8 +977,267 @@ class LocalComicMetadataStore {
   }
 }
 
-/// 三级智能认源与联网元数据补全服务（统一面向已启用 JS 源 `ComicSource.sources`）。
+/// 三级智能认源与联网元数据补全服务（同时打通内置源原生网络接口与外部 JS 源）。
 class LocalComicSourceEnricher {
+  /// 根据 sourceKey 与 comicId 联网拉取完整作品元数据（优先外部 JS 源，其次内置源原生接口）。
+  static Future<LocalComicMetadata?> fetchMetadataFromSource({
+    required String sourceKey,
+    required String comicId,
+    String fallbackUrl = '',
+  }) async {
+    final source = ComicSource.find(sourceKey);
+    if (source?.loadComicInfo != null) {
+      try {
+        final res = await source!.loadComicInfo!(comicId)
+            .timeout(const Duration(seconds: 15));
+        if (!res.error) {
+          return _fromComicInfoData(
+            res.data,
+            sourceKey: source.key,
+            comicId: comicId,
+            fallbackUrl: fallbackUrl,
+          );
+        }
+      } catch (e) {
+        LogManager.addLog(
+          LogLevel.warning,
+          'LocalArchive',
+          'JS source fetch failed for $sourceKey:$comicId: $e',
+        );
+      }
+    }
+
+    // 内置源（ehentai/jm/picacg/nhentai/htmanga/hitomi）未配置 loadComicInfo，直接走原生网络层
+    try {
+      switch (sourceKey) {
+        case 'ehentai':
+          return await _fetchEhentaiMetadata(comicId, fallbackUrl: fallbackUrl);
+        case 'jm':
+          return await _fetchJmMetadata(comicId, fallbackUrl: fallbackUrl);
+        case 'nhentai':
+          return await _fetchNhentaiMetadata(comicId, fallbackUrl: fallbackUrl);
+        case 'htmanga':
+          return await _fetchHtmangaMetadata(comicId, fallbackUrl: fallbackUrl);
+        case 'hitomi':
+          return await _fetchHitomiMetadata(comicId, fallbackUrl: fallbackUrl);
+        case 'picacg':
+          return await _fetchPicacgMetadata(comicId, fallbackUrl: fallbackUrl);
+      }
+    } catch (e) {
+      LogManager.addLog(
+        LogLevel.warning,
+        'LocalArchive',
+        'Built-in source fetch failed for $sourceKey:$comicId: $e',
+      );
+    }
+    return null;
+  }
+
+  static Future<LocalComicMetadata?> _fetchEhentaiMetadata(
+    String comicId, {
+    required String fallbackUrl,
+  }) async {
+    var targetUrl = comicId.trim();
+    if (!targetUrl.startsWith('http')) {
+      targetUrl = fallbackUrl.trim();
+    }
+    if (targetUrl.isEmpty) return null;
+
+    var res = await EhNetwork()
+        .getGalleryInfo(targetUrl, false)
+        .timeout(const Duration(seconds: 15));
+    // 若 e-hentai 失败（常见于里站里本）且用户已配置 exhentai 域名，自动切到 exhentai 重试
+    if (res.error && targetUrl.contains('e-hentai.org')) {
+      final exUrl = targetUrl.replaceFirst('e-hentai.org', 'exhentai.org');
+      final exRes = await EhNetwork()
+          .getGalleryInfo(exUrl, false)
+          .timeout(const Duration(seconds: 15));
+      if (!exRes.error) {
+        res = exRes;
+        targetUrl = exUrl;
+      }
+    }
+    if (res.error) return null;
+    final g = res.data;
+
+    final artists = <String>[
+      ...(g.tags['artist'] ?? const []),
+      ...(g.tags['group'] ?? const []),
+    ].where((e) => e.trim().isNotEmpty).toList();
+    final author = artists.isNotEmpty
+        ? artists.take(4).join(', ')
+        : g.uploader.trim();
+
+    final flatTags = <String>[];
+    for (final entry in g.tags.entries) {
+      final ns = entry.key.trim();
+      for (final tag in entry.value) {
+        final t = tag.trim();
+        if (t.isEmpty) continue;
+        flatTags.add(ns.isEmpty ? t : '$ns:$t');
+      }
+    }
+
+    final preferredTitle = (g.subTitle != null && g.subTitle!.trim().isNotEmpty)
+        ? g.subTitle!.trim()
+        : g.title.trim();
+
+    return LocalComicMetadata(
+      title: preferredTitle.isNotEmpty ? preferredTitle : g.title.trim(),
+      author: author,
+      summary: [
+        if (g.type.trim().isNotEmpty) '分类：${g.type.trim()}',
+        if (g.time.trim().isNotEmpty) '时间：${g.time.trim()}',
+        if (g.title.trim().isNotEmpty && g.title.trim() != preferredTitle)
+          g.title.trim(),
+      ].join(' · '),
+      tags: flatTags,
+      sourceKey: 'ehentai',
+      comicId: targetUrl,
+      sourceUrl: g.link.isNotEmpty ? g.link : targetUrl,
+      matchedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  static Future<LocalComicMetadata?> _fetchJmMetadata(
+    String comicId, {
+    required String fallbackUrl,
+  }) async {
+    final res = await JmNetwork()
+        .getComicInfo(comicId)
+        .timeout(const Duration(seconds: 15));
+    if (res.error) return null;
+    final info = res.data;
+    return LocalComicMetadata(
+      title: info.name.trim(),
+      author: info.author.where((e) => e.trim().isNotEmpty).join(', '),
+      summary: info.description.trim(),
+      tags: info.tags.where((e) => e.trim().isNotEmpty).toList(),
+      sourceKey: 'jm',
+      comicId: info.id.isNotEmpty ? info.id : comicId,
+      sourceUrl: fallbackUrl.isNotEmpty
+          ? fallbackUrl
+          : 'https://18comic.vip/album/$comicId',
+      matchedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  static Future<LocalComicMetadata?> _fetchNhentaiMetadata(
+    String comicId, {
+    required String fallbackUrl,
+  }) async {
+    final res = await NhentaiNetwork()
+        .getComicInfo(comicId)
+        .timeout(const Duration(seconds: 15));
+    if (res.error) return null;
+    final c = res.data;
+    final artists = <String>[
+      ...(c.tags['artist'] ?? const []),
+      ...(c.tags['Artists'] ?? const []),
+      ...(c.tags['group'] ?? const []),
+      ...(c.tags['Groups'] ?? const []),
+    ].where((e) => e.trim().isNotEmpty).toList();
+
+    final flatTags = <String>[];
+    for (final entry in c.tags.entries) {
+      final ns = entry.key.trim().toLowerCase();
+      for (final tag in entry.value) {
+        final t = tag.trim();
+        if (t.isEmpty) continue;
+        flatTags.add(ns.isEmpty ? t : '$ns:$t');
+      }
+    }
+    return LocalComicMetadata(
+      title: c.title.trim(),
+      author: artists.take(4).join(', '),
+      summary: c.subTitle.trim(),
+      tags: flatTags,
+      sourceKey: 'nhentai',
+      comicId: c.id.isNotEmpty ? c.id : comicId,
+      sourceUrl:
+          fallbackUrl.isNotEmpty ? fallbackUrl : 'https://nhentai.net/g/$comicId/',
+      matchedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  static Future<LocalComicMetadata?> _fetchHtmangaMetadata(
+    String comicId, {
+    required String fallbackUrl,
+  }) async {
+    final res = await HtmangaNetwork()
+        .getComicInfo(comicId)
+        .timeout(const Duration(seconds: 15));
+    if (res.error) return null;
+    final info = res.data;
+    return LocalComicMetadata(
+      title: info.name.trim(),
+      author: info.uploader.trim(),
+      summary: info.description.trim(),
+      tags: [
+        if (info.category.trim().isNotEmpty) info.category.trim(),
+        ...info.tags.keys.where((e) => e.trim().isNotEmpty),
+      ],
+      sourceKey: 'htmanga',
+      comicId: info.id.isNotEmpty ? info.id : comicId,
+      sourceUrl: fallbackUrl.isNotEmpty
+          ? fallbackUrl
+          : 'https://www.wnacg.com/photos-index-aid-$comicId.html',
+      matchedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  static Future<LocalComicMetadata?> _fetchHitomiMetadata(
+    String comicId, {
+    required String fallbackUrl,
+  }) async {
+    final res = await HiNetwork()
+        .getComicInfo(comicId)
+        .timeout(const Duration(seconds: 15));
+    if (res.error) return null;
+    final info = res.data;
+    final artists = <String>[
+      ...(info.artists ?? const []),
+      ...info.group,
+    ].where((e) => e.trim().isNotEmpty).toList();
+    return LocalComicMetadata(
+      title: info.name.trim(),
+      author: artists.take(4).join(', '),
+      summary: [
+        if (info.type.trim().isNotEmpty) info.type.trim(),
+        if (info.lang.trim().isNotEmpty) info.lang.trim(),
+      ].join(' · '),
+      tags: info.tags.map((e) => e.name.trim()).where((e) => e.isNotEmpty).toList(),
+      sourceKey: 'hitomi',
+      comicId: info.id.isNotEmpty ? info.id : comicId,
+      sourceUrl: fallbackUrl,
+      matchedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  static Future<LocalComicMetadata?> _fetchPicacgMetadata(
+    String comicId, {
+    required String fallbackUrl,
+  }) async {
+    final res = await PicacgNetwork()
+        .getComicInfo(comicId)
+        .timeout(const Duration(seconds: 15));
+    if (res.error) return null;
+    final info = res.data;
+    return LocalComicMetadata(
+      title: info.title.trim(),
+      author: info.author.trim(),
+      summary: info.description.trim(),
+      tags: [
+        ...info.categories.where((e) => e.trim().isNotEmpty),
+        ...info.tags.where((e) => e.trim().isNotEmpty),
+      ],
+      sourceKey: 'picacg',
+      comicId: info.id.isNotEmpty ? info.id : comicId,
+      sourceUrl: fallbackUrl,
+      matchedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
   /// 尝试根据本地提示（ComicInfo / .ehviewer / 文件名编号）自动精准识别漫画源并拉取完整元数据。
   static Future<LocalComicMetadata?> tryAutoEnrich({
     required String comicPath,
@@ -739,10 +1245,11 @@ class LocalComicSourceEnricher {
     ComicInfoMetadata? comicInfo,
     ({String gid, String token})? ehViewerHint,
   }) async {
+    final cleanTitle = stripLeadingNumericId(rawTitle);
     // 先保留本地解析到的 ComicInfo 元数据作为保底
     final localFallback = comicInfo != null
         ? LocalComicMetadata(
-            title: comicInfo.title.isNotEmpty ? comicInfo.title : rawTitle,
+            title: comicInfo.title.isNotEmpty ? comicInfo.title : cleanTitle,
             author: comicInfo.author,
             summary: comicInfo.summary,
             tags: comicInfo.tags,
@@ -758,33 +1265,20 @@ class LocalComicSourceEnricher {
     );
 
     if (detected != null) {
-      final source = ComicSource.find(detected.sourceKey);
-      if (source?.loadComicInfo != null) {
-        try {
-          final res = await source!.loadComicInfo!(detected.comicId);
-          if (!res.error) {
-            final enriched = _fromComicInfoData(
-              res.data,
-              sourceKey: source.key,
-              comicId: detected.comicId,
-              fallbackUrl: detected.sourceUrl,
-            );
-            await LocalComicMetadataStore.instance.save(comicPath, enriched);
-            return enriched;
-          }
-        } catch (e) {
-          LogManager.addLog(
-            LogLevel.warning,
-            'LocalArchive',
-            'Auto enrich failed for ${detected.sourceKey}:${detected.comicId}: $e',
-          );
-        }
+      final fetched = await fetchMetadataFromSource(
+        sourceKey: detected.sourceKey,
+        comicId: detected.comicId,
+        fallbackUrl: detected.sourceUrl,
+      );
+      if (fetched != null && fetched.hasRichDetails) {
+        await LocalComicMetadataStore.instance.save(comicPath, fetched);
+        return fetched;
       }
-      // 即使当前未装对应 JS 源或离线，也把识别到的 sourceKey/URL 与本地 ComicInfo 保存下来
+      // 联网未取到详情时，若有本地 ComicInfo 有效内容则保存并返回；否则仅返回带来源标记的保底对象（hasRichDetails == false）
       final partial = LocalComicMetadata(
         title: localFallback?.title.isNotEmpty == true
             ? localFallback!.title
-            : rawTitle,
+            : cleanTitle,
         author: localFallback?.author ?? '',
         summary: localFallback?.summary ?? '',
         tags: localFallback?.tags ?? const [],
@@ -793,14 +1287,17 @@ class LocalComicSourceEnricher {
         sourceUrl: detected.sourceUrl,
         matchedAt: DateTime.now().millisecondsSinceEpoch,
       );
-      await LocalComicMetadataStore.instance.save(comicPath, partial);
+      if (partial.hasRichDetails) {
+        await LocalComicMetadataStore.instance.save(comicPath, partial);
+      }
       return partial;
     }
 
-    if (localFallback != null) {
+    if (localFallback != null && localFallback.hasRichDetails) {
       await LocalComicMetadataStore.instance.save(comicPath, localFallback);
+      return localFallback;
     }
-    return localFallback;
+    return null;
   }
 
   /// 第 3 级：清洗书名并向所有已启用且支持搜索的漫画源并行检索候选列表，供用户点选补全。
@@ -827,7 +1324,7 @@ class LocalComicSourceEnricher {
             keyword,
             1,
             options,
-          ).timeout(const Duration(seconds: 8));
+          ).timeout(const Duration(seconds: 12));
           if (!res.error) {
             for (final comic in res.data.take(4)) {
               results.add(
@@ -852,21 +1349,13 @@ class LocalComicSourceEnricher {
     required String comicPath,
     required LocalSourceMatchCandidate candidate,
   }) async {
-    final source = ComicSource.find(candidate.sourceKey);
-    if (source?.loadComicInfo != null) {
-      try {
-        final res = await source!.loadComicInfo!(candidate.comic.id);
-        if (!res.error) {
-          final meta = _fromComicInfoData(
-            res.data,
-            sourceKey: source.key,
-            comicId: candidate.comic.id,
-            fallbackUrl: res.data.url ?? '',
-          );
-          await LocalComicMetadataStore.instance.save(comicPath, meta);
-          return meta;
-        }
-      } catch (_) {}
+    final fetched = await fetchMetadataFromSource(
+      sourceKey: candidate.sourceKey,
+      comicId: candidate.comic.id,
+    );
+    if (fetched != null && fetched.hasRichDetails) {
+      await LocalComicMetadataStore.instance.save(comicPath, fetched);
+      return fetched;
     }
 
     final basic = LocalComicMetadata(

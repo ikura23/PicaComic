@@ -19,6 +19,7 @@ import 'package:pica_comic/components/scrollable_list/src/item_positions_listene
 import 'package:pica_comic/components/scrollable_list/src/scrollable_positioned_list.dart';
 import 'package:window_manager/window_manager.dart';
 import 'package:pica_comic/components/window_frame.dart';
+import 'package:pica_comic/foundation/animated_image_accelerator.dart';
 import 'package:pica_comic/foundation/image_loader/base_image_provider.dart';
 import 'package:pica_comic/foundation/image_loader/file_image_loader.dart';
 import 'package:pica_comic/foundation/image_loader/stream_image_provider.dart';

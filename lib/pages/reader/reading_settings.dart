@@ -316,6 +316,37 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             ),
           ),
         ),
+        // 动图播放倍速（仅作用于 GIF / WebP 动图，静态漫画零影响）
+        SliverToBoxAdapter(
+          child: ValueListenableBuilder<double>(
+            valueListenable:
+                AnimatedPlaybackSpeedController.instance.speedNotifier,
+            builder: (context, currentSpeed, _) {
+              final currentIdx = kAnimatedSpeedOptions.indexWhere(
+                (s) => (s - currentSpeed).abs() < 0.01,
+              );
+              return ListTile(
+                leading: const Icon(Icons.speed_rounded),
+                title: const Text("动图播放倍速"),
+                subtitle: const Text("实时调节 GIF / WebP 动图速度，静图不受影响"),
+                trailing: Select(
+                  width: 112,
+                  initialValue: currentIdx >= 0 ? currentIdx : 3,
+                  values: [
+                    for (final s in kAnimatedSpeedOptions)
+                      formatAnimatedSpeedLabel(s),
+                  ],
+                  onChange: (int idx) {
+                    if (idx >= 0 && idx < kAnimatedSpeedOptions.length) {
+                      AnimatedPlaybackSpeedController.instance
+                          .setSpeed(kAnimatedSpeedOptions[idx]);
+                    }
+                  },
+                ),
+              );
+            },
+          ),
+        ),
         // 首页显示单张图片（双页模式）
         if (appdata.getReaderSetting(
                   isEnabledSpecificSettings ? comicId : null,

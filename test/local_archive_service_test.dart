@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart' as archive;
 import 'package:flutter_test/flutter_test.dart';
@@ -117,6 +118,36 @@ void main() {
         cleanLocalComicTitleForSearch('JM987654 我的漫画名【全彩】.zip'),
         '我的漫画名',
       );
+      expect(stripLeadingNumericId('3456789-测试画廊名称'), '测试画廊名称');
+      expect(stripLeadingNumericId('123456'), '123456');
+    });
+
+    test('兼容解析新版 EhViewer CBOR 二进制 .ehviewer 与旧版文本格式', () {
+      // 构造 kotlinx.serialization.cbor 风格的 SpiderInfo 字节流：
+      // indefinite map (0xBF): "gid" -> 3456789 (0x1A 0x0034BF15), "token" -> "a1b2c3d4e5", "pages" -> 24, break (0xFF)
+      final cborBytes = Uint8List.fromList([
+        0xBF,
+        0x63, 0x67, 0x69, 0x64, // "gid"
+        0x1A, 0x00, 0x34, 0xBF, 0x15, // 3456789
+        0x65, 0x74, 0x6F, 0x6B, 0x65, 0x6E, // "token"
+        0x6A, ...utf8.encode('a1b2c3d4e5'), // "a1b2c3d4e5"
+        0x65, 0x70, 0x61, 0x67, 0x65, 0x73, // "pages"
+        0x18, 24, // 24
+        0xFF,
+      ]);
+      final parsedCbor = parseEhViewerInfoBytes(cborBytes);
+      expect(parsedCbor, isNotNull);
+      expect(parsedCbor!.gid, '3456789');
+      expect(parsedCbor.token, 'a1b2c3d4e5');
+
+      // 同样兼容旧版纯文本格式
+      final legacyTextBytes = Uint8List.fromList(
+        utf8.encode('VERSION2\n0\n2987654\n0f1e2d3c4b\n1\n32\n'),
+      );
+      final parsedLegacy = parseEhViewerInfoBytes(legacyTextBytes);
+      expect(parsedLegacy, isNotNull);
+      expect(parsedLegacy!.gid, '2987654');
+      expect(parsedLegacy.token, '0f1e2d3c4b');
     });
   });
 }

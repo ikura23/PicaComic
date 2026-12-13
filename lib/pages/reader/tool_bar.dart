@@ -92,6 +92,80 @@ extension ToolBar on ComicReadingPage {
     );
   }
 
+  void _showAnimatedSpeedSheet(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (sheetCtx) {
+        return ValueListenableBuilder<double>(
+          valueListenable:
+              AnimatedPlaybackSpeedController.instance.speedNotifier,
+          builder: (ctx, currentSpeed, _) {
+            final cs = Theme.of(ctx).colorScheme;
+            return SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          "动图播放倍速",
+                          style: Theme.of(ctx).textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                        const Spacer(),
+                        if ((currentSpeed - 1.0).abs() > 0.01)
+                          TextButton(
+                            onPressed: () {
+                              AnimatedPlaybackSpeedController.instance
+                                  .setSpeed(1.0);
+                            },
+                            child: const Text("恢复原速 (1x)"),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      "仅对 GIF / WebP 动图生效，切换后立即生效并自动记住。",
+                      style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
+                    ),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        for (final speed in kAnimatedSpeedOptions)
+                          ChoiceChip(
+                            label: Text(formatAnimatedSpeedLabel(speed)),
+                            selected: (currentSpeed - speed).abs() < 0.01,
+                            onSelected: (_) {
+                              AnimatedPlaybackSpeedController.instance
+                                  .setSpeed(speed);
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   void _showQuickReadingModeSheet(
     BuildContext context,
     ComicReadingPageLogic logic,
@@ -263,6 +337,54 @@ extension ToolBar on ComicReadingPage {
                   icon: Icons.chrome_reader_mode_outlined,
                   tooltip: "阅读模式".tl,
                   onTap: () => _showQuickReadingModeSheet(context, logic),
+                ),
+                Expanded(
+                  child: ValueListenableBuilder<double>(
+                    valueListenable:
+                        AnimatedPlaybackSpeedController.instance.speedNotifier,
+                    builder: (context, speed, _) {
+                      final isCustom = (speed - 1.0).abs() > 0.01;
+                      final cs = Theme.of(context).colorScheme;
+                      final fg = isCustom ? cs.primary : cs.onSurfaceVariant;
+                      return Tooltip(
+                        message: "动图倍速 (${formatAnimatedSpeedLabel(speed)})",
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () => _showAnimatedSpeedSheet(context),
+                          child: SizedBox(
+                            height: 44,
+                            child: Center(
+                              child: isCustom
+                                  ? Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: cs.primaryContainer
+                                            .withValues(alpha: 0.85),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Text(
+                                        formatAnimatedSpeedLabel(speed),
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: cs.onPrimaryContainer,
+                                        ),
+                                      ),
+                                    )
+                                  : Icon(
+                                      Icons.speed_rounded,
+                                      size: 24,
+                                      color: fg,
+                                    ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
                 _buildQuickActionTile(
                   context: context,

@@ -272,6 +272,7 @@ class _AppScrollBarState extends State<AppScrollBar> {
                 .clamp(0.0, double.infinity);
         viewHeight = height;
         return Stack(
+          fit: StackFit.expand,
           children: [
             Positioned.fill(child: widget.child),
             // 右侧全高度边缘拖拽热区：仅响应纵向拖拽，不抢占单击与边缘左滑返回手势
@@ -291,50 +292,63 @@ class _AppScrollBarState extends State<AppScrollBar> {
                   child: const SizedBox.expand(),
                 ),
               ),
-            ListenableBuilder(
-              listenable: _thumbSignal,
-              builder: (context, _) {
-                var scrollHeight = (maxExtent - minExtent);
-                if (scrollHeight <= 80 || height <= _scrollIndicatorSize) {
-                  return const SizedBox.shrink();
-                }
-                var top = ((position - minExtent) /
-                        scrollHeight *
-                        (height - _scrollIndicatorSize))
-                    .clamp(0.0, height - _scrollIndicatorSize);
-                final scheme = context.colorScheme;
-                final thumbWidth = _isDragging ? 10.0 : 6.0;
-                return Positioned(
-                  top: top + widget.topPadding,
-                  right: 3,
-                  child: IgnorePointer(
-                    child: AnimatedOpacity(
-                      opacity: (_isVisible || _isDragging) ? 1.0 : 0.0,
-                      duration: const Duration(milliseconds: 180),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 120),
-                        width: thumbWidth,
-                        height: _scrollIndicatorSize,
-                        decoration: BoxDecoration(
-                          color: _isDragging
-                              ? scheme.primary.withValues(alpha: 0.92)
-                              : scheme.onSurfaceVariant.withValues(alpha: 0.45),
-                          borderRadius: BorderRadius.circular(thumbWidth),
-                          boxShadow: _isDragging
-                              ? [
-                                  BoxShadow(
-                                    color: scheme.shadow.withValues(alpha: 0.2),
-                                    blurRadius: 6,
-                                    offset: const Offset(0, 2),
-                                  ),
-                                ]
-                              : null,
+            Positioned(
+              top: widget.topPadding,
+              bottom: effectiveBottom,
+              right: 3,
+              width: 12,
+              child: IgnorePointer(
+                child: ListenableBuilder(
+                  listenable: _thumbSignal,
+                  builder: (context, _) {
+                    var scrollHeight = (maxExtent - minExtent);
+                    if (scrollHeight <= 80 || height <= _scrollIndicatorSize) {
+                      return const SizedBox.shrink();
+                    }
+                    var top = ((position - minExtent) /
+                            scrollHeight *
+                            (height - _scrollIndicatorSize))
+                        .clamp(0.0, height - _scrollIndicatorSize);
+                    final scheme = context.colorScheme;
+                    final thumbWidth = _isDragging ? 10.0 : 6.0;
+                    return Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        Positioned(
+                          top: top,
+                          right: 0,
+                          child: AnimatedOpacity(
+                            opacity: (_isVisible || _isDragging) ? 1.0 : 0.0,
+                            duration: const Duration(milliseconds: 180),
+                            child: AnimatedContainer(
+                              duration: const Duration(milliseconds: 120),
+                              width: thumbWidth,
+                              height: _scrollIndicatorSize,
+                              decoration: BoxDecoration(
+                                color: _isDragging
+                                    ? scheme.primary.withValues(alpha: 0.92)
+                                    : scheme.onSurfaceVariant
+                                        .withValues(alpha: 0.45),
+                                borderRadius: BorderRadius.circular(thumbWidth),
+                                boxShadow: _isDragging
+                                    ? [
+                                        BoxShadow(
+                                          color: scheme.shadow
+                                              .withValues(alpha: 0.2),
+                                          blurRadius: 6,
+                                          offset: const Offset(0, 2),
+                                        ),
+                                      ]
+                                    : null,
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                  ),
-                );
-              },
+                      ],
+                    );
+                  },
+                ),
+              ),
             ),
           ],
         );

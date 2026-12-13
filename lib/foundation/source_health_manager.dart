@@ -821,22 +821,34 @@ class SourceHealthManager {
         null
       );
     }
-    final probe = await probeEndpointLatency(probeUrl);
+    final isApiOrCdnRoot = const {'picacg', 'copy_manga', 'hitomi'}
+        .contains(source.key);
+    final probe = await probeEndpointLatency(
+      probeUrl,
+      acceptClientErrorAsReachable: isApiOrCdnRoot,
+    );
+    // 对于 Cloudflare / 防爬 403/503（常见于未带 Cookie 的裸探针），若实际站点可达则温和提示而非误报红灯
+    final isSoftChallenge =
+        !probe.ok && (probe.statusCode == 403 || probe.statusCode == 503);
     return (
       SourceHealthStatus(
         sourceKey: source.key,
         sourceName: source.name,
         state: probe.ok
             ? SourceHealthState.healthy
-            : SourceHealthState.unhealthy,
+            : (isSoftChallenge
+                ? SourceHealthState.unknown
+                : SourceHealthState.unhealthy),
         latencyMs: probe.ok ? probe.latencyMs : null,
         message: probe.ok
             ? '连通正常 (${probe.latencyMs}ms)'
-            : formatFriendlyNetworkError(
-                probe.reason,
-                statusCode: probe.statusCode,
-                sourceName: source.name,
-              ),
+            : (isSoftChallenge
+                ? '站点可达（需验证或登录后使用）'
+                : formatFriendlyNetworkError(
+                    probe.reason,
+                    statusCode: probe.statusCode,
+                    sourceName: source.name,
+                  )),
         checkedAt: now,
       ),
       null
@@ -870,11 +882,11 @@ class SourceHealthManager {
       case 'nhentai':
         return 'https://nhentai.net/';
       case 'picacg':
-        return 'https://picaapi.picacomic.com/';
+        return 'https://picaapi.picacomic.com/categories';
       case 'copy_manga':
-        return 'https://api.mangacopy.com/';
+        return 'https://api.mangacopy.com/api/v3/system/network2';
       case 'hitomi':
-        return 'https://ltn.gold-usergeneratedcontent.net/';
+        return 'https://hitomi.la/';
       default:
         return null;
     }
@@ -1041,16 +1053,21 @@ bool isNewerSourceVersion(String remote, String local) {
   return false;
 }
 
-/// 对单个端点发起极轻量 HTTP 探针；[forceDirect] 为 true 时绕过全局代理强制直连（供 JM 裸连测试使用）。
+/// 对单个端点发起极轻量 HTTP 探针；优先使用 `HEAD` 且拿到响应头即立即断开（不下载整页正文防 2 秒误超时）。
+/// [forceDirect] 为 true 时绕过全局代理强制直连（供 JM 裸连测试使用）。
+/// [acceptClientErrorAsReachable] 为 true 时（纯 API/CDN 端点），400/401/403/404 均视为服务器正常响应。
 Future<EndpointProbeResult> probeEndpointLatency(
   String url, {
   bool forceDirect = false,
-  Duration timeout = const Duration(seconds: 4),
+  bool acceptClientErrorAsReachable = false,
+  Duration timeout = const Duration(seconds: 5),
 }) async {
   final uri = Uri.tryParse(url);
   if (uri == null || !uri.hasScheme) {
     return const EndpointProbeResult(ok: false, reason: '地址无效');
   }
+  const browserUa =
+      'Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
   final sw = Stopwatch()..start();
   HttpClient? client;
   try {
@@ -1060,13 +1077,23 @@ Future<EndpointProbeResult> probeEndpointLatency(
     if (forceDirect) {
       client.findProxy = (_) => 'DIRECT';
     }
-    final req = await client.getUrl(uri).timeout(timeout);
-    req.headers.set('User-Agent', 'Mozilla/5.0');
-    final resp = await req.close().timeout(timeout);
-    await resp.drain<void>().timeout(const Duration(seconds: 2));
+    Future<HttpClientResponse> sendProbe(String method) async {
+      final req = await client!.openUrl(method, uri).timeout(timeout);
+      req.headers.set('User-Agent', browserUa);
+      req.headers.set('Accept', '*/*');
+      return req.close().timeout(timeout);
+    }
+
+    var resp = await sendProbe('HEAD');
+    // 部分站点不支持 HEAD (405)，自动回退 GET，但只看响应头立即关闭连接，绝不等待下载整页正文
+    if (resp.statusCode == 405) {
+      resp = await sendProbe('GET');
+    }
     sw.stop();
     final code = resp.statusCode;
-    final healthy = (code >= 200 && code < 400) || code == 401;
+    final healthy = (code >= 200 && code < 400) ||
+        code == 401 ||
+        (acceptClientErrorAsReachable && (code == 400 || code == 403 || code == 404));
     return EndpointProbeResult(
       ok: healthy,
       statusCode: code,

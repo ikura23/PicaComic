@@ -84,6 +84,8 @@ class ComicImage extends StatefulWidget {
 class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   ImageStream? _imageStream;
   ImageInfo? _imageInfo;
+  final ValueNotifier<ImageInfo?> _frameNotifier = ValueNotifier<ImageInfo?>(null);
+  bool _isAnimated = false;
   ImageChunkEvent? _loadingProgress;
   bool _isListeningToStream = false;
   late bool _invertColors;
@@ -113,6 +115,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     _completerHandle?.dispose();
     _scrollAwareContext.dispose();
     _replaceImage(info: null);
+    _frameNotifier.dispose();
     widget.onDispose?.call(this);
     super.dispose();
   }
@@ -189,13 +192,21 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   void _handleImageFrame(ImageInfo imageInfo, bool synchronousCall) {
-    setState(() {
-      _replaceImage(info: imageInfo);
-      _loadingProgress = null;
-      _lastException = null;
-      _frameNumber = _frameNumber == null ? 0 : _frameNumber! + 1;
-      _wasSynchronouslyLoaded = _wasSynchronouslyLoaded | synchronousCall;
-    });
+    final isFirstFrame = _frameNumber == null || _imageInfo == null;
+    final becameAnimated = !_isAnimated && _frameNumber != null;
+    _replaceImage(info: imageInfo);
+    _loadingProgress = null;
+    _lastException = null;
+    _frameNumber = _frameNumber == null ? 0 : _frameNumber! + 1;
+    _wasSynchronouslyLoaded = _wasSynchronouslyLoaded | synchronousCall;
+    if (becameAnimated) {
+      _isAnimated = true;
+    }
+
+    // 首帧显示或首次确认为动图（需要绕过画质增强 Shader）时刷新结构，其余动图帧仅局部刷新 RawImage
+    if (isFirstFrame || becameAnimated) {
+      setState(() {});
+    }
   }
 
   void _handleImageChunk(ImageChunkEvent event) {
@@ -209,6 +220,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     final ImageInfo? oldImageInfo = _imageInfo;
     SchedulerBinding.instance.addPostFrameCallback((_) => oldImageInfo?.dispose());
     _imageInfo = info;
+    _frameNotifier.value = info;
   }
 
   // Updates _imageStream to newStream, and moves the stream listener
@@ -230,6 +242,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     setState(() {
       _loadingProgress = null;
       _frameNumber = null;
+      _isAnimated = false;
       _wasSynchronouslyLoaded = false;
     });
 
@@ -342,24 +355,23 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       brightness = Brightness.dark;
     }
 
-    if(_imageInfo != null){
+    if (_imageInfo != null) {
       // Record the height and the width of the image
       _cache[widget.image.hashCode] = Size(
-          _imageInfo!.image.width.toDouble(),
-          _imageInfo!.image.height.toDouble()
+        _imageInfo!.image.width.toDouble(),
+        _imageInfo!.image.height.toDouble(),
       );
-      // build image
-      final image = _imageInfo!.image;
-      Widget paint(ui.Image image) => RawImage(
+
+      Widget paint(ui.Image image, ImageInfo? info) => RawImage(
             // Do not clone the image, because RawImage is a stateless wrapper.
             // The image will be disposed by this state object when it is not needed
             // anymore, such as when it is unmounted or when the image stream pushes
             // a new image.
             image: image,
-            debugImageLabel: _imageInfo?.debugLabel,
+            debugImageLabel: info?.debugLabel,
             width: width,
             height: height,
-            scale: _imageInfo?.scale ?? 1.0,
+            scale: info?.scale ?? 1.0,
             color: widget.color,
             opacity: widget.opacity,
             colorBlendMode: widget.colorBlendMode,
@@ -372,9 +384,24 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
             isAntiAlias: widget.isAntiAlias,
             filterQuality: widget.filterQuality,
           );
-      Widget result = ImageEnhanceShader.instance.isEnabled
-          ? EnhancedComicImage(image: image, builder: paint)
-          : paint(image);
+
+      // 动图跳过画质增强 Shader（防止每帧离屏 GPU 重烘培），并通过 RepaintBoundary + ValueListenableBuilder 局部刷新
+      Widget result = RepaintBoundary(
+        child: ValueListenableBuilder<ImageInfo?>(
+          valueListenable: _frameNotifier,
+          builder: (context, currentInfo, _) {
+            final active = currentInfo ?? _imageInfo;
+            if (active == null) return const SizedBox.shrink();
+            if (!_isAnimated && ImageEnhanceShader.instance.isEnabled) {
+              return EnhancedComicImage(
+                image: active.image,
+                builder: (img) => paint(img, active),
+              );
+            }
+            return paint(active.image, active);
+          },
+        ),
+      );
 
       if (!widget.excludeFromSemantics) {
         result = Semantics(

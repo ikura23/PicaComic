@@ -126,58 +126,219 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
 
   Widget _buildMobileToolbar(BuildContext context) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
     final metadata = _selectedMetadata();
+    final folder = _selectedFolder;
+    final hasSearch = _searchKeyword.trim().isNotEmpty;
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        border: Border(
-          bottom: BorderSide(color: theme.colorScheme.outlineVariant),
-        ),
-      ),
-      child: Row(
-        children: [
-          IconButton(
-            onPressed: context.pop,
-            icon: const Icon(Icons.arrow_back_sharp),
-            tooltip: "返回".tl,
-          ),
-          const SizedBox(width: 4),
-          Flexible(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  metadata.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleLarge?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  metadata.subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
+    return Material(
+      color: cs.surface,
+      elevation: 0,
+      child: Container(
+        height: kToolbarHeight + 4,
+        padding: const EdgeInsets.symmetric(horizontal: 4),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: BorderSide(
+              color: cs.outlineVariant.withValues(alpha: 0.55),
+              width: 0.75,
             ),
           ),
-          const SizedBox(width: 8),
-          IconButton(
-            onPressed: _openFolderSheet,
-            icon: const Icon(Icons.menu_open),
-            tooltip: "文件夹".tl,
-          ),
-          const Spacer(),
-          ..._buildHeaderActions(),
-        ],
+        ),
+        child: Row(
+          children: [
+            IconButton(
+              onPressed: context.pop,
+              icon: const Icon(Icons.arrow_back_rounded),
+              tooltip: "返回".tl,
+            ),
+            Expanded(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: _openFolderSheet,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 6,
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              metadata.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 2),
+                          Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            size: 18,
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ],
+                      ),
+                      Text(
+                        hasSearch
+                            ? "${metadata.subtitle} · 筛选: $_searchKeyword"
+                            : metadata.subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: hasSearch ? cs.primary : cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            IconButton(
+              onPressed: _openSearchDialog,
+              icon: Icon(
+                Icons.search_rounded,
+                color: hasSearch ? cs.primary : null,
+              ),
+              tooltip: hasSearch ? "${"搜索".tl}: $_searchKeyword" : "搜索".tl,
+            ),
+            IconButton(
+              onPressed: _showImportSheet,
+              icon: const Icon(Icons.add_rounded),
+              tooltip: "导入本地漫画",
+            ),
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.more_vert_rounded),
+              tooltip: "更多操作",
+              onSelected: (value) {
+                switch (value) {
+                  case 'folders':
+                    _openFolderSheet();
+                    break;
+                  case 'view':
+                    _toggleDisplayMode();
+                    break;
+                  case 'refresh':
+                    if (folder != null) _refreshFolderEntry(folder);
+                    break;
+                  case 'open':
+                    if (folder != null) _openFolder(folder);
+                    break;
+                  case 'remove':
+                    if (folder != null) _removeFolderEntry(folder);
+                    break;
+                }
+              },
+              itemBuilder: (context) => [
+                PopupMenuItem<String>(
+                  value: 'folders',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.folder_copy_outlined, size: 20),
+                    title: Text("切换文件夹".tl),
+                  ),
+                ),
+                PopupMenuItem<String>(
+                  value: 'view',
+                  child: ListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    leading: Icon(
+                      _showList
+                          ? Icons.grid_view_rounded
+                          : Icons.view_list_rounded,
+                      size: 20,
+                    ),
+                    title: Text(
+                      _showList ? "切换为网格视图".tl : "切换为列表视图".tl,
+                    ),
+                  ),
+                ),
+                if (folder != null) ...[
+                  const PopupMenuDivider(),
+                  PopupMenuItem<String>(
+                    value: 'refresh',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.refresh_rounded, size: 20),
+                      title: Text("刷新文件夹".tl),
+                    ),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'open',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.folder_open_outlined, size: 20),
+                      title: Text("打开文件夹".tl),
+                    ),
+                  ),
+                  PopupMenuItem<String>(
+                    value: 'remove',
+                    child: ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        Icons.delete_outline_rounded,
+                        size: 20,
+                        color: cs.error,
+                      ),
+                      title: Text(
+                        "移除文件夹".tl,
+                        style: TextStyle(color: cs.error),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
       ),
+    );
+  }
+
+  /// 移动端「+」导入菜单：清晰区分导入文件夹与免解压导入压缩包。
+  void _showImportSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.create_new_folder_outlined),
+                title: Text("导入漫画文件夹".tl),
+                subtitle: const Text("扫描手机目录（兼容 EhViewer 下载目录）"),
+                onTap: () {
+                  Navigator.of(sheetCtx).pop();
+                  _addFolder();
+                },
+              ),
+              ListTile(
+                leading: const Icon(Icons.folder_zip_outlined),
+                title: const Text("导入压缩包 (.cbz / .zip)"),
+                subtitle: const Text("免解压直读，自动识别内嵌漫画信息"),
+                onTap: () {
+                  Navigator.of(sheetCtx).pop();
+                  _importArchiveFiles();
+                },
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -204,7 +365,9 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
               child: SingleChildScrollView(
                 controller: _contentScrollController,
                 key: ValueKey<String>(_selectedShelfKey),
-                padding: const EdgeInsets.all(24),
+                padding: isDesktop
+                    ? const EdgeInsets.all(24)
+                    : const EdgeInsets.fromLTRB(12, 12, 12, 16),
                 child: _buildSelectedSection(context),
               ),
             ),
@@ -394,8 +557,20 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
     final folder = _selectedFolder;
     if (folder == null) {
       return _LocalPlaceholder(
-        title: "还没有漫画文件夹".tl,
-        body: "添加一个包含漫画目录或图片文件的文件夹。".tl,
+        title: "还没有本地漫画".tl,
+        body: "可导入手机里的漫画文件夹（兼容 EhViewer 下载目录），或直接免解压导入 .cbz / .zip 压缩包。",
+        actions: [
+          FilledButton.icon(
+            onPressed: _addFolder,
+            icon: const Icon(Icons.create_new_folder_outlined, size: 18),
+            label: const Text("导入文件夹"),
+          ),
+          OutlinedButton.icon(
+            onPressed: _importArchiveFiles,
+            icon: const Icon(Icons.folder_zip_outlined, size: 18),
+            label: const Text("导入压缩包"),
+          ),
+        ],
       );
     }
     return _buildLocalFolder(context, folder);
@@ -451,26 +626,62 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
             items: visibleComics,
             showList: _showList,
             itemBuilder: (context, comic) {
+              final meta = comic.metadata ??
+                  LocalComicMetadataStore.instance.getSync(comic.path);
+              final displayTitle = (meta != null && meta.title.isNotEmpty)
+                  ? meta.title
+                  : stripLeadingNumericId(comic.title);
+              final pageText = _localChaptersPages(
+                comic.chapters.length,
+                comic.totalPages,
+              );
+              final displaySubtitle = (meta != null && meta.author.isNotEmpty)
+                  ? meta.author
+                  : pageText;
+              final badge = _sourceBadgeLabel(comic, meta);
+
               return _LocalComicCard(
                 showList: _showList,
-                title: comic.title,
-                subtitle: _basename(comic.path),
-                meta: _localChaptersPages(
-                    comic.chapters.length, comic.totalPages),
-                accent: "本地".tl,
+                title: displayTitle,
+                subtitle: displaySubtitle,
+                meta: pageText,
+                accent: badge,
                 coverPath: comic.coverPath,
                 onTap: () => _showComicActions(context, comic),
                 topRight: PopupMenuButton<String>(
-                  icon: const Icon(Icons.more_horiz),
+                  padding: EdgeInsets.zero,
+                  iconSize: 18,
+                  icon: Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: _showList
+                          ? Colors.transparent
+                          : Colors.black.withValues(alpha: 0.45),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.more_horiz_rounded,
+                      size: 18,
+                      color: _showList
+                          ? Theme.of(context).colorScheme.onSurfaceVariant
+                          : Colors.white,
+                    ),
+                  ),
                   onSelected: (value) {
                     if (value == "open") {
+                      openLocalComicReader(comic);
+                    } else if (value == "info") {
                       _showComicActions(context, comic);
                     }
                   },
                   itemBuilder: (context) => [
                     PopupMenuItem<String>(
                       value: "open",
-                      child: Text("阅读".tl),
+                      child: Text("开始阅读".tl),
+                    ),
+                    const PopupMenuItem<String>(
+                      value: "info",
+                      child: Text("详情 / 获取漫画信息"),
                     ),
                   ],
                 ),
@@ -548,9 +759,39 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
         .toList();
   }
 
+  String _sourceBadgeLabel(LocalLibraryComic comic, LocalComicMetadata? meta) {
+    final key = meta?.sourceKey ?? '';
+    switch (key) {
+      case 'ehentai':
+        return 'E-Hentai';
+      case 'jm':
+        return '禁漫';
+      case 'picacg':
+        return '哔咔';
+      case 'nhentai':
+        return 'NHentai';
+      case 'htmanga':
+        return '绅士漫画';
+      case 'hitomi':
+        return 'Hitomi';
+      default:
+        if (key.isNotEmpty) return key;
+        return comic.isArchive ? '压缩包' : "本地".tl;
+    }
+  }
+
   bool _matchesComicSearch(LocalLibraryComic comic, String keyword) {
     if (comic.title.toLowerCase().contains(keyword)) {
       return true;
+    }
+    final meta =
+        comic.metadata ?? LocalComicMetadataStore.instance.getSync(comic.path);
+    if (meta != null) {
+      if (meta.title.toLowerCase().contains(keyword) ||
+          meta.author.toLowerCase().contains(keyword) ||
+          meta.tags.any((t) => t.toLowerCase().contains(keyword))) {
+        return true;
+      }
     }
     if (_basename(comic.path).toLowerCase().contains(keyword)) {
       return true;
@@ -1378,39 +1619,78 @@ class _SelectedMetadata {
 }
 
 class _LocalPlaceholder extends StatelessWidget {
-  const _LocalPlaceholder({required this.title, required this.body});
+  const _LocalPlaceholder({
+    required this.title,
+    required this.body,
+    this.actions = const [],
+  });
 
   final String title;
   final String body;
+  final List<Widget> actions;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: theme.colorScheme.outlineVariant),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: theme.textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w700,
+    final cs = theme.colorScheme;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 420),
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 28),
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+          decoration: BoxDecoration(
+            color: cs.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: cs.outlineVariant.withValues(alpha: 0.45),
             ),
           ),
-          const SizedBox(height: 8),
-          Text(
-            body,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-              height: 1.5,
-            ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  color: cs.primaryContainer.withValues(alpha: 0.7),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  Icons.collections_bookmark_outlined,
+                  color: cs.onPrimaryContainer,
+                  size: 26,
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                body,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                  height: 1.5,
+                ),
+              ),
+              if (actions.isNotEmpty) ...[
+                const SizedBox(height: 18),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  alignment: WrapAlignment.center,
+                  children: actions,
+                ),
+              ],
+            ],
           ),
-        ],
+        ),
       ),
     );
   }
@@ -1434,7 +1714,7 @@ class _LocalComicGrid<T> extends StatelessWidget {
         shrinkWrap: true,
         physics: const NeverScrollableScrollPhysics(),
         itemCount: items.length,
-        separatorBuilder: (_, __) => const SizedBox(height: 10),
+        separatorBuilder: (_, __) => const SizedBox(height: 8),
         itemBuilder: (context, index) => itemBuilder(context, items[index]),
       );
     }
@@ -1442,15 +1722,16 @@ class _LocalComicGrid<T> extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final columns = _gridColumnCount(constraints.maxWidth);
+        final isCompact = constraints.maxWidth < 600;
         return GridView.builder(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           itemCount: items.length,
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
-            crossAxisSpacing: 16,
-            mainAxisSpacing: 16,
-            childAspectRatio: columns >= 5 ? 0.72 : 0.68,
+            crossAxisSpacing: isCompact ? 10 : 14,
+            mainAxisSpacing: isCompact ? 10 : 14,
+            childAspectRatio: isCompact ? 0.64 : (columns >= 5 ? 0.72 : 0.68),
           ),
           itemBuilder: (context, index) => itemBuilder(context, items[index]),
         );
@@ -1490,26 +1771,30 @@ class _LocalComicCard extends StatelessWidget {
 
   Widget _buildListCard(BuildContext context) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
 
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(12),
         onTap: onTap,
         child: Ink(
-          padding: const EdgeInsets.all(10),
+          padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
-            color: theme.colorScheme.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: theme.colorScheme.outlineVariant),
+            color: cs.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: cs.outlineVariant.withValues(alpha: 0.45),
+              width: 0.75,
+            ),
           ),
           child: Row(
             children: [
               SizedBox(
-                width: 72,
-                height: 100,
+                width: 68,
+                height: 94,
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(8),
                   child: _LocalComicCover(coverPath: coverPath),
                 ),
               ),
@@ -1523,29 +1808,40 @@ class _LocalComicCard extends StatelessWidget {
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        height: 1.2,
+                        fontWeight: FontWeight.w600,
+                        height: 1.25,
                       ),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 5),
                     Text(
                       subtitle.trim().isNotEmpty ? subtitle : meta,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                        color: cs.onSurfaceVariant,
                       ),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     Row(
                       children: [
-                        Text(
-                          accent,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.primary,
-                            fontWeight: FontWeight.w600,
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cs.primaryContainer.withValues(alpha: 0.75),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            accent,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: cs.onPrimaryContainer,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 10.5,
+                            ),
                           ),
                         ),
                         const SizedBox(width: 8),
@@ -1555,7 +1851,8 @@ class _LocalComicCard extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
+                              color: cs.onSurfaceVariant,
+                              fontSize: 11.5,
                             ),
                           ),
                         ),
@@ -1574,18 +1871,22 @@ class _LocalComicCard extends StatelessWidget {
 
   Widget _buildGridCard(BuildContext context) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
 
     return Material(
       color: Colors.transparent,
       clipBehavior: Clip.antiAlias,
       child: InkWell(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(12),
         onTap: onTap,
         child: Ink(
           decoration: BoxDecoration(
-            color: theme.colorScheme.surface,
-            borderRadius: BorderRadius.circular(18),
-            border: Border.all(color: theme.colorScheme.outlineVariant),
+            color: cs.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: cs.outlineVariant.withValues(alpha: 0.45),
+              width: 0.75,
+            ),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1596,47 +1897,61 @@ class _LocalComicCard extends StatelessWidget {
                     Positioned.fill(
                       child: ClipRRect(
                         borderRadius: const BorderRadius.vertical(
-                          top: Radius.circular(18),
+                          top: Radius.circular(11),
                         ),
                         child: _LocalComicCover(coverPath: coverPath),
                       ),
                     ),
+                    Positioned(
+                      left: 6,
+                      bottom: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.58),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          accent,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
                     if (topRight != null)
-                      Positioned(top: 8, right: 8, child: topRight!),
+                      Positioned(top: 2, right: 2, child: topRight!),
                   ],
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(10, 8, 10, 10),
+                padding: const EdgeInsets.fromLTRB(8, 7, 8, 8),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      accent,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        color: theme.colorScheme.primary,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
                       title.replaceAll("\n", " "),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                        height: 1.2,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                        height: 1.25,
                       ),
                     ),
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 3),
                     Text(
                       subtitle.trim().isNotEmpty ? subtitle : meta,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
+                        color: cs.onSurfaceVariant,
+                        fontSize: 11,
                         height: 1.2,
                       ),
                     ),
@@ -1753,7 +2068,7 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
     if (_matching) return;
     setState(() => _matching = true);
     try {
-      // 1/2 级：先尝试自动识别 ComicInfo / .ehviewer / 文件名编号
+      // 1/2 级：先安全解析 ComicInfo.xml 与新版二进制/旧版文本 .ehviewer
       ComicInfoMetadata? info;
       ({String gid, String token})? ehHint;
       if (widget.comic.isArchive) {
@@ -1763,11 +2078,15 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
       } else {
         final xmlFile = File(p.join(widget.comic.path, 'ComicInfo.xml'));
         if (xmlFile.existsSync()) {
-          info = ComicInfoMetadata.parseXmlString(xmlFile.readAsStringSync());
+          try {
+            info = ComicInfoMetadata.parseXmlString(xmlFile.readAsStringSync());
+          } catch (_) {}
         }
         final ehFile = File(p.join(widget.comic.path, '.ehviewer'));
         if (ehFile.existsSync()) {
-          ehHint = parseEhViewerInfoText(ehFile.readAsStringSync());
+          try {
+            ehHint = parseEhViewerInfoBytes(ehFile.readAsBytesSync());
+          } catch (_) {}
         }
       }
 
@@ -1783,30 +2102,35 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
           comicInfo: info,
           ehViewerHint: ehHint,
         );
-        if (mounted && autoMeta != null) {
+        if (mounted && autoMeta != null && autoMeta.hasRichDetails) {
           setState(() => _meta = autoMeta);
-          showToast(
-            message: autoMeta.sourceKey.isNotEmpty
-                ? "已识别来源 ${autoMeta.sourceKey} 并补全信息"
-                : "已从本地文件解析元数据",
+          unawaited(
+            LocalLibraryController.instance.refreshFolder(widget.comic.folderId),
           );
+          final tagHint =
+              autoMeta.tags.isNotEmpty ? "，共 ${autoMeta.tags.length} 个标签" : "";
+          showToast(message: "已获取漫画信息$tagHint");
           return;
         }
       }
 
-      // 第 3 级：清洗书名，向已启用漫画源搜索候选让用户点选
+      // 第 3 级：未命中精准编号或精准接口拉取失败时，清洗书名并向所有已启用源搜索候选供点选
       final candidates =
           await LocalComicSourceEnricher.searchCandidates(widget.comic.title);
       if (!mounted) return;
       if (candidates.isEmpty) {
-        showToast(message: "未在已启用漫画源中找到匹配作品");
+        showToast(
+          message: detected != null
+              ? "联网获取失败，请检查网络或对应漫画源登录状态"
+              : "未在已启用漫画源中找到匹配作品",
+        );
         return;
       }
       final picked = await showDialog<LocalSourceMatchCandidate>(
         context: context,
         builder: (dialogCtx) {
           return AlertDialog(
-            title: const Text("选择匹配的漫画源条目"),
+            title: const Text("选择匹配的漫画信息"),
             content: SizedBox(
               width: 420,
               height: 360,
@@ -1847,7 +2171,14 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
       );
       if (mounted && applied != null) {
         setState(() => _meta = applied);
-        showToast(message: "已补全作者与标签信息");
+        unawaited(
+          LocalLibraryController.instance.refreshFolder(widget.comic.folderId),
+        );
+        showToast(message: "已更新漫画作者与标签信息");
+      }
+    } catch (e) {
+      if (mounted) {
+        showToast(message: "获取漫画信息失败：$e");
       }
     } finally {
       if (mounted) {
@@ -2057,7 +2388,7 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
                       : const Icon(Icons.auto_awesome_outlined, size: 18),
-                  label: const Text("认源补全"),
+                  label: const Text("获取漫画信息"),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -2858,12 +3189,76 @@ class LocalLibraryController extends ChangeNotifier {
     }
 
     final stat = await directory.stat();
+    await LocalComicMetadataStore.instance.ensureLoaded();
+    var meta = LocalComicMetadataStore.instance.getSync(directory.path);
+
+    // 扫描目录内的 ComicInfo.xml 与 .ehviewer（兼容新版 CBOR 二进制）
+    ComicInfoMetadata? xmlInfo;
+    ({String gid, String token})? ehHint;
+    final xmlFile = File(p.join(directory.path, 'ComicInfo.xml'));
+    if (xmlFile.existsSync()) {
+      try {
+        xmlInfo = ComicInfoMetadata.parseXmlString(xmlFile.readAsStringSync());
+      } catch (_) {}
+    }
+    final ehFile = File(p.join(directory.path, '.ehviewer'));
+    if (ehFile.existsSync()) {
+      try {
+        ehHint = parseEhViewerInfoBytes(ehFile.readAsBytesSync());
+      } catch (_) {}
+    }
+
+    final rawDirName = _basename(directory.path);
+    final cleanDirTitle = stripLeadingNumericId(rawDirName);
+
+    if (meta == null && (xmlInfo != null || ehHint != null)) {
+      if (xmlInfo != null) {
+        meta = LocalComicMetadata(
+          title: xmlInfo.title.isNotEmpty ? xmlInfo.title : cleanDirTitle,
+          author: xmlInfo.author,
+          summary: xmlInfo.summary,
+          tags: xmlInfo.tags,
+          sourceKey: ehHint != null ? 'ehentai' : '',
+          sourceUrl: ehHint != null
+              ? 'https://e-hentai.org/g/${ehHint.gid}/${ehHint.token}/'
+              : xmlInfo.web,
+        );
+      } else if (ehHint != null) {
+        meta = LocalComicMetadata(
+          title: cleanDirTitle,
+          sourceKey: 'ehentai',
+          comicId: 'https://e-hentai.org/g/${ehHint.gid}/${ehHint.token}/',
+          sourceUrl: 'https://e-hentai.org/g/${ehHint.gid}/${ehHint.token}/',
+        );
+      }
+      // 后台自动尝试联网补全，拉到完整作者/标签后主动通知刷新列表
+      unawaited(
+        LocalComicSourceEnricher.tryAutoEnrich(
+          comicPath: directory.path,
+          rawTitle: cleanDirTitle,
+          comicInfo: xmlInfo,
+          ehViewerHint: ehHint,
+        ).then((enriched) {
+          if (enriched != null && enriched.hasRichDetails) {
+            notifyListeners();
+          }
+        }),
+      );
+    }
+
+    final resolvedTitle = (meta != null && meta.title.isNotEmpty)
+        ? meta.title
+        : (titleOverride != null && titleOverride.trim().isNotEmpty
+            ? stripLeadingNumericId(titleOverride)
+            : cleanDirTitle);
+
     return LocalLibraryComic(
       folderId: folderId,
-      title: titleOverride ?? _basename(directory.path),
+      title: resolvedTitle,
       path: directory.path,
       coverPath: coverPath,
       modifiedAt: stat.modified,
+      metadata: meta,
       chapters: chapters,
     );
   }
