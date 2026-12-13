@@ -131,7 +131,7 @@ class _AppScrollBarState extends State<AppScrollBar> {
   double viewHeight = 0;
 
   final _scrollIndicatorSize = App.isDesktop ? 44.0 : 56.0;
-  static const double _edgeTouchWidth = 32.0;
+  static const double _edgeTouchWidth = 24.0;
 
   late final VerticalDragGestureRecognizer _dragGestureRecognizer;
 
@@ -226,16 +226,6 @@ class _AppScrollBarState extends State<AppScrollBar> {
     position = pos.pixels;
   }
 
-  void _jumpToTrackDy(double localDy) {
-    _syncMetricsFromController();
-    final trackHeight = viewHeight - _scrollIndicatorSize;
-    if (maxExtent - minExtent <= 0 || trackHeight <= 0) return;
-    final ratio = ((localDy - _scrollIndicatorSize / 2) / trackHeight)
-        .clamp(0.0, 1.0);
-    final target = minExtent + ratio * (maxExtent - minExtent);
-    _scrollController.jumpTo(target.clamp(minExtent, maxExtent));
-  }
-
   void onUpdate(DragUpdateDetails details) {
     _syncMetricsFromController();
     final trackHeight = viewHeight - _scrollIndicatorSize;
@@ -284,7 +274,7 @@ class _AppScrollBarState extends State<AppScrollBar> {
         return Stack(
           children: [
             Positioned.fill(child: widget.child),
-            // 右侧全高度边缘拖拽热区：无需先慢滑出滑块即可直接按住右侧快速定位
+            // 右侧全高度边缘拖拽热区：仅响应纵向拖拽，不抢占单击与边缘左滑返回手势
             if (height > _scrollIndicatorSize)
               Positioned(
                 top: widget.topPadding,
@@ -296,18 +286,6 @@ class _AppScrollBarState extends State<AppScrollBar> {
                   onPointerDown: (event) {
                     _syncMetricsFromController();
                     if (maxExtent - minExtent <= 80) return;
-                    // 若点击位置距离滑块较远，直接平滑定位到指尖处再进入拖动
-                    final trackHeight = height - _scrollIndicatorSize;
-                    if (trackHeight > 0) {
-                      final thumbTop = (position - minExtent) /
-                          (maxExtent - minExtent) *
-                          trackHeight;
-                      final dy = event.localPosition.dy;
-                      if (dy < thumbTop - 12 ||
-                          dy > thumbTop + _scrollIndicatorSize + 12) {
-                        _jumpToTrackDy(dy);
-                      }
-                    }
                     _dragGestureRecognizer.addPointer(event);
                   },
                   child: const SizedBox.expand(),

@@ -25,6 +25,12 @@
 # 5. workmanager 后台任务（由 WorkManager 反射实例化）
 -keep class dev.fluttercommunity.workmanager.** { *; }
 
+# 5.1 flutter_saf（C++ JNI 硬编码 GetMethodID 反射回调 SAFPathWrapper）
+-keep class org.pkuism.flutter_saf.** { *; }
+
+# 5.2 share_plus 广播接收器保活
+-keep class dev.fluttercommunity.plus.share.SharePlusPendingIntent { *; }
+
 # 6. AndroidX Glance 桌面小组件
 -keep class androidx.glance.** { *; }
 -dontwarn androidx.glance.**

@@ -373,14 +373,17 @@ extension ToolBar on ComicReadingPage {
 
   Widget buildSlider(ComicReadingPageLogic logic) {
     if (logic.tools &&
+        logic.urls.isNotEmpty &&
         logic.index != 0 &&
         logic.index != logic.urls.length + 1) {
+      final maxPage = logic.urls.length.toDouble();
+      final currentVal = logic.index.toDouble().clamp(1.0, maxPage);
       return CustomSlider(
-        value: logic.index.toDouble(),
+        value: currentVal,
         min: 1,
         reversed: isReversed,
-        max: logic.urls.length.toDouble(),
-        divisions: (logic.urls.length - 1).clamp(2, 1 << 16),
+        max: maxPage,
+        divisions: (logic.urls.length - 1).clamp(1, 1 << 16),
         onChanged: (i) {
           if (logic.readingMethod == ReadingMethod.topToBottomContinuously) {
             logic.jumpToPage(i.toInt());

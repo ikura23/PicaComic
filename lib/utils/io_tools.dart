@@ -23,6 +23,7 @@ import 'package:pica_comic/foundation/sqlite_connection.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/utils/comic_info_xml.dart';
 import 'package:pica_comic/utils/io_extensions.dart';
 import 'package:pica_comic/utils/zip_utils.dart';
 
@@ -39,7 +40,9 @@ Future<double> getFolderSize(Directory path) async {
 }
 
 Future<bool> exportComic(String id, String name,
-    [List<String>? epNames]) async {
+    [List<String>? epNames,
+    String extension = 'zip',
+    String? comicInfoXml]) async {
   try {
     name = sanitizeFileName(name, maxLength: 251);
     var data = ExportComicData(
@@ -48,40 +51,56 @@ Future<bool> exportComic(String id, String name,
       name,
       epNames,
       downloadManager.getDirectory(id),
+      extension: extension,
+      comicInfoXml: comicInfoXml,
     );
     var res = await compute(runningExportComic, data);
     if (!res) {
       return false;
     }
 
+    final fileNameWithExt = '$name.$extension';
+    final localOutPath = '${data.path}$pathSep$fileNameWithExt';
     if (PlatformUtils.isOhos) {
       await FilePicker.platform.saveFile(
-        fileName: '$name.zip',
+        fileName: fileNameWithExt,
         type: FileType.any,
-        bytes: await File('${data.path}$pathSep$name.zip').readAsBytes(),
+        bytes: await File(localOutPath).readAsBytes(),
       );
     } else if (App.isMobile) {
-      var params =
-          SaveFileDialogParams(sourceFilePath: '${data.path}$pathSep$name.zip');
+      var params = SaveFileDialogParams(sourceFilePath: localOutPath);
       await FlutterFileDialog.saveFile(params: params);
     } else {
       final FileSaveLocation? result =
-          await getSaveLocation(suggestedName: '$name.zip');
+          await getSaveLocation(suggestedName: fileNameWithExt);
 
       if (result != null) {
-        const String mimeType = 'application/zip';
-        final XFile textFile =
-            XFile('${data.path}$pathSep$name.zip', mimeType: mimeType);
+        final String mimeType = extension == 'cbz'
+            ? 'application/vnd.comicbook+zip'
+            : 'application/zip';
+        final XFile textFile = XFile(localOutPath, mimeType: mimeType);
         await textFile.saveTo(result.path);
       }
     }
 
-    var file = File('${data.path}$pathSep$name.zip');
-    file.delete();
+    var file = File(localOutPath);
+    if (file.existsSync()) {
+      file.delete();
+    }
     return true;
   } catch (e) {
     return false;
   }
+}
+
+/// 导出为标准 `.cbz` 漫画压缩包，并在根目录写入 `ComicInfo.xml` 元数据（适配 Komga / Kavita / LANraragi）。
+Future<bool> exportComicAsCbz(DownloadedItem item) {
+  final xml = ComicInfoMetadata(
+    title: item.name,
+    author: item.subTitle,
+    tags: item.tags,
+  ).toXmlString();
+  return exportComic(item.id, item.name, item.eps, 'cbz', xml);
 }
 
 Future<bool> exportComics(List<DownloadedItem> comics) async {
@@ -172,30 +191,58 @@ class ExportComicData {
   String name;
   String directory;
   List<String>? epNames;
+  String extension;
+  String? comicInfoXml;
 
-  ExportComicData(this.id, this.path, this.name, this.epNames, this.directory);
+  ExportComicData(
+    this.id,
+    this.path,
+    this.name,
+    this.epNames,
+    this.directory, {
+    this.extension = 'zip',
+    this.comicInfoXml,
+  });
 }
 
 Future<bool> runningExportComic(ExportComicData data) async {
-  final fileName = '${data.path}/${data.name}.zip';
+  final fileName = '${data.path}/${data.name}.${data.extension}';
+  File? tempXmlFile;
   try {
     final path = Directory("${data.path}/${data.directory}");
     var zipFile = createZipWriter(fileName);
+    final isCbz = data.extension.toLowerCase() == 'cbz';
+    if (data.comicInfoXml != null && data.comicInfoXml!.isNotEmpty) {
+      tempXmlFile = File(
+        '${data.path}/comic_info_${DateTime.now().microsecondsSinceEpoch}.xml',
+      );
+      tempXmlFile.writeAsStringSync(data.comicInfoXml!);
+      zipFile.addFile('ComicInfo.xml', tempXmlFile.path);
+    }
     String? currentDirName;
 
-    void walk(String path) {
-      for (var entry in Directory(path).listSync()) {
+    void walk(String currentPath) {
+      final entries = Directory(currentPath).listSync()
+        ..sort((a, b) => a.path.compareTo(b.path));
+      for (var entry in entries) {
         if (entry is Directory) {
-          var index = int.parse(entry.name) - 1;
+          var index = (int.tryParse(entry.name) ?? 1) - 1;
           currentDirName = sanitizeFileName(
               data.epNames?.elementAtOrNull(index) ?? "Chapter ${index + 1}");
           walk(entry.path);
         } else {
-          var filePathInZip = sanitizeFileName(data.name);
-          if (currentDirName != null) {
-            filePathInZip += "/$currentDirName";
+          String filePathInZip;
+          if (isCbz) {
+            filePathInZip = currentDirName != null
+                ? "$currentDirName/${entry.name}"
+                : entry.name;
+          } else {
+            filePathInZip = sanitizeFileName(data.name);
+            if (currentDirName != null) {
+              filePathInZip += "/$currentDirName";
+            }
+            filePathInZip += "/${entry.name}";
           }
-          filePathInZip += "/${entry.name}";
           zipFile.addFile(filePathInZip, entry.path);
         }
       }
@@ -207,6 +254,12 @@ Future<bool> runningExportComic(ExportComicData data) async {
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
     return false;
+  } finally {
+    if (tempXmlFile != null && tempXmlFile.existsSync()) {
+      try {
+        tempXmlFile.deleteSync();
+      } catch (_) {}
+    }
   }
 }
 

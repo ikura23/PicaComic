@@ -87,6 +87,8 @@ String? validateFolderName(String newFolderName) {
   var folders = LocalFavoritesManager().folderNames;
   if (newFolderName.isEmpty) {
     return "Folder name cannot be empty".tl;
+  } else if (newFolderName.contains('"')) {
+    return "文件夹名称不能包含英文双引号".tl;
   } else if (newFolderName.length > 50) {
     return "Folder name is too long".tl;
   } else if (folders.contains(newFolderName)) {

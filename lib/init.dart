@@ -55,14 +55,8 @@ Future<void> init() async {
           OhosSharedPreferencesStore("${App.dataPath}/shared_prefs.json");
     }
     await FontManager().init();
-    await FontManager().init();
+    // 日志统一落盘至应用私有目录，避免写入公开外置存储引发隐私风险
     io.File? logFile = io.File("${App.dataPath}/log.txt");
-    if (App.isAndroid) {
-      var externalDirectory = await getExternalStorageDirectory();
-      if (externalDirectory != null) {
-        logFile = io.File("${externalDirectory.path}/log.txt");
-      }
-    }
     if (App.isIOS) {
       logFile = null;
     }

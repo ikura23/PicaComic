@@ -522,11 +522,6 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
   _SettingsSearchEntry("缓存限制", 9, keywords: ["cache"]),
   _SettingsSearchEntry("下载线程数", 9, keywords: ["download"]),
   _SettingsSearchEntry("并行下载数", 9, keywords: ["download"]),
-  _SettingsSearchEntry(
-    "仅在 WiFi 下下载",
-    9,
-    keywords: ["wifi", "wlan", "download", "data"],
-  ),
 
   // --- 3: Sync & backup ---
   _SettingsSearchEntry("导出应用数据", 3, keywords: ["backup", "export"]),

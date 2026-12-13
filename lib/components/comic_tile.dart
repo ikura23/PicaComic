@@ -1010,7 +1010,7 @@ class CustomComicTile extends ComicTile {
     // 标签(character/artist/cosplayer/group)置后, 标签数量
     var res = <String>[];
     var res2 = <String>[];
-    for (var tag in comic.tags ?? const <String>[]) {
+    for (var tag in comic.tags) {
       if (tag.contains(":")) {
         var splits = tag.split(":");
         if (splits[0] == "language") {

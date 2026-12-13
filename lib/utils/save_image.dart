@@ -98,15 +98,76 @@ Uint8List? stitchImageBytesVertically(
   return Uint8List.fromList(img.encodeJpg(canvas, quality: 92));
 }
 
+/// 两遍流式拼接磁盘图片文件：第一遍仅量取宽高即丢弃，第二遍逐张缩放写入画布即释放，大幅降低多长图拼接内存峰值。
 Uint8List? _stitchFilesInIsolate(List<String> filePaths) {
-  final rawList = <Uint8List>[];
+  final validPaths = <String>[];
+  final dims = <({int width, int height})>[];
   for (final path in filePaths) {
     final file = File(path);
-    if (file.existsSync()) {
-      rawList.add(file.readAsBytesSync());
+    if (!file.existsSync()) continue;
+    final decoded = img.decodeImage(file.readAsBytesSync());
+    if (decoded != null && decoded.width > 0 && decoded.height > 0) {
+      validPaths.add(path);
+      dims.add((width: decoded.width, height: decoded.height));
     }
   }
-  return stitchImageBytesVertically(rawList);
+  if (validPaths.isEmpty) return null;
+  if (validPaths.length == 1) {
+    final single = img.decodeImage(File(validPaths.first).readAsBytesSync());
+    if (single == null) return null;
+    return Uint8List.fromList(img.encodeJpg(single, quality: 92));
+  }
+
+  int targetWidth = dims
+      .map((e) => e.width)
+      .reduce(math.max)
+      .clamp(1, kMaxStitchOutputWidth);
+
+  int calcTotalHeight(int width) {
+    int total = 0;
+    for (final d in dims) {
+      total += math.max(1, (d.height * width / d.width).round());
+    }
+    return total;
+  }
+
+  int totalHeight = calcTotalHeight(targetWidth);
+  if (totalHeight > kMaxStitchOutputHeight) {
+    final ratio = kMaxStitchOutputHeight / totalHeight;
+    targetWidth = math.max(320, (targetWidth * ratio).floor());
+    totalHeight = calcTotalHeight(targetWidth);
+    if (totalHeight > kMaxStitchOutputHeight) {
+      totalHeight = kMaxStitchOutputHeight;
+    }
+  }
+
+  final canvas = img.Image(
+    width: targetWidth,
+    height: totalHeight,
+    numChannels: 3,
+  );
+  img.fill(canvas, color: img.ColorRgb8(255, 255, 255));
+
+  int offsetY = 0;
+  for (int i = 0; i < validPaths.length; i++) {
+    if (offsetY >= totalHeight) break;
+    final item = img.decodeImage(File(validPaths[i]).readAsBytesSync());
+    if (item == null || item.width <= 0 || item.height <= 0) continue;
+    final scaledHeight =
+        math.max(1, (item.height * targetWidth / item.width).round());
+    final resized = item.width == targetWidth && item.height == scaledHeight
+        ? item
+        : img.copyResize(
+            item,
+            width: targetWidth,
+            height: scaledHeight,
+            interpolation: img.Interpolation.linear,
+          );
+    img.compositeImage(canvas, resized, dstX: 0, dstY: offsetY);
+    offsetY += scaledHeight;
+  }
+
+  return Uint8List.fromList(img.encodeJpg(canvas, quality: 92));
 }
 
 /// 在后台 Isolate 中将多个图片文件纵向拼接为长图字节。
@@ -211,7 +272,7 @@ Future<String> persistentCurrentImage(File file) async {
   final data = await file.readAsBytes();
   final type = detectFileType(data);
   final hash = md5.convert(data).toString();
-  final fileName = "$hash${type.ext})}";
+  final fileName = "$hash${type.ext}";
   final newFile = File("${App.dataPath}/images/$fileName");
   if (!(await newFile.exists())) {
     newFile.createSync(recursive: true);

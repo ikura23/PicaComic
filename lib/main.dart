@@ -125,7 +125,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     hideContentOverlay = OverlayEntry(
         builder: (context) => Container(
               width: MediaQuery.of(context).size.width,
-              height: MediaQuery.of(context).size.width,
+              height: MediaQuery.of(context).size.height,
               color: Theme.of(context).colorScheme.surface,
             ));
     OverlayWidget.addOverlay(hideContentOverlay!);

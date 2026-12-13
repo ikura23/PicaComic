@@ -770,9 +770,9 @@ class Appdata {
   Future<void> writeData([bool sync = true]) async {
     await writeImplicitData();
     if (sync) {
-      Webdav.uploadData();
+      Webdav.scheduleAutoUpload();
     }
-    await updateSettings();
+    await updateSettings(sync);
     if (!App.isAndroid) {
       var s = await SharedPreferences.getInstance();
       await s.setStringList("firstUse", firstUse);

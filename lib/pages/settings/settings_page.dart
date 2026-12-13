@@ -28,6 +28,7 @@ import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/pages/about/about_page.dart';
 import 'package:pica_comic/pages/guide_page.dart';
 import 'package:pica_comic/pages/disclaimer.dart';
+import 'package:pica_comic/utils/block_screenshot.dart';
 import 'package:pica_comic/components/components.dart' as components;
 import 'package:pica_comic/components/components.dart' hide Select;
 import 'package:pica_comic/components/migration_dialog.dart';
@@ -2888,11 +2889,16 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           ListTile(
             //  leading: const Icon(Icons.screenshot),
             title: Text("阻止屏幕截图".tl),
-            subtitle: Text("需要重启App以应用更改".tl),
+            subtitle: const Text("开启后禁止截屏与录屏，关闭后立即生效"),
             trailing: AdaptiveSwitch(
               value: appdata.settings[12] == "1",
               onChanged: (b) {
                 b ? appdata.settings[12] = "1" : appdata.settings[12] = "0";
+                if (b) {
+                  blockScreenshot();
+                } else {
+                  allowScreenshot();
+                }
                 setState(() {});
                 appdata.writeData();
               },

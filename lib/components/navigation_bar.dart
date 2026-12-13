@@ -489,6 +489,12 @@ class NaviPaneState extends State<NaviPane>
     if (existing == null || existing.key != nextPage.key) {
       _cachedPages[currentPage] = nextPage;
     }
+    if (currentPage == 0) {
+      Future.microtask(() {
+        StateController.findOrNull(tag: "me_page")?.update();
+        StateController.findOrNull(tag: "me_page_history")?.update();
+      });
+    }
     _cachedPages.removeWhere((k, _) => k < 0 || k >= widget.paneItems.length);
     return IndexedStack(
       index: currentPage,

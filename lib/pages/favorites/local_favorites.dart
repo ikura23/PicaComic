@@ -236,7 +236,7 @@ class CreateFolderDialog extends StatelessWidget {
                   if (error) {
                     showToast(message: message);
                   } else {
-                    StateController.find(tag: "me page").update();
+                    LocalFavoritesManager().updateUI();
                   }
                 },
               ),

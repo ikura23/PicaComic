@@ -35,6 +35,9 @@ class Webdav {
 
   static bool _haveWaitingTask = false;
 
+  /// 导入/预合并期间抑制内部子模块反手触发二次上传。
+  static bool suppressAutoUpload = false;
+
   static Timer? _autoUploadDebounce;
 
   static final SyncRateLimitBackoff _rateLimitBackoff = SyncRateLimitBackoff();
@@ -52,6 +55,7 @@ class Webdav {
 
   /// 后台自动同步入口：带 6 秒防抖与 429 冷却退避，避免频繁写入触发网盘限流。
   static void scheduleAutoUpload() {
+    if (suppressAutoUpload) return;
     final configs = appdata.settings[45].split(';');
     if (configs.length != 4 || configs.elementAtOrNull(0) == "") {
       return;
@@ -73,6 +77,9 @@ class Webdav {
   /// Sync current data to webdav server. Return true if success.
   static Future<bool> uploadData([String? config]) async {
     final isManual = config != null;
+    if (!isManual && suppressAutoUpload) {
+      return true;
+    }
     if (!isManual && _rateLimitBackoff.isCoolingDown(DateTime.now())) {
       return true;
     }
@@ -148,12 +155,22 @@ class Webdav {
           maxRemoteVersion > localVersion) {
         final cachePath = (await getApplicationCacheDirectory()).path;
         final mergeDownloadPath = "$cachePath/picadata_premerge";
+        final prevSuppress = suppressAutoUpload;
+        suppressAutoUpload = true;
         try {
           await client.read2File(
             "${configs[3]}$maxRemoteVersion.picadata",
             mergeDownloadPath,
           );
-          await importData(mergeDownloadPath, false);
+          final mergeOk = await importData(mergeDownloadPath, false);
+          if (!mergeOk) {
+            LogManager.addLog(
+              LogLevel.warning,
+              "Sync",
+              "Pre-upload merge returned false ($maxRemoteVersion > $localVersion), aborting upload to prevent overwrite.",
+            );
+            return false;
+          }
           LogManager.addLog(
             LogLevel.info,
             "Sync",
@@ -166,6 +183,7 @@ class Webdav {
             "Pre-upload merge skipped due to error: $e\n$s",
           );
         } finally {
+          suppressAutoUpload = prevSuppress;
           final tempMergeFile = io.File(mergeDownloadPath);
           if (tempMergeFile.existsSync()) {
             try {
@@ -229,7 +247,12 @@ class Webdav {
   }
 
   static Future<bool> downloadData([String? config]) async {
+    while (_isOperating) {
+      await Future.delayed(const Duration(milliseconds: 100));
+    }
     _isOperating = true;
+    final prevSuppress = suppressAutoUpload;
+    suppressAutoUpload = true;
     bool force = config != null;
     try {
       config ??= appdata.settings[45];
@@ -288,6 +311,7 @@ class Webdav {
         return false;
       }
     } finally {
+      suppressAutoUpload = prevSuppress;
       _isOperating = false;
     }
   }
@@ -352,6 +376,7 @@ class Webdav {
     if (!res) {
       controller.close();
       appdata.settings[45] = "${appdata.settings[45]};0";
+      appdata.updateSettings(false);
       showToast(
         message: "下载数据失败, 已禁用同步".tl,
         trailing: Button.icon(

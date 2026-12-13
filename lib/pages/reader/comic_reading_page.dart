@@ -1,7 +1,5 @@
 library pica_reader;
 
-import 'package:liquid_glass_widgets/widgets/shared/adaptive_liquid_glass_layer.dart';
-import 'package:pica_comic/utils/show_delayed_dialog.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -366,7 +364,9 @@ class ComicReadingPage extends StatelessWidget {
         cancelKeepScreenOn();
       }
       logic.runningAutoPageTurning = false;
+      TapController.reset();
       ComicImage.clear();
+      logic.disposeResources();
       StateController.remove<ComicReadingPageLogic>();
       // 更新本地收藏
       LocalFavoritesManager()
@@ -444,17 +444,13 @@ class ComicReadingPage extends StatelessWidget {
                     context,
                     readingData.id,
                   ),
-                  if (MediaQuery.of(context).platformBrightness ==
-                          Brightness.dark &&
-                      appdata.appSettings.reduceBrightnessInDarkMode)
-                    Positioned(
-                      top: 0,
-                      bottom: 0,
-                      left: 0,
-                      right: 0,
+                  if (_resolveReaderDimPercent() > 0)
+                    Positioned.fill(
                       child: IgnorePointer(
                         child: ColoredBox(
-                          color: Colors.black.withOpacity(0.2),
+                          color: Colors.black.withValues(
+                            alpha: _resolveReaderDimPercent() / 100.0,
+                          ),
                         ),
                       ),
                     ),
@@ -765,6 +761,10 @@ class ComicReadingPage extends StatelessWidget {
 
   /// 条漫模式带缩略图预览的多选保存（支持单张、多张逐张保存、以及多张自动纵向拼接长图保存）。
   Future<void> _selectAndSaveImagesWebtoon(ComicReadingPageLogic logic) async {
+    if (logic.urls.isEmpty) {
+      showToast(message: "图片尚未加载".tl);
+      return;
+    }
     final visibleIndices = logic.itemScrollListener.itemPositions.value
         .where((item) => item.index < logic.urls.length)
         .map((e) => e.index)
@@ -1047,7 +1047,9 @@ class ComicReadingPage extends StatelessWidget {
         } else {
           otherInfo["eps"] = readingData.eps;
         }
-        otherInfo["url"] = logic.urls[logic.index - 1];
+        if (logic.urls.isEmpty) return;
+        final safeIdx = (logic.index - 1).clamp(0, logic.urls.length - 1);
+        otherInfo["url"] = logic.urls[safeIdx];
         otherInfo["epTotalPages"] = logic.urls.length;
         var favorite = ImageFavorite(
           id,
@@ -1161,6 +1163,10 @@ class ComicReadingPage extends StatelessWidget {
 
   void saveCurrentImage() async {
     var logic = StateController.find<ComicReadingPageLogic>();
+    if (logic.urls.isEmpty) {
+      showToast(message: "图片尚未加载".tl);
+      return;
+    }
     if (logic.readingMethod == ReadingMethod.topToBottomContinuously) {
       await _selectAndSaveImagesWebtoon(logic);
       return;
@@ -1170,6 +1176,16 @@ class ComicReadingPage extends StatelessWidget {
         readingData.loadImage(logic.order, index, logic.urls[index]));
     await saveImage(file);
   }
+}
+
+/// 解析阅读器护眼降亮遮罩浓度（0–70%）。兼容旧版布尔开关："0"→0%，"1"→20%，"5"~"70"→对应百分比。
+int _resolveReaderDimPercent() {
+  final raw = appdata.settings.length > 18 ? appdata.settings[18].trim() : "0";
+  if (raw.isEmpty || raw == "0") return 0;
+  if (raw == "1") return 20;
+  final parsed = int.tryParse(raw);
+  if (parsed == null) return 0;
+  return parsed.clamp(0, 70);
 }
 
 /// 阅读器选图保存/分享用的带缩略图预览条目。
@@ -1226,6 +1242,14 @@ class _ReaderImagePreviewTile extends StatelessWidget {
                           fit: BoxFit.cover,
                           cacheWidth: 200,
                           errorBuilder: (_, __, ___) => const Center(
+                            child: Icon(Icons.broken_image_outlined, size: 22),
+                          ),
+                        );
+                      }
+                      if (snapshot.hasError) {
+                        return Container(
+                          color: cs.surfaceContainerHighest,
+                          child: const Center(
                             child: Icon(Icons.broken_image_outlined, size: 22),
                           ),
                         );

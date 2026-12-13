@@ -45,6 +45,16 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
   bool isLoading = false;
 
   late String readFilterSelect;
+  String sortMode = "default";
+  Set<String> selectedTagFilters = {};
+
+  static const Map<String, String> _sortModeLabels = {
+    'default': '默认手动顺序',
+    'added_desc': '最近收藏',
+    'read_desc': '最近阅读',
+    'updated_desc': '最近更新',
+    'title_asc': '按标题 A-Z',
+  };
 
   /// 分页相关
   int currentPage = 1;
@@ -171,15 +181,181 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
   }
 
   List<FavoriteItem> filterComics(List<FavoriteItem> curComics) {
-    return curComics.where((comic) {
+    final filtered = curComics.where((comic) {
       var history = HistoryManager().findSync(comic.target);
       if (readFilterSelect == "未完成") {
-        return history == null || history.page != history.maxPage;
+        if (!(history == null || history.page != history.maxPage)) return false;
       } else if (readFilterSelect == "已完成") {
-        return history != null && history.page == history.maxPage;
+        if (!(history != null && history.page == history.maxPage)) return false;
+      }
+      if (selectedTagFilters.isNotEmpty) {
+        final comicTagsNormalized = <String>{
+          for (final t in comic.tags) ...[
+            t.trim().toLowerCase(),
+            if (t.contains(':')) t.split(':').last.trim().toLowerCase(),
+          ],
+        };
+        for (final req in selectedTagFilters) {
+          if (!comicTagsNormalized.contains(req.toLowerCase())) {
+            return false;
+          }
+        }
       }
       return true;
     }).toList();
+
+    if (sortMode == 'default') {
+      return filtered;
+    }
+    filtered.sort((a, b) {
+      switch (sortMode) {
+        case 'added_desc':
+          return b.time.compareTo(a.time);
+        case 'read_desc':
+          final ta = HistoryManager().findSync(a.target)?.time.millisecondsSinceEpoch ?? 0;
+          final tb = HistoryManager().findSync(b.target)?.time.millisecondsSinceEpoch ?? 0;
+          return tb.compareTo(ta);
+        case 'updated_desc':
+          final ua = LocalFavoritesManager().getUpdateTime(widget.folder, a.target, a.type) ?? 0;
+          final ub = LocalFavoritesManager().getUpdateTime(widget.folder, b.target, b.type) ?? 0;
+          if (ua != ub) return ub.compareTo(ua);
+          return b.time.compareTo(a.time);
+        case 'title_asc':
+          return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        default:
+          return 0;
+      }
+    });
+    return filtered;
+  }
+
+  List<String> _collectTopTags(List<FavoriteItem> items, {int limit = 24}) {
+    final counts = <String, int>{};
+    for (final c in items) {
+      for (final raw in c.tags) {
+        final tag = raw.contains(':') ? raw.split(':').last.trim() : raw.trim();
+        if (tag.isEmpty) continue;
+        counts[tag] = (counts[tag] ?? 0) + 1;
+      }
+    }
+    final entries = counts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    return entries.take(limit).map((e) => e.key).toList();
+  }
+
+  void _showDuplicateFavoritesDialog() {
+    final allFolders = LocalFavoritesManager().folderNames;
+    final byKey = <String, List<({String folder, FavoriteItem comic})>>{};
+    for (final folder in allFolders) {
+      for (final comic in LocalFavoritesManager().getAllComics(folder)) {
+        final normTitle = comic.name
+            .toLowerCase()
+            .replaceAll(RegExp(r'[\s\[\]【】()（）\-_]+'), '');
+        final key = comic.target.isNotEmpty
+            ? 'id:${comic.target}'
+            : 'title:$normTitle';
+        byKey.putIfAbsent(key, () => []).add((folder: folder, comic: comic));
+      }
+    }
+    final dupGroups = byKey.values.where((g) => g.length > 1).toList();
+    if (dupGroups.isEmpty) {
+      showToast(message: "未发现重复收藏");
+      return;
+    }
+
+    final toRemove = <({String folder, FavoriteItem comic})>{};
+    for (final group in dupGroups) {
+      for (int i = 1; i < group.length; i++) {
+        toRemove.add(group[i]);
+      }
+    }
+
+    showDialog<void>(
+      context: context,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setModalState) {
+            return AlertDialog(
+              title: Text("发现 ${dupGroups.length} 组重复收藏"),
+              content: SizedBox(
+                width: 420,
+                height: 380,
+                child: ListView.builder(
+                  itemCount: dupGroups.length,
+                  itemBuilder: (_, gi) {
+                    final group = dupGroups[gi];
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8, bottom: 4),
+                          child: Text(
+                            group.first.comic.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(ctx).textTheme.titleSmall,
+                          ),
+                        ),
+                        for (final item in group)
+                          CheckboxListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text("收藏夹：${item.folder}"),
+                            subtitle: Text(
+                              item.comic.time,
+                              style: Theme.of(ctx).textTheme.bodySmall,
+                            ),
+                            value: toRemove.contains(item),
+                            onChanged: (checked) {
+                              setModalState(() {
+                                if (checked == true) {
+                                  final selectedInGroup =
+                                      group.where(toRemove.contains).length;
+                                  if (selectedInGroup >= group.length - 1) {
+                                    showToast(message: "每组至少保留 1 份收藏");
+                                    return;
+                                  }
+                                  toRemove.add(item);
+                                } else {
+                                  toRemove.remove(item);
+                                }
+                              });
+                            },
+                          ),
+                        const Divider(height: 8),
+                      ],
+                    );
+                  },
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogCtx).pop(),
+                  child: Text("取消".tl),
+                ),
+                FilledButton(
+                  onPressed: toRemove.isEmpty
+                      ? null
+                      : () {
+                          for (final item in toRemove) {
+                            LocalFavoritesManager().deleteComicWithTarget(
+                              item.folder,
+                              item.comic.target,
+                              item.comic.type,
+                            );
+                          }
+                          Navigator.of(dialogCtx).pop();
+                          updateComics();
+                          showToast(message: "已清理 ${toRemove.length} 条重复收藏");
+                        },
+                  child: Text("清理选中 (${toRemove.length})"),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   bool matchKeyword(String keyword, FavoriteItem comic) {
@@ -252,7 +428,13 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
     }
     comics = [];
     updateComics();
+    LocalFavoritesManager().changeVersion.addListener(_onFavoritesChanged);
     super.initState();
+  }
+
+  void _onFavoritesChanged() {
+    if (!mounted) return;
+    updateComics();
   }
 
   @override
@@ -263,6 +445,8 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
 
   @override
   void dispose() {
+    LocalFavoritesManager().changeVersion.removeListener(_onFavoritesChanged);
+    scrollController.dispose();
     super.dispose();
   }
 
@@ -476,22 +660,31 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                   ),
                 ),
               Tooltip(
-                message: "筛选".tl,
+                message: "筛选与排序",
                 child: _buildGlassToolbarIcon(
                   icon: Icons.sort_rounded,
-                  tooltip: "筛选".tl,
-                  color: readFilterSelect != "全部"
-                      ? Theme.of(context).colorScheme.onSurface
+                  tooltip: "筛选与排序",
+                  color: (readFilterSelect != "全部" ||
+                          sortMode != "default" ||
+                          selectedTagFilters.isNotEmpty)
+                      ? Theme.of(context).colorScheme.primary
                       : Theme.of(context).colorScheme.onSurfaceVariant,
                   onTap: () {
+                    final availableTags = _collectTopTags(comics);
                     showDialog(
                       context: context,
                       builder: (context) {
                         return _LocalFavoritesFilterDialog(
                           initReadFilterSelect: readFilterSelect,
-                          updateConfig: (readFilter) {
+                          initSortMode: sortMode,
+                          initSelectedTags: selectedTagFilters,
+                          availableTags: availableTags,
+                          sortModeLabels: _sortModeLabels,
+                          updateConfig: (readFilter, nextSort, nextTags) {
                             setState(() {
                               readFilterSelect = readFilter;
+                              sortMode = nextSort;
+                              selectedTagFilters = nextTags;
                             });
                             updateComics();
                           },
@@ -550,6 +743,11 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                       onClick: () {
                         UpdateFavoritesInfoDialog.show(comics, widget.folder);
                       },
+                    ),
+                    MenuEntry(
+                      icon: Icons.cleaning_services_outlined,
+                      text: "扫描重复收藏",
+                      onClick: _showDuplicateFavoritesDialog,
                     ),
                     MenuEntry(
                       icon: Icons.delete_outline,
@@ -1217,11 +1415,20 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
 class _LocalFavoritesFilterDialog extends StatefulWidget {
   const _LocalFavoritesFilterDialog({
     required this.initReadFilterSelect,
+    required this.initSortMode,
+    required this.initSelectedTags,
+    required this.availableTags,
+    required this.sortModeLabels,
     required this.updateConfig,
   });
 
   final String initReadFilterSelect;
-  final Function(String) updateConfig;
+  final String initSortMode;
+  final Set<String> initSelectedTags;
+  final List<String> availableTags;
+  final Map<String, String> sortModeLabels;
+  final void Function(String readFilter, String sortMode, Set<String> tags)
+      updateConfig;
 
   @override
   State<_LocalFavoritesFilterDialog> createState() =>
@@ -1235,53 +1442,117 @@ class _LocalFavoritesFilterDialogState
   late String readFilter = readFilterList.contains(widget.initReadFilterSelect)
       ? widget.initReadFilterSelect
       : readFilterList[0];
-
-  List<String> optionTypes = ['筛选'];
+  late String sortMode = widget.sortModeLabels.containsKey(widget.initSortMode)
+      ? widget.initSortMode
+      : 'default';
+  late Set<String> selectedTags = Set<String>.from(widget.initSelectedTags);
 
   @override
   Widget build(BuildContext context) {
-    Widget tabBar = Material(
-      borderRadius: BorderRadius.circular(8),
-      child: AppTabBar(
-        key: PageStorageKey(optionTypes),
-        tabs: optionTypes.map((e) => Tab(text: e.tl, key: Key(e))).toList(),
-      ),
-    ).paddingTop(context.padding.top);
-    return ContentDialog(
-      content: DefaultTabController(
-        length: 1,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            tabBar,
-            TabViewBody(children: [
-              Column(
-                children: [
-                  ListTile(
-                    title: Text("过滤阅读状态".tl),
-                    trailing: Select(
-                      current: readFilter.tl,
-                      values: readFilterList.map((e) => e.tl).toList(),
-                      minWidth: 64,
-                      onTap: (index) {
-                        setState(() {
-                          readFilter = readFilterList[index];
-                        });
-                      },
+    final sortKeys = widget.sortModeLabels.keys.toList();
+    final sortLabels = widget.sortModeLabels.values.toList();
+    return AlertDialog(
+      title: const Text("筛选与排序"),
+      content: SizedBox(
+        width: 400,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text("过滤阅读状态".tl),
+                trailing: Select(
+                  current: readFilter.tl,
+                  values: readFilterList.map((e) => e.tl).toList(),
+                  minWidth: 84,
+                  onTap: (index) {
+                    setState(() {
+                      readFilter = readFilterList[index];
+                    });
+                  },
+                ),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text("排序方式"),
+                trailing: Select(
+                  current: widget.sortModeLabels[sortMode] ?? '默认手动顺序',
+                  values: sortLabels,
+                  minWidth: 112,
+                  onTap: (index) {
+                    setState(() {
+                      sortMode = sortKeys[index];
+                    });
+                  },
+                ),
+              ),
+              if (widget.availableTags.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Text(
+                      "按标签筛选",
+                      style: Theme.of(context).textTheme.titleSmall,
                     ),
-                  )
-                ],
-              )
-            ]),
-          ],
+                    const Spacer(),
+                    if (selectedTags.isNotEmpty)
+                      TextButton(
+                        onPressed: () => setState(() => selectedTags.clear()),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text("清空标签"),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final tag in widget.availableTags)
+                      FilterChip(
+                        label: Text(
+                          App.locale.languageCode == 'zh'
+                              ? tag.translateTagsToCN
+                              : tag,
+                        ),
+                        selected: selectedTags.contains(tag),
+                        onSelected: (v) {
+                          setState(() {
+                            if (v) {
+                              selectedTags.add(tag);
+                            } else {
+                              selectedTags.remove(tag);
+                            }
+                          });
+                        },
+                      ),
+                  ],
+                ),
+              ],
+            ],
+          ),
         ),
       ),
       actions: [
+        TextButton(
+          onPressed: () {
+            setState(() {
+              readFilter = '全部';
+              sortMode = 'default';
+              selectedTags.clear();
+            });
+          },
+          child: const Text("重置"),
+        ),
         FilledButton(
           onPressed: () {
             appdata.implicitData[1] = readFilter;
             appdata.writeImplicitData();
-            widget.updateConfig(readFilter);
+            widget.updateConfig(readFilter, sortMode, selectedTags);
             Navigator.of(context).pop();
           },
           child: Text("确认".tl),

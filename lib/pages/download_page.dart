@@ -1271,6 +1271,32 @@ class _DownloadPageState extends State<DownloadPage> {
     }
   }
 
+  void exportAsCbz(DownloadedItem? comic, DownloadPageLogic logic) async {
+    if (comic == null) {
+      for (int i = 0; i < logic.selected.length; i++) {
+        if (logic.selected[i]) {
+          comic = logic.comics[i];
+          break;
+        }
+      }
+    }
+    if (comic == null) {
+      showToast(message: "请选择一个漫画".tl);
+      return;
+    }
+    final controller = showLoadingDialog(
+      App.globalContext!,
+      barrierDismissible: false,
+      allowCancel: false,
+      message: "正在打包 CBZ...",
+    );
+    final ok = await exportComicAsCbz(comic);
+    controller.close();
+    if (!ok) {
+      showToast(message: "导出失败".tl);
+    }
+  }
+
   void exportAsPdf(DownloadedItem? comic, DownloadPageLogic logic) async {
     if (comic == null) {
       for (int i = 0; i < logic.selected.length; i++) {
@@ -1480,6 +1506,12 @@ class _DownloadPageState extends State<DownloadPage> {
                     }
                   });
                 }),
+              ),
+              DesktopMenuEntry(
+                text: "导出为 CBZ (含元数据)",
+                onClick: () {
+                  exportAsCbz(logic.comics[index], logic);
+                },
               ),
               DesktopMenuEntry(
                 text: "导出为pdf".tl,
@@ -1901,6 +1933,11 @@ class _DownloadPageState extends State<DownloadPage> {
                     icon: Icons.outbox_outlined,
                     text: "导出为zip".tl,
                     onClick: () => exportSelectedComic(context, logic),
+                  ),
+                  MenuEntry(
+                    icon: Icons.inventory_2_outlined,
+                    text: "导出为 CBZ (含元数据)",
+                    onClick: () => exportAsCbz(null, logic),
                   ),
                   MenuEntry(
                     icon: Icons.picture_as_pdf_outlined,

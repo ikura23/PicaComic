@@ -936,6 +936,54 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             }),
           ),
         ),
+        // 护眼降亮遮罩（0%–70% 连续可调，不绑定系统深色模式，实时生效）
+        SliverToBoxAdapter(
+          child: Builder(
+            builder: (context) {
+              final raw = appdata.settings.length > 18
+                  ? appdata.settings[18].trim()
+                  : "0";
+              final dimPercent = (raw.isEmpty || raw == "0")
+                  ? 0
+                  : (raw == "1" ? 20 : (int.tryParse(raw) ?? 0).clamp(0, 70));
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(Icons.brightness_4_outlined, size: 20),
+                        const SizedBox(width: 12),
+                        const Expanded(child: Text("护眼降亮遮罩")),
+                        Text(
+                          dimPercent == 0 ? "关闭" : "$dimPercent%",
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: dimPercent.toDouble(),
+                      min: 0,
+                      max: 70,
+                      divisions: 14,
+                      label: dimPercent == 0 ? "关闭" : "$dimPercent%",
+                      onChanged: (v) {
+                        final rounded = (v / 5).round() * 5;
+                        appdata.settings[18] = rounded.toString();
+                        setState(() {});
+                        logic.update();
+                      },
+                      onChangeEnd: (_) {
+                        appdata.updateSettings();
+                      },
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
         const SliverToBoxAdapter(child: Divider()),
         SliverToBoxAdapter(
           child: Padding(
@@ -946,11 +994,27 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             ),
           ),
         ),
-       
-        // 设置分流
+        // 一键重载本章失败/全部图片（原地保持当前页码）
+        if (!logic.data.downloaded)
+          SliverToBoxAdapter(
+            child: ListTile(
+              leading: const Icon(Icons.refresh_rounded),
+              title: const Text("重载本章图片"),
+              subtitle: const Text("清除本章缓存并重新加载裂图，保持当前页码"),
+              onTap: () {
+                Navigator.of(context).pop();
+                logic.reloadCurrentChapterImages();
+                showToast(message: "正在重新加载本章图片");
+              },
+            ),
+          ),
+        // 设置分流与画质（兼容内置源类型与外部 JS 源 sourceKey）
         if (!logic.data.downloaded &&
             (logic.data.type == ReadingType.picacg ||
-                logic.data.type == ReadingType.jm))
+                logic.data.type == ReadingType.jm ||
+                logic.data.type == ReadingType.ehentai ||
+                const {'picacg', 'jm', 'ehentai'}
+                    .contains(logic.data.sourceKey)))
           SliverToBoxAdapter(
             child: ListTile(
               leading: const Icon(Icons.account_tree_sharp),
@@ -1012,11 +1076,18 @@ class _ReadingSettingsState extends State<ReadingSettings> {
     );
   }
 
-  /// 分流设置页面
+  /// 分流与画质设置页面（按当前漫画源动态展示真实可用切换项）
   Widget _buildProxySettings(BuildContext context) {
+    final logic = StateController.find<ComicReadingPageLogic>();
+    final srcKey = logic.data.sourceKey;
+    final isJm = logic.data.type == ReadingType.jm || srcKey == 'jm';
+    final isPicacg =
+        logic.data.type == ReadingType.picacg || srcKey == 'picacg';
+    final isEh =
+        logic.data.type == ReadingType.ehentai || srcKey == 'ehentai';
+
     return CustomScrollView(
       slivers: [
-        // AppBar with back button
         SliverAppBar(
           pinned: true,
           leading: IconButton(
@@ -1025,23 +1096,114 @@ class _ReadingSettingsState extends State<ReadingSettings> {
           ),
           title: Text("设置分流".tl),
         ),
-        // 重启阅读器按钮
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.all(16.0),
-            child: Center(
-              child: FilledButton(
-                child: Text("重启阅读器".tl),
-                onPressed: () {
-                  App.globalBack();
-                  var logic = StateController.find<ComicReadingPageLogic>();
-                  logic.refresh_();
+        if (isJm) ...[
+          SliverToBoxAdapter(
+            child: ListTile(
+              leading: const Icon(Icons.dns_outlined),
+              title: const Text("禁漫接口分流"),
+              trailing: Select(
+                initialValue:
+                    (int.tryParse(appdata.settings[17]) ?? 0).clamp(0, 3),
+                values: const ["自动", "分流 1", "分流 2", "分流 3"],
+                onChange: (idx) {
+                  appdata.settings[17] = idx.toString();
+                  appdata.updateSettings();
+                  setState(() {});
                 },
               ),
             ),
           ),
+          SliverToBoxAdapter(
+            child: ListTile(
+              leading: const Icon(Icons.image_outlined),
+              title: const Text("禁漫图片分流"),
+              trailing: Select(
+                initialValue:
+                    (int.tryParse(appdata.settings[37]) ?? 0).clamp(0, 4),
+                values: const ["自动", "图床 1", "图床 2", "图床 3", "图床 4"],
+                onChange: (idx) {
+                  appdata.settings[37] = idx.toString();
+                  appdata.updateSettings();
+                  setState(() {});
+                },
+              ),
+            ),
+          ),
+        ],
+        if (isPicacg)
+          SliverToBoxAdapter(
+            child: ListTile(
+              leading: const Icon(Icons.hub_outlined),
+              title: const Text("哔咔接口线路"),
+              trailing: Select(
+                initialValue: appdata.settings[3] == "1" ? 1 : 0,
+                values: const ["官方直连", "转发线路"],
+                onChange: (idx) {
+                  appdata.settings[3] = idx.toString();
+                  appdata.updateSettings();
+                  setState(() {});
+                },
+              ),
+            ),
+          ),
+        if (isEh) ...[
+          SliverToBoxAdapter(
+            child: SwitchListTile(
+              secondary: const Icon(Icons.hd_outlined),
+              title: const Text("优先加载原图"),
+              value: appdata.settings[29] == "1",
+              onChanged: (v) {
+                appdata.settings[29] = v ? "1" : "0";
+                appdata.updateSettings();
+                setState(() {});
+              },
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: ListTile(
+              leading: const Icon(Icons.public),
+              title: const Text("E 站画廊域名"),
+              trailing: Select(
+                initialValue: appdata.settings[20] == "2" ? 1 : 0,
+                values: const ["e-hentai.org", "exhentai.org"],
+                onChange: (idx) {
+                  appdata.settings[20] = idx == 1 ? "2" : "1";
+                  appdata.updateSettings();
+                  setState(() {});
+                },
+              ),
+            ),
+          ),
+        ],
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.all(16.0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: OutlinedButton(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      logic.reloadCurrentChapterImages();
+                      showToast(message: "正在按新分流重载本章");
+                    },
+                    child: const Text("应用并重载本章"),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      logic.refresh_();
+                    },
+                    child: Text("重启阅读器".tl),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
-        // 底部安全区域
         SliverToBoxAdapter(
           child: SizedBox(height: MediaQuery.of(context).padding.bottom),
         ),

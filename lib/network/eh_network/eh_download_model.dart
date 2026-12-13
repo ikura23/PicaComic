@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:isolate';
+import 'package:collection/collection.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart' show showToast;
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
@@ -388,20 +389,22 @@ class _IsolateDownloader{
           sendPort.send(status);
         }
         await extractZipFile("$savePath/temp.zip", savePath);
-        var files = Directory(savePath).listSync();
-        files.sort((a, b) => a.path.compareTo(b.path));
+        // 收集所有解压后的文件并按自然数字顺序排序，彻底修复 E 站归档第 10 页排在第 2 页前面及乱序问题
+        final allFiles = Directory(savePath)
+            .listSync(recursive: true)
+            .whereType<File>()
+            .toList()
+          ..sort((a, b) => compareNatural(a.path, b.path));
         int index = 0;
-        for(var entry in Directory(savePath).listSync()){
-          if(entry is File){
-            var name = entry.path.split(pathSep).last;
-            if(name.endsWith(".zip")){
-              entry.deleteSync();
-            } else if(!name.contains("cover")){
-              var baseName = index.toString();
-              index++;
-              var ext = name.split(".").last;
-              entry.renameSync("$savePath/$baseName.$ext");
-            }
+        for (var entry in allFiles) {
+          var name = entry.path.split(pathSep).last;
+          if (name.endsWith(".zip")) {
+            entry.deleteSync();
+          } else if (!name.contains("cover") && !name.startsWith("._")) {
+            var baseName = index.toString();
+            index++;
+            var ext = name.contains(".") ? name.split(".").last : "jpg";
+            entry.renameSync("$savePath/$baseName.$ext");
           }
         }
         sendPort.send("finish");

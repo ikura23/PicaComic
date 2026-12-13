@@ -10,6 +10,7 @@ import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/local_add_comic.dart';
 import 'package:pica_comic/utils/time.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/history_search_index.dart';
 import '../base.dart';
 import '../foundation/app.dart';
 import 'package:pica_comic/utils/translations.dart';
@@ -32,10 +33,23 @@ class _HistoryPageState extends State<HistoryPage> {
   bool isModified = false;
   final controller = FlyoutController();
   final _scrollController = ScrollController();
+  final _searchController = TextEditingController();
+  final _searchFocusNode = FocusNode();
+  final _searchIndex = HistorySearchIndex();
   static const _pageSize = 20;
   int _currentPage = 1;
 
   ModalRoute? _route;
+
+  @override
+  void initState() {
+    super.initState();
+    _searchIndex.buildForHistories(comics).then((_) {
+      if (mounted && searchMode) {
+        setState(() {});
+      }
+    });
+  }
 
   @override
   void didChangeDependencies() {
@@ -66,58 +80,143 @@ class _HistoryPageState extends State<HistoryPage> {
       appdata.history.saveData();
     }
     _scrollController.dispose();
+    _searchController.dispose();
+    _searchFocusNode.dispose();
     super.dispose();
   }
 
   Widget? buildTitle() {
     if (searchMode) {
-      if(App.isFluent) {
+      if (App.isFluent) {
         return fluent.TextBox(
+          controller: _searchController,
           autofocus: true,
-          placeholder: "搜索".tl,
+          placeholder: "搜书名 / 作者 / 标签（空格多词·模糊匹配）",
           onChanged: (s) {
             setState(() {
-              keyword = s.toLowerCase();
+              keyword = s;
+              _currentPage = 1;
             });
           },
         );
       }
-      final FocusNode focusNode = FocusNode();
-      focusNode.requestFocus();
-      bool focus = searchInit;
-      searchInit = false;
+      if (searchInit) {
+        searchInit = false;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _searchFocusNode.requestFocus();
+        });
+      }
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      // 透明白底搜索框：浅色模式下通透柔白，深色模式下轻雾白底，清晰提示多维模糊搜索能力
+      final frostedWhiteBg = isDark
+          ? Colors.white.withValues(alpha: 0.14)
+          : Colors.white.withValues(alpha: 0.80);
+      final frostedBorder = isDark
+          ? Colors.white.withValues(alpha: 0.24)
+          : Colors.white.withValues(alpha: 0.92);
       final searchField = TextField(
-        focusNode: focus ? focusNode : null,
-        decoration:
-        InputDecoration(border: InputBorder.none, hintText: "搜索".tl),
+        controller: _searchController,
+        focusNode: _searchFocusNode,
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          border: InputBorder.none,
+          isDense: true,
+          hintText: "搜书名 / 作者 / 标签（支持模糊与空格多词）",
+          hintStyle: TextStyle(
+            fontSize: 13.5,
+            color: Theme.of(context)
+                .colorScheme
+                .onSurface
+                .withValues(alpha: 0.56),
+          ),
+          suffixIcon: keyword.isNotEmpty
+              ? IconButton(
+                  icon: const Icon(Icons.close, size: 18),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: "清空",
+                  onPressed: () {
+                    _searchController.clear();
+                    setState(() {
+                      keyword = "";
+                      _currentPage = 1;
+                    });
+                  },
+                )
+              : null,
+        ),
         onChanged: (s) {
           setState(() {
-            keyword = s.toLowerCase();
+            keyword = s;
+            _currentPage = 1;
           });
         },
       );
-      if (enableLiquidGlassUi) {
-        return GlassSurface(
-          height: 42,
-          borderRadius: 20,
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          child: Center(child: searchField),
-        );
-      }
-      return searchField;
+      return Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: frostedWhiteBg,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: frostedBorder, width: 1),
+        ),
+        alignment: Alignment.center,
+        child: searchField,
+      );
     } else {
       return null;
     }
   }
 
+  /// 搜索模式下的透明白底关系提示条，明确告知用户支持搜书名 / 作者 / 标签及空格模糊组合。
+  Widget _buildSearchRelationHintBanner(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final cs = Theme.of(context).colorScheme;
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: isDark
+                ? Colors.white.withValues(alpha: 0.10)
+                : Colors.white.withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: isDark
+                  ? Colors.white.withValues(alpha: 0.16)
+                  : cs.outlineVariant.withValues(alpha: 0.55),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                Icons.manage_search_rounded,
+                size: 16,
+                color: cs.primary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  "宽泛模糊搜索：可同时搜 书名 · 作者 · 标签（空格组合多词，简繁与中英标签互通）",
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                        color: cs.onSurface.withValues(alpha: 0.78),
+                      ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void find() {
     results.clear();
-    if (keyword == "") {
+    if (keyword.trim().isEmpty) {
       results.addAll(comics);
     } else {
       for (var element in comics) {
-        if (element.title.toLowerCase().contains(keyword) ||
-            element.subtitle.toLowerCase().contains(keyword)) {
+        if (_searchIndex.matches(element, keyword)) {
           results.add(element);
         }
       }
@@ -309,6 +408,7 @@ class _HistoryPageState extends State<HistoryPage> {
                             _currentPage = 1;
                             if (!searchMode) {
                               keyword = "";
+                              _searchController.clear();
                             }
                           });
                         },
@@ -322,6 +422,7 @@ class _HistoryPageState extends State<HistoryPage> {
                             _currentPage = 1;
                             if (!searchMode) {
                               keyword = "";
+                              _searchController.clear();
                             }
                           });
                         },
@@ -329,6 +430,7 @@ class _HistoryPageState extends State<HistoryPage> {
               )
             ],
           ),
+          if (searchMode) _buildSearchRelationHintBanner(context),
           if (appdata.settings[25] == "1")
             SliverToBoxAdapter(
               child: _buildPaginationSection(

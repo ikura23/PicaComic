@@ -1,5 +1,12 @@
 import 'package:flutter/services.dart';
 
-void blockScreenshot(){
-  const MethodChannel("com.github.pacalini.pica_comic/screenshot").invokeMethod("blockScreenshot");
+const _kScreenshotChannel =
+    MethodChannel("com.github.pacalini.pica_comic/screenshot");
+
+void blockScreenshot() {
+  _kScreenshotChannel.invokeMethod("blockScreenshot");
+}
+
+void allowScreenshot() {
+  _kScreenshotChannel.invokeMethod("allowScreenshot");
 }

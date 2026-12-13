@@ -71,7 +71,7 @@ class ImageFavoriteManager {
       """, values);
     });
     _cache.add(favorite);
-    Webdav.uploadData();
+    Webdav.scheduleAutoUpload();
     Future.microtask(
         () => StateController.findOrNull(tag: "me_page")?.update());
   }

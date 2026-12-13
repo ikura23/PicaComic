@@ -1,19 +1,25 @@
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 import 'package:pica_comic/components/components.dart'
     show Button, ContentDialog, showSideBar, showToast;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/def.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
+import 'package:pica_comic/foundation/local_archive_service.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
+import 'package:pica_comic/utils/comic_info_xml.dart';
 import 'package:pica_comic/utils/io.dart';
+import 'package:pica_comic/utils/tags_translation.dart';
 import 'package:pica_comic/utils/translations.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 
@@ -288,11 +294,100 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
         ),
       ],
       IconButton(
+        onPressed: _importArchiveFiles,
+        icon: const Icon(Icons.folder_zip_outlined),
+        tooltip: "导入压缩包 (.cbz / .zip)",
+      ),
+      IconButton(
         onPressed: _addFolder,
         icon: const Icon(Icons.create_new_folder_outlined),
         tooltip: "选择文件夹".tl,
       ),
     ];
+  }
+
+  Future<void> _importArchiveFiles() async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        allowMultiple: true,
+        type: FileType.custom,
+        allowedExtensions: const ['cbz', 'zip'],
+      );
+      if (result == null || result.files.isEmpty) return;
+
+      final archivesDir = Directory(
+        '${App.dataPath}${Platform.pathSeparator}local_add_comic${Platform.pathSeparator}archives',
+      );
+      if (!archivesDir.existsSync()) {
+        archivesDir.createSync(recursive: true);
+      }
+
+      int importedCount = 0;
+      int enrichedCount = 0;
+      for (final picked in result.files) {
+        final srcPath = picked.path;
+        if (srcPath == null || srcPath.isEmpty) continue;
+        final srcFile = File(srcPath);
+        if (!srcFile.existsSync()) continue;
+        if (!isSupportedLocalArchivePath(srcPath)) continue;
+
+        final destName = p.basename(srcPath);
+        var destPath = p.join(archivesDir.path, destName);
+        if (File(destPath).existsSync() &&
+            File(destPath).absolute.path.toLowerCase() !=
+                srcFile.absolute.path.toLowerCase()) {
+          final stem = p.basenameWithoutExtension(destName);
+          final ext = p.extension(destName);
+          destPath = p.join(
+            archivesDir.path,
+            '${stem}_${DateTime.now().millisecondsSinceEpoch}$ext',
+          );
+        }
+        if (File(destPath).absolute.path.toLowerCase() !=
+            srcFile.absolute.path.toLowerCase()) {
+          await srcFile.copy(destPath);
+        }
+
+        final probed = probeLocalComicArchiveSync(destPath);
+        if (probed == null) {
+          if (File(destPath).existsSync()) {
+            try {
+              File(destPath).deleteSync();
+            } catch (_) {}
+          }
+          continue;
+        }
+        importedCount++;
+        final meta = await LocalComicSourceEnricher.tryAutoEnrich(
+          comicPath: destPath,
+          rawTitle: probed.displayTitle,
+          comicInfo: probed.comicInfo,
+          ehViewerHint: probed.ehViewerHint,
+        );
+        if (meta != null && meta.hasSourceInfo) {
+          enrichedCount++;
+        }
+      }
+
+      if (importedCount == 0) {
+        if (mounted) _showMessage("未导入有效漫画压缩包（仅支持含图片的 .cbz / .zip）");
+        return;
+      }
+
+      final folder = await _controller.addFolder(archivesDir.path);
+      if (mounted) {
+        _selectShelf('folder:${folder.id}');
+        _showMessage(
+          enrichedCount > 0
+              ? "已导入 $importedCount 个压缩包，自动识别补全 $enrichedCount 本元数据"
+              : "已导入 $importedCount 个压缩包（免解压直读）",
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        _showMessage("导入压缩包失败: $e");
+      }
+    }
   }
 
   Widget _buildSelectedSection(BuildContext context) {
@@ -1601,7 +1696,9 @@ Future<void> openLocalComicReader(
   await History.findOrCreate(LocalComicHistoryEntry(comic));
   App.globalTo(
     () => ComicReadingPage(
-      LocalFolderReadingData(comic),
+      comic.isArchive
+          ? LocalArchiveReadingData(comic)
+          : LocalFolderReadingData(comic),
       page,
       ep,
     ),
@@ -1642,6 +1739,183 @@ class LocalComicInfoView extends StatefulWidget {
 
 class _LocalComicInfoViewState extends State<LocalComicInfoView> {
   int selectedChapter = 0;
+  LocalComicMetadata? _meta;
+  bool _matching = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _meta = widget.comic.metadata ??
+        LocalComicMetadataStore.instance.getSync(widget.comic.path);
+  }
+
+  Future<void> _enrichMetadata() async {
+    if (_matching) return;
+    setState(() => _matching = true);
+    try {
+      // 1/2 级：先尝试自动识别 ComicInfo / .ehviewer / 文件名编号
+      ComicInfoMetadata? info;
+      ({String gid, String token})? ehHint;
+      if (widget.comic.isArchive) {
+        final probed = probeLocalComicArchiveSync(widget.comic.path);
+        info = probed?.comicInfo;
+        ehHint = probed?.ehViewerHint;
+      } else {
+        final xmlFile = File(p.join(widget.comic.path, 'ComicInfo.xml'));
+        if (xmlFile.existsSync()) {
+          info = ComicInfoMetadata.parseXmlString(xmlFile.readAsStringSync());
+        }
+        final ehFile = File(p.join(widget.comic.path, '.ehviewer'));
+        if (ehFile.existsSync()) {
+          ehHint = parseEhViewerInfoText(ehFile.readAsStringSync());
+        }
+      }
+
+      final detected = detectComicSourceFromHints(
+        fileNameOrTitle: p.basename(widget.comic.path),
+        comicInfo: info,
+        ehViewerHint: ehHint,
+      );
+      if (detected != null) {
+        final autoMeta = await LocalComicSourceEnricher.tryAutoEnrich(
+          comicPath: widget.comic.path,
+          rawTitle: widget.comic.title,
+          comicInfo: info,
+          ehViewerHint: ehHint,
+        );
+        if (mounted && autoMeta != null) {
+          setState(() => _meta = autoMeta);
+          showToast(
+            message: autoMeta.sourceKey.isNotEmpty
+                ? "已识别来源 ${autoMeta.sourceKey} 并补全信息"
+                : "已从本地文件解析元数据",
+          );
+          return;
+        }
+      }
+
+      // 第 3 级：清洗书名，向已启用漫画源搜索候选让用户点选
+      final candidates =
+          await LocalComicSourceEnricher.searchCandidates(widget.comic.title);
+      if (!mounted) return;
+      if (candidates.isEmpty) {
+        showToast(message: "未在已启用漫画源中找到匹配作品");
+        return;
+      }
+      final picked = await showDialog<LocalSourceMatchCandidate>(
+        context: context,
+        builder: (dialogCtx) {
+          return AlertDialog(
+            title: const Text("选择匹配的漫画源条目"),
+            content: SizedBox(
+              width: 420,
+              height: 360,
+              child: ListView.separated(
+                itemCount: candidates.length,
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (_, idx) {
+                  final c = candidates[idx];
+                  return ListTile(
+                    title: Text(
+                      c.comic.title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    subtitle: Text(
+                      "${c.sourceName}${c.comic.subTitle.isNotEmpty ? ' · ${c.comic.subTitle}' : ''}",
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onTap: () => Navigator.of(dialogCtx).pop(c),
+                  );
+                },
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogCtx).pop(),
+                child: Text("取消".tl),
+              ),
+            ],
+          );
+        },
+      );
+      if (picked == null || !mounted) return;
+      final applied = await LocalComicSourceEnricher.applyCandidate(
+        comicPath: widget.comic.path,
+        candidate: picked,
+      );
+      if (mounted && applied != null) {
+        setState(() => _meta = applied);
+        showToast(message: "已补全作者与标签信息");
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _matching = false);
+      }
+    }
+  }
+
+  Widget _buildMetadataSummary(BuildContext context) {
+    final meta = _meta;
+    final cs = Theme.of(context).colorScheme;
+    if (meta == null || !meta.hasSourceInfo) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (meta.author.isNotEmpty || meta.sourceKey.isNotEmpty)
+            Text(
+              [
+                if (meta.author.isNotEmpty) "作者：${meta.author}",
+                if (meta.sourceKey.isNotEmpty) "来源：${meta.sourceKey}",
+              ].join("  ·  "),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: cs.onSurfaceVariant,
+                  ),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          if (meta.summary.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            Text(
+              meta.summary,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
+          if (meta.tags.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                for (final t in meta.tags.take(12))
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: cs.secondaryContainer.withValues(alpha: 0.6),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      App.locale.languageCode == 'zh'
+                          ? t.translateTagsToCN
+                          : t,
+                      style: Theme.of(context).textTheme.labelSmall,
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1716,11 +1990,19 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
         mainAxisAlignment: MainAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(0, 16, 0, 16),
+            padding: const EdgeInsets.fromLTRB(0, 16, 0, 8),
             child: Text(
-              comic.title,
-              style: const TextStyle(fontSize: 22),
+              (_meta != null && _meta!.title.isNotEmpty)
+                  ? _meta!.title
+                  : comic.title,
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
             ),
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: _buildMetadataSummary(context),
           ),
           Expanded(
             child: GridView.builder(
@@ -1766,6 +2048,18 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
             height: 50,
             child: Row(
               children: [
+                OutlinedButton.icon(
+                  onPressed: _matching ? null : _enrichMetadata,
+                  icon: _matching
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.auto_awesome_outlined, size: 18),
+                  label: const Text("认源补全"),
+                ),
+                const SizedBox(width: 10),
                 Expanded(
                   child: FilledButton(
                     onPressed: read,
@@ -1942,6 +2236,8 @@ class LocalLibraryComic {
     required this.coverPath,
     required this.modifiedAt,
     required this.chapters,
+    this.isArchive = false,
+    this.metadata,
   });
 
   final String folderId;
@@ -1950,6 +2246,8 @@ class LocalLibraryComic {
   final String coverPath;
   final DateTime modifiedAt;
   final List<LocalLibraryChapter> chapters;
+  final bool isArchive;
+  final LocalComicMetadata? metadata;
 
   int get totalPages =>
       chapters.fold<int>(0, (count, chapter) => count + chapter.pageCount);
@@ -1961,12 +2259,14 @@ class LocalLibraryChapter {
     required this.title,
     required this.path,
     required this.pageCount,
+    this.archiveEntryNames = const [],
   });
 
   final String id;
   final String title;
   final String path;
   final int pageCount;
+  final List<String> archiveEntryNames;
 }
 
 class LocalComicHistoryEntry with HistoryMixin {
@@ -1975,11 +2275,18 @@ class LocalComicHistoryEntry with HistoryMixin {
   final LocalLibraryComic comic;
 
   @override
-  String get title => comic.title;
+  String get title =>
+      (comic.metadata != null && comic.metadata!.title.isNotEmpty)
+          ? comic.metadata!.title
+          : comic.title;
 
   @override
-  String? get subTitle =>
-      comic.chapters.isEmpty ? null : comic.chapters.first.title;
+  String? get subTitle {
+    if (comic.metadata != null && comic.metadata!.author.isNotEmpty) {
+      return comic.metadata!.author;
+    }
+    return comic.chapters.isEmpty ? null : comic.chapters.first.title;
+  }
 
   @override
   String get cover => comic.coverPath;
@@ -1988,10 +2295,26 @@ class LocalComicHistoryEntry with HistoryMixin {
   String get target => comic.path;
 
   @override
+  List<String> get historyTags => comic.metadata?.tags ?? const [];
+
+  @override
   HistoryType get historyType => HistoryType("local-folder".hashCode);
 }
 
 String? resolveLocalComicCoverSync(String comicPath) {
+  if (isSupportedLocalArchivePath(comicPath) && File(comicPath).existsSync()) {
+    final probed = probeLocalComicArchiveSync(comicPath);
+    if (probed == null) return null;
+    final cachePath = LocalComicMetadataStore.buildArchiveCachePath(
+      bucket: 'local_archive_covers',
+      archivePath: comicPath,
+      entryName: probed.coverEntryName,
+    );
+    if (File(cachePath).existsSync()) {
+      return cachePath;
+    }
+    return null;
+  }
   final directory = Directory(comicPath);
   if (!directory.existsSync()) {
     return null;
@@ -2093,6 +2416,74 @@ class LocalFolderReadingData extends ReadingData {
 
   @override
   String buildImageKey(int ep, int page, String url) => "$ep-$page-$url";
+}
+
+/// 移植自 EhViewer 的本地 `.cbz`/`.zip` 免解压按需直读数据源。
+class LocalArchiveReadingData extends ReadingData {
+  LocalArchiveReadingData(this.comic)
+      : _eps = {
+          for (final chapter in comic.chapters) chapter.id: chapter.title,
+        };
+
+  final LocalLibraryComic comic;
+  final Map<String, String> _eps;
+
+  @override
+  String get title => comic.title;
+
+  @override
+  String get id => comic.path;
+
+  @override
+  String get downloadId => "local-archive:${comic.path.hashCode}";
+
+  @override
+  ComicType get type => ComicType.other;
+
+  @override
+  String get sourceKey => "local-folder";
+
+  @override
+  bool get hasEp => comic.chapters.length > 1;
+
+  @override
+  Map<String, String>? get eps => _eps;
+
+  @override
+  FavoriteType get favoriteType => FavoriteType(-1000);
+
+  @override
+  Future<Res<List<String>>> loadEpNetwork(int ep) async {
+    if (!File(comic.path).existsSync()) {
+      return const Res.error("压缩包不存在");
+    }
+    if (comic.chapters.isEmpty) {
+      return const Res.error("空压缩包");
+    }
+    final safeEp = (ep - 1).clamp(0, comic.chapters.length - 1);
+    final chapter = comic.chapters[safeEp];
+    return Res(List<String>.from(chapter.archiveEntryNames));
+  }
+
+  @override
+  Stream<DownloadProgress> loadImageNetwork(
+      int ep, int page, String url) async* {
+    final destPath = LocalComicMetadataStore.buildArchiveCachePath(
+      bucket: 'local_archive_pages',
+      archivePath: comic.path,
+      entryName: url,
+    );
+    final extracted = await extractSingleArchiveEntry(
+      archivePath: comic.path,
+      entryName: url,
+      destinationFilePath: destPath,
+    );
+    yield DownloadProgress(1, 1, "", extracted.path);
+  }
+
+  @override
+  String buildImageKey(int ep, int page, String url) =>
+      "arc-$ep-$page-${comic.path.hashCode}-$url";
 }
 
 class LocalLibraryController extends ChangeNotifier {
@@ -2233,6 +2624,10 @@ class LocalLibraryController extends ChangeNotifier {
 
   Future<LocalLibraryComic?> loadComicByPath(String comicPath) async {
     await initialize();
+    await LocalComicMetadataStore.instance.ensureLoaded();
+    if (isSupportedLocalArchivePath(comicPath) && File(comicPath).existsSync()) {
+      return _scanComicArchive(File(comicPath), folderId: "");
+    }
     final directory = Directory(comicPath);
     if (!await directory.exists()) {
       return null;
@@ -2268,22 +2663,35 @@ class LocalLibraryController extends ChangeNotifier {
   Future<List<LocalLibraryComic>> _scanFolder(
     LocalComicFolderEntry folder,
   ) async {
+    await LocalComicMetadataStore.instance.ensureLoaded();
     final directory = Directory(folder.path);
     if (!await directory.exists()) {
       throw StateError("Folder not found: ${folder.path}");
     }
 
     final childDirectories = <Directory>[];
+    final archiveFiles = <File>[];
     await for (final entity in directory.list(followLinks: false)) {
       if (entity is Directory && !_isHiddenName(entity.path)) {
         childDirectories.add(entity);
+      } else if (entity is File &&
+          !_isHiddenName(entity.path) &&
+          isSupportedLocalArchivePath(entity.path)) {
+        archiveFiles.add(entity);
       }
     }
     childDirectories.sort((a, b) => naturalComparePaths(a.path, b.path));
+    archiveFiles.sort((a, b) => naturalComparePaths(a.path, b.path));
 
     final comics = <LocalLibraryComic>[];
     for (final child in childDirectories) {
       final comic = await _scanComicDirectory(child, folderId: folder.id);
+      if (comic != null) {
+        comics.add(comic);
+      }
+    }
+    for (final arcFile in archiveFiles) {
+      final comic = await _scanComicArchive(arcFile, folderId: folder.id);
       if (comic != null) {
         comics.add(comic);
       }
@@ -2308,6 +2716,86 @@ class LocalLibraryController extends ChangeNotifier {
       return a.title.compareTo(b.title);
     });
     return comics;
+  }
+
+  /// 免解压扫描单个 `.cbz` / `.zip` 漫画压缩包，只抽首图缓存封面并解析本地元数据。
+  Future<LocalLibraryComic?> _scanComicArchive(
+    File archiveFile, {
+    required String folderId,
+  }) async {
+    final probed = probeLocalComicArchiveSync(archiveFile.path);
+    if (probed == null) return null;
+
+    final coverCachePath = LocalComicMetadataStore.buildArchiveCachePath(
+      bucket: 'local_archive_covers',
+      archivePath: archiveFile.path,
+      entryName: probed.coverEntryName,
+    );
+    try {
+      await extractSingleArchiveEntry(
+        archivePath: archiveFile.path,
+        entryName: probed.coverEntryName,
+        destinationFilePath: coverCachePath,
+      );
+    } catch (_) {
+      return null;
+    }
+
+    var meta = LocalComicMetadataStore.instance.getSync(archiveFile.path);
+    if (meta == null && (probed.comicInfo != null || probed.ehViewerHint != null)) {
+      meta = LocalComicMetadata(
+        title: probed.comicInfo?.title.isNotEmpty == true
+            ? probed.comicInfo!.title
+            : probed.displayTitle,
+        author: probed.comicInfo?.author ?? '',
+        summary: probed.comicInfo?.summary ?? '',
+        tags: probed.comicInfo?.tags ?? const [],
+        sourceUrl: probed.comicInfo?.web ?? '',
+      );
+      unawaited(
+        LocalComicSourceEnricher.tryAutoEnrich(
+          comicPath: archiveFile.path,
+          rawTitle: probed.displayTitle,
+          comicInfo: probed.comicInfo,
+          ehViewerHint: probed.ehViewerHint,
+        ),
+      );
+    } else if (meta == null) {
+      final hint = detectComicSourceFromHints(
+        fileNameOrTitle: p.basename(archiveFile.path),
+      );
+      if (hint != null) {
+        unawaited(
+          LocalComicSourceEnricher.tryAutoEnrich(
+            comicPath: archiveFile.path,
+            rawTitle: probed.displayTitle,
+          ),
+        );
+      }
+    }
+
+    final stat = await archiveFile.stat();
+    return LocalLibraryComic(
+      folderId: folderId,
+      title: (meta != null && meta.title.isNotEmpty)
+          ? meta.title
+          : probed.displayTitle,
+      path: archiveFile.path,
+      coverPath: coverCachePath,
+      modifiedAt: stat.modified,
+      isArchive: true,
+      metadata: meta,
+      chapters: [
+        for (final ch in probed.chapters)
+          LocalLibraryChapter(
+            id: ch.id,
+            title: ch.title,
+            path: archiveFile.path,
+            pageCount: ch.entryNames.length,
+            archiveEntryNames: ch.entryNames,
+          ),
+      ],
+    );
   }
 
   Future<LocalLibraryComic?> _scanComicDirectory(

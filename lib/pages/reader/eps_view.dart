@@ -54,6 +54,7 @@ class _EpsViewState extends State<EpsView>
 
   @override
   void dispose() {
+    _scrollController.dispose();
     _tabController?.dispose();
     super.dispose();
   }

@@ -682,7 +682,7 @@ class MePage extends StatelessWidget {
     return _MePageCard(
       icon: const Icon(Icons.library_books_outlined),
       title: "本地漫画库".tl,
-      description: "添加并浏览本地漫画,只限已解压的文件夹,不支持压缩包".tl,
+      description: "支持本地文件夹与 .cbz / .zip 压缩包（免解压直读、自动认源）",
       onTap: () => context.to(() => const LocalAddComicPage()),
     );
   }

@@ -947,7 +947,7 @@ class PreSearchPage extends StatelessWidget {
               onPressed: () {
                 appdata.searchHistory.remove(history);
                 logic.update(["history"]);
-                appdata.writeHistory();
+                appdata.writeSearchHistory();
                 App.globalBack();
               },
               child: Text("确认".tl),
@@ -960,13 +960,28 @@ class PreSearchPage extends StatelessWidget {
         child: SizedBox(
           width: double.infinity,
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                history,
-                style: const TextStyle(fontSize: 16),
-              ),
+            padding: const EdgeInsets.fromLTRB(16, 4, 8, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    history,
+                    style: const TextStyle(fontSize: 16),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.close, size: 18),
+                  visualDensity: VisualDensity.compact,
+                  tooltip: "删除".tl,
+                  onPressed: () {
+                    appdata.searchHistory.remove(history);
+                    logic.update(["history"]);
+                    appdata.writeSearchHistory();
+                  },
+                ),
+              ],
             ),
           ),
         ),

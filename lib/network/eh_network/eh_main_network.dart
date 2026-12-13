@@ -216,7 +216,7 @@ class EhNetwork {
         validateStatus: (status) => status == 200 || status == 302,
         headers: {"user-agent": webUA, ...?headers});
 
-    var dio = logDio(options)..interceptors.add(LogInterceptor());
+    var dio = logDio(options);
     dio.interceptors.add(CookieManagerSql(cookieJar));
     try {
       var res = await dio.post<String>(url, data: data);

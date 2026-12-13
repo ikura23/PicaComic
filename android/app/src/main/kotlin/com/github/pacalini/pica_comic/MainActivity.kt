@@ -55,10 +55,15 @@ class MainActivity: FlutterFragmentActivity() {
                     listening = false
                 }
         })
-        //拦截屏幕截图
+        //拦截或解除屏幕截图（支持热切换，无需重启 App）
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"com.github.pacalini.pica_comic/screenshot").setMethodCallHandler{
-                _, _ ->
-            window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+                call, res ->
+            if (call.method == "allowScreenshot") {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            } else {
+                window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+            }
+            res.success(null)
         }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"com.github.pacalini.pica_comic/secure").setMethodCallHandler{
                 _, _ ->

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:async';
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
@@ -577,7 +578,13 @@ class LocalFavoritesManager {
     _modifiedAfterLastCache = true;
   }
 
+  /// 收藏数据变更版本号，供保活的本地收藏页监听并轻量刷新列表（不重置分页/滚动位置）。
+  final ValueNotifier<int> changeVersion = ValueNotifier<int>(0);
+
   void updateUI() {
+    changeVersion.value++;
+    Future.microtask(
+        () => StateController.findOrNull(tag: "me_page")?.update());
     Future.microtask(
         () => StateController.findOrNull(tag: "me page")?.update());
     Future.microtask(
@@ -639,7 +646,7 @@ class LocalFavoritesManager {
           allComics[key] = comics.toList();
         }
 
-        await clearAll();
+        await clearAll(sync: false);
 
         for (var folder in allComics.keys) {
           createFolder(folder, true);
@@ -807,6 +814,19 @@ class LocalFavoritesManager {
     if (aOrder == null) return bOrder == null ? 0 : -1;
     if (bOrder == null) return 1;
     return aOrder - bOrder;
+  }
+
+  /// 获取收藏条目的最近更新时间（毫秒），用于按更新时间排序。
+  int? getUpdateTime(String folder, String target, FavoriteType type) {
+    final rows = _comics[folder];
+    if (rows == null) return null;
+    final keys = type._compatibleKeys;
+    for (final row in rows) {
+      if (row['target'] == target && keys.contains(row['type'])) {
+        return (row['last_update_time'] as num?)?.toInt();
+      }
+    }
+    return null;
   }
 
   List<FavoriteItem> getAllComics(String folder) {
@@ -1099,37 +1119,103 @@ class LocalFavoritesManager {
     );
   }
 
-  Future<void> clearAll() async {
+  Future<void> clearAll({bool sync = true}) async {
     _debounceTimer?.cancel();
     _pendingTargets.clear();
     _pendingTypes.clear();
+    final existingFolders = List<String>.from(_folderNames);
     _resetSnapshot();
+    final deletedAt = DateTime.now().millisecondsSinceEpoch;
     await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
       final tables = _getTablesWithDB(db);
       db.execute("BEGIN TRANSACTION;");
       try {
         for (final table in tables) {
-          db.execute('DROP TABLE "$table";');
+          db.execute('DROP TABLE ${quoteSqlIdent(table)};');
         }
         _checkAndCreate(db);
+        if (sync && existingFolders.isNotEmpty) {
+          final stmt = db.prepare(
+            'INSERT OR REPLACE INTO folder_tombstones (folder, deleted_at) VALUES (?, ?);',
+          );
+          try {
+            for (final folder in existingFolders) {
+              stmt.execute([folder, deletedAt]);
+            }
+          } finally {
+            stmt.dispose();
+          }
+        }
         db.execute("COMMIT;");
       } catch (_) {
         db.execute("ROLLBACK;");
         rethrow;
       }
     });
-    saveData();
+    if (sync) {
+      saveData();
+    }
   }
 
+  /// 仅在同一事务内重写收藏夹内的排序，保留 folder_sync 绑定且不触发 folder_tombstones 删除墓碑。
   void reorder(List<FavoriteItem> newFolder, String folder) async {
     if (!folderNames.contains(folder)) {
       throw Exception("Failed to reorder: folder not found");
     }
-    deleteFolder(folder);
-    createFolder(folder);
+    _modifiedAfterLastCache = true;
+    final newRows = <Map<String, dynamic>>[];
     for (int i = 0; i < newFolder.length; i++) {
-      addComic(folder, newFolder[i], i);
+      final comic = newFolder[i];
+      newRows.add({
+        'target': comic.target,
+        'name': comic.name,
+        'author': comic.author,
+        'type': comic.type.key,
+        'tags': comic.tags.join(','),
+        'cover_path': comic.coverPath,
+        'time': comic.time,
+        'last_update_time': null,
+        'has_new_update': 0,
+        'last_check_time': null,
+        'display_order': i,
+      });
     }
+    _comics[folder] = newRows;
+    final quoted = quoteSqlIdent(folder);
+    _runBackground(
+      DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+        db.execute("BEGIN TRANSACTION;");
+        try {
+          db.execute('DELETE FROM $quoted;');
+          final stmt = db.prepare('''
+            INSERT OR REPLACE INTO $quoted
+              (target, name, author, type, tags, cover_path, time, display_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+          ''');
+          try {
+            for (final row in newRows) {
+              stmt.execute([
+                row['target'],
+                row['name'],
+                row['author'],
+                row['type'],
+                row['tags'],
+                row['cover_path'],
+                row['time'],
+                row['display_order'],
+              ]);
+            }
+          } finally {
+            stmt.dispose();
+          }
+          db.execute("COMMIT;");
+        } catch (_) {
+          db.execute("ROLLBACK;");
+          rethrow;
+        }
+      }),
+      upload: true,
+    );
     updateUI();
   }
 

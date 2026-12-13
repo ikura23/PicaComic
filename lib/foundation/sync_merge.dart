@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:sqlite3/sqlite3.dart';
@@ -88,9 +89,13 @@ List<String> _listFavoriteFolders(Database db) {
   ];
 }
 
+/// 对 SQLite 标识符（表名/收藏夹名）进行安全双引号转义，防止名称含 `"` 导致 SQL 语法错误。
+String quoteSqlIdent(String name) => '"${name.replaceAll('"', '""')}"';
+
 void _ensureFolderTable(Database db, String folder) {
+  final quoted = quoteSqlIdent(folder);
   db.execute('''
-    CREATE TABLE IF NOT EXISTS "$folder" (
+    CREATE TABLE IF NOT EXISTS $quoted (
       target TEXT,
       name TEXT,
       author TEXT,
@@ -213,16 +218,17 @@ SyncMergeStats mergeLocalFavoritesDatabase(Database localDb, Database remoteDb) 
     }
 
     for (final folder in allFolders) {
+      final quotedFolder = quoteSqlIdent(folder);
       final localRows = <String, Map<String, Object?>>{};
       if (localFolders.contains(folder)) {
-        for (final row in localDb.select('SELECT * FROM "$folder";')) {
+        for (final row in localDb.select('SELECT * FROM $quotedFolder;')) {
           final key = '${row['target']}\u0000${row['type']}';
           localRows[key] = Map<String, Object?>.from(row);
         }
       }
       final remoteRows = <String, Map<String, Object?>>{};
       if (remoteFolders.contains(folder)) {
-        for (final row in remoteDb.select('SELECT * FROM "$folder";')) {
+        for (final row in remoteDb.select('SELECT * FROM $quotedFolder;')) {
           final key = '${row['target']}\u0000${row['type']}';
           remoteRows[key] = Map<String, Object?>.from(row);
         }
@@ -265,7 +271,7 @@ SyncMergeStats mergeLocalFavoritesDatabase(Database localDb, Database remoteDb) 
       // 若文件夹被删除且没有任何晚于删除时间的新增条目，则连同文件夹一起清理，避免空壳复活
       if (folderDelTs > 0 && surviving.isEmpty) {
         if (localFolders.contains(folder)) {
-          localDb.execute('DROP TABLE IF EXISTS "$folder";');
+          localDb.execute('DROP TABLE IF EXISTS $quotedFolder;');
           localDb.execute(
             'DELETE FROM folder_order WHERE folder_name = ?;',
             [folder],
@@ -291,7 +297,7 @@ SyncMergeStats mergeLocalFavoritesDatabase(Database localDb, Database remoteDb) 
         if (!surviving.containsKey(localKey)) {
           final row = localRows[localKey]!;
           localDb.execute(
-            'DELETE FROM "$folder" WHERE target = ? AND type = ?;',
+            'DELETE FROM $quotedFolder WHERE target = ? AND type = ?;',
             [row['target'], row['type']],
           );
         }
@@ -303,7 +309,7 @@ SyncMergeStats mergeLocalFavoritesDatabase(Database localDb, Database remoteDb) 
         final winner = entry.value;
         if (localRow == null) {
           localDb.execute('''
-            INSERT OR REPLACE INTO "$folder"
+            INSERT OR REPLACE INTO $quotedFolder
               (target, name, author, type, tags, cover_path, time, display_order)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?);
           ''', [
@@ -319,7 +325,7 @@ SyncMergeStats mergeLocalFavoritesDatabase(Database localDb, Database remoteDb) 
           added++;
         } else if (!identical(winner, localRow)) {
           localDb.execute('''
-            UPDATE "$folder"
+            UPDATE $quotedFolder
             SET name = ?, author = ?, tags = ?, cover_path = ?, time = ?
             WHERE target = ? AND type = ?;
           ''', [
@@ -395,6 +401,36 @@ SyncMergeStats mergeHistoryDatabase(Database localDb, Database remoteDb) {
     }
   }
 
+  final localCols = localDb
+      .select('PRAGMA table_info(history);')
+      .map((r) => r['name'].toString())
+      .toSet();
+  final localHasTags = localCols.contains('tags');
+  final remoteHasTags = remoteTables.contains('history') &&
+      remoteDb
+          .select('PRAGMA table_info(history);')
+          .map((r) => r['name'].toString())
+          .contains('tags');
+
+  String mergeTagsJson(Object? rawLocal, Object? rawRemote) {
+    List<String> decode(Object? raw) {
+      final s = raw?.toString().trim() ?? '';
+      if (s.isEmpty) return const [];
+      if (s.startsWith('[')) {
+        try {
+          final parsed = jsonDecode(s);
+          if (parsed is List) {
+            return parsed.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+          }
+        } catch (_) {}
+      }
+      return s.split(',').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+    }
+
+    final merged = <String>{...decode(rawLocal), ...decode(rawRemote)};
+    return merged.isEmpty ? '' : jsonEncode(merged.toList());
+  }
+
   final localRows = <String, Map<String, Object?>>{};
   for (final row in localDb.select('SELECT * FROM history;')) {
     localRows[row['target'].toString()] = Map<String, Object?>.from(row);
@@ -445,22 +481,42 @@ SyncMergeStats mergeHistoryDatabase(Database localDb, Database remoteDb) {
       }
 
       if (localRow == null && remoteRow != null) {
-        localDb.execute('''
-          INSERT OR REPLACE INTO history
-            (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        ''', [
-          remoteRow['target'],
-          remoteRow['title'],
-          remoteRow['subtitle'],
-          remoteRow['cover'],
-          remoteRow['time'],
-          remoteRow['type'],
-          remoteRow['ep'],
-          remoteRow['page'],
-          remoteRow['readEpisode'] ?? '',
-          remoteRow['max_page'],
-        ]);
+        if (localHasTags) {
+          localDb.execute('''
+            INSERT OR REPLACE INTO history
+              (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page, tags)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+          ''', [
+            remoteRow['target'],
+            remoteRow['title'],
+            remoteRow['subtitle'],
+            remoteRow['cover'],
+            remoteRow['time'],
+            remoteRow['type'],
+            remoteRow['ep'],
+            remoteRow['page'],
+            remoteRow['readEpisode'] ?? '',
+            remoteRow['max_page'],
+            remoteHasTags ? (remoteRow['tags'] ?? '') : '',
+          ]);
+        } else {
+          localDb.execute('''
+            INSERT OR REPLACE INTO history
+              (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+          ''', [
+            remoteRow['target'],
+            remoteRow['title'],
+            remoteRow['subtitle'],
+            remoteRow['cover'],
+            remoteRow['time'],
+            remoteRow['type'],
+            remoteRow['ep'],
+            remoteRow['page'],
+            remoteRow['readEpisode'] ?? '',
+            remoteRow['max_page'],
+          ]);
+        }
         added++;
       } else if (localRow != null && remoteRow != null) {
         final localEps = _parseReadEpisodes(localRow['readEpisode']);
@@ -469,25 +525,54 @@ SyncMergeStats mergeHistoryDatabase(Database localDb, Database remoteDb) {
         final mergedEpStr = mergedEps.join(',');
         final remoteNewer = remoteTime > localTime;
         final epsExpanded = mergedEps.length > localEps.length;
+        final mergedTags = localHasTags
+            ? mergeTagsJson(
+                localRow['tags'],
+                remoteHasTags ? remoteRow['tags'] : null,
+              )
+            : '';
+        final tagsChanged = localHasTags &&
+            mergedTags.isNotEmpty &&
+            mergedTags != (localRow['tags']?.toString() ?? '');
 
-        if (remoteNewer || epsExpanded) {
+        if (remoteNewer || epsExpanded || tagsChanged) {
           final winner = remoteNewer ? remoteRow : localRow;
-          localDb.execute('''
-            UPDATE history
-            SET title = ?, subtitle = ?, cover = ?, time = ?, type = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
-            WHERE target = ?;
-          ''', [
-            winner['title'],
-            winner['subtitle'],
-            winner['cover'],
-            latestTime,
-            winner['type'],
-            winner['ep'],
-            winner['page'],
-            mergedEpStr,
-            winner['max_page'],
-            target,
-          ]);
+          if (localHasTags) {
+            localDb.execute('''
+              UPDATE history
+              SET title = ?, subtitle = ?, cover = ?, time = ?, type = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?, tags = ?
+              WHERE target = ?;
+            ''', [
+              winner['title'],
+              winner['subtitle'],
+              winner['cover'],
+              latestTime,
+              winner['type'],
+              winner['ep'],
+              winner['page'],
+              mergedEpStr,
+              winner['max_page'],
+              mergedTags,
+              target,
+            ]);
+          } else {
+            localDb.execute('''
+              UPDATE history
+              SET title = ?, subtitle = ?, cover = ?, time = ?, type = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
+              WHERE target = ?;
+            ''', [
+              winner['title'],
+              winner['subtitle'],
+              winner['cover'],
+              latestTime,
+              winner['type'],
+              winner['ep'],
+              winner['page'],
+              mergedEpStr,
+              winner['max_page'],
+              target,
+            ]);
+          }
           updated++;
         } else {
           skipped++;
@@ -524,13 +609,11 @@ bool shouldBlockEmptyUpload({
   if (isManualForce) return false;
   final currentEmpty = localFavoriteCount == 0 && localHistoryCount == 0;
   if (!currentEmpty) return false;
-  final hadDataBefore =
-      lastSyncedFavoriteCount > 0 || lastSyncedHistoryCount > 0;
   // 若本地全空且没有任何主动删除墓碑记录，判定为异常空库或新装机未拉取，禁止静默覆盖远端
   if (tombstoneCount == 0) {
     return true;
   }
-  return hadDataBefore && tombstoneCount == 0;
+  return false;
 }
 
 /// 挑选需要清理的过期 WebDAV 备份文件名（按版本号时间降序，仅保留最近 [keepCount] 份）。

@@ -763,6 +763,20 @@ class ComicInfoData with HistoryMixin {
   @override
   final String cover;
 
+  @override
+  List<String> get historyTags {
+    final res = <String>[];
+    for (final entry in tags.entries) {
+      final ns = entry.key.trim();
+      for (final tag in entry.value) {
+        final t = tag.trim();
+        if (t.isEmpty) continue;
+        res.add(ns.isEmpty ? t : '$ns:$t');
+      }
+    }
+    return res;
+  }
+
   final String? description;
 
   final Map<String, List<String>> tags;

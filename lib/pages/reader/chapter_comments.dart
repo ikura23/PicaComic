@@ -51,6 +51,12 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
   bool _isOfflineMode = false;
   bool _isUpdating = false;
 
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
   bool get _shouldSaveComments =>
       appdata.settings.length > 102 && appdata.settings[102] == "1";
 

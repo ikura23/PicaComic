@@ -120,8 +120,9 @@ class TapController {
 
     if (!logic.tools) {
       // 长按 420ms 静默弹出底部操作浮框（保存/分享/收藏/重载单图），全程不震动
+      _longPressTimer?.cancel();
       _tapDownPointer = _TapDownPointer(event.pointer);
-      Future.delayed(const Duration(milliseconds: 420), () {
+      _longPressTimer = Timer(const Duration(milliseconds: 420), () {
         if (event.pointer == _tapDownPointer?.id && fingers == 1) {
           _tapDownPointer = null;
           _tapOffset = null;
@@ -163,7 +164,21 @@ class TapController {
     }
   }
 
+  static Timer? _longPressTimer;
+
   static void Function(PointerUpEvent detail)? _doubleClickRecognizer;
+
+  /// 退出阅读器时清理静态触摸状态与长按定时器。
+  static void reset() {
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
+    _tapDownPointer = null;
+    _tapOffset = null;
+    _doubleClickRecognizer = null;
+    onTapUpReplacement = null;
+    fingers = 0;
+    ignoreNextTap = false;
+  }
 
   static void handleSecondaryTapUp(PointerDownEvent detail) {
     var logic = StateController.find<ComicReadingPageLogic>();
@@ -194,7 +209,9 @@ class TapController {
   }
 
   static void onTapUp(PointerUpEvent detail) async {
-    fingers--;
+    fingers = fingers > 0 ? fingers - 1 : 0;
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
     if (onTapUpReplacement != null) {
       onTapUpReplacement!(detail);
       onTapUpReplacement = null;

@@ -33,6 +33,9 @@ abstract mixin class HistoryMixin {
 
   Object? get maxPage => null;
 
+  /// 可选标签列表（用于新写入的历史记录支持按标签模糊搜索）。
+  List<String> get historyTags => const [];
+
   HistoryType get historyType;
 }
 
@@ -99,10 +102,14 @@ base class History extends LinkedListEntry<History> {
 
   int? maxPage;
 
+  List<String> tags;
+
   History(this.type, this.time, this.title, this.subtitle, this.cover, this.ep,
-      this.page, this.target, [Set<int>? readEpisode, this.maxPage])
+      this.page, this.target,
+      [Set<int>? readEpisode, this.maxPage, List<String>? tags])
       : readEpisode =
-            readEpisode == null ? <int>{} : Set<int>.from(readEpisode);
+            readEpisode == null ? <int>{} : Set<int>.from(readEpisode),
+        tags = tags == null ? <String>[] : List<String>.from(tags);
 
   History.fromModel(
       {required HistoryMixin model,
@@ -117,7 +124,8 @@ base class History extends LinkedListEntry<History> {
         target = model.target,
         time = time ?? DateTime.now(),
         readEpisode =
-            readEpisode == null ? <int>{} : Set<int>.from(readEpisode);
+            readEpisode == null ? <int>{} : Set<int>.from(readEpisode),
+        tags = List<String>.from(model.historyTags);
 
   Map<String, dynamic> toMap() => {
         "type": type.value,
@@ -129,7 +137,8 @@ base class History extends LinkedListEntry<History> {
         "page": page,
         "target": target,
         "readEpisode": readEpisode.toList(),
-        "max_page": maxPage
+        "max_page": maxPage,
+        "tags": tags,
       };
 
   History.fromMap(Map<String, dynamic> map)
@@ -143,7 +152,8 @@ base class History extends LinkedListEntry<History> {
         target = map["target"],
         readEpisode = Set<int>.from(
             (map["readEpisode"] as List<dynamic>?)?.toSet() ?? const <int>{}),
-        maxPage = map["max_page"];
+        maxPage = map["max_page"],
+        tags = _parseStoredTags(map["tags"]);
 
   @override
   String toString() {
@@ -163,7 +173,35 @@ base class History extends LinkedListEntry<History> {
             .split(',')
             .where((element) => element != "")
             .map((e) => int.parse(e))),
-        maxPage = row["max_page"];
+        maxPage = row["max_page"],
+        tags = _parseStoredTags(
+          row.keys.contains("tags") ? row["tags"] : null,
+        );
+
+  static List<String> _parseStoredTags(Object? raw) {
+    if (raw == null) return <String>[];
+    if (raw is List) {
+      return raw.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+    }
+    final text = raw.toString().trim();
+    if (text.isEmpty) return <String>[];
+    if (text.startsWith('[')) {
+      try {
+        final decoded = jsonDecode(text);
+        if (decoded is List) {
+          return decoded
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+        }
+      } catch (_) {}
+    }
+    return text
+        .split(',')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+  }
 
   static Future<History> findOrCreate(
     HistoryMixin model, {
@@ -272,6 +310,7 @@ class HistoryManager {
         );
         images = merged.images;
         await updateCache();
+        _notifyMePageHistory();
         _scheduleOhosWidgetHistorySync();
         LogManager.addLog(
           LogLevel.info,
@@ -318,6 +357,9 @@ class HistoryManager {
         final res = db.select("PRAGMA table_info(history);");
         if (res.every((row) => row["name"] != "max_page")) {
           db.execute("alter table history add column max_page int;");
+        }
+        if (res.every((row) => row["name"] != "tags")) {
+          db.execute("alter table history add column tags text;");
         }
         ensureHistoryTombstoneTable(db);
       });
@@ -382,14 +424,18 @@ class HistoryManager {
     final now = DateTime.now().millisecondsSinceEpoch;
     await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
       ensureHistoryTombstoneTable(db);
+      final encodedTags =
+          (item['tags'] is List && (item['tags'] as List).isNotEmpty)
+              ? jsonEncode(item['tags'])
+              : '';
       final res = db.select(
         "select * from history where target == ?;",
         [item['target']],
       );
       if (res.isEmpty) {
         db.execute("""
-          insert into history (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page)
-          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+          insert into history (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page, tags)
+          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """, [
           item['target'],
           item['title'],
@@ -401,18 +447,37 @@ class HistoryManager {
           item['page'],
           (item['readEpisode'] as List).join(','),
           item['max_page'],
+          encodedTags,
         ]);
       } else {
+        final existingSub = (res.first['subtitle'] ?? '').toString();
+        final newSub = (item['subtitle'] ?? '').toString();
+        final existingTags = res.first.keys.contains('tags')
+            ? (res.first['tags'] ?? '').toString()
+            : '';
+        final nextSub = existingSub.isEmpty && newSub.isNotEmpty
+            ? newSub
+            : existingSub;
+        final nextTags = existingTags.isEmpty && encodedTags.isNotEmpty
+            ? encodedTags
+            : existingTags;
         db.execute(
-          "update history set time = ? where target == ?;",
-          [now, item['target']],
+          "update history set time = ?, subtitle = ?, tags = ? where target == ?;",
+          [now, nextSub, nextTags, item['target']],
         );
       }
       db.execute("delete from history_tombstones where target == ?;", [item['target']]);
     });
     saveData();
     await updateCache();
+    _notifyMePageHistory();
     _scheduleOhosWidgetHistorySync();
+  }
+
+  void _notifyMePageHistory() {
+    scheduleMicrotask(() {
+      StateController.findOrNull(tag: "me_page_history")?.update();
+    });
   }
 
   ///退出阅读器时调用此函数, 修改阅读位置
@@ -496,6 +561,7 @@ class HistoryManager {
     });
     saveData();
     await updateCache();
+    _notifyMePageHistory();
     _scheduleOhosWidgetHistorySync();
   }
 
@@ -514,6 +580,7 @@ class HistoryManager {
     });
     saveData();
     await updateCache();
+    _notifyMePageHistory();
     _scheduleOhosWidgetHistorySync();
   }
 

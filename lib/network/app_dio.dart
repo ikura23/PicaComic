@@ -9,11 +9,80 @@ import 'package:pica_comic/network/http_client.dart';
 import '../base.dart';
 import '../foundation/app.dart';
 
+const Set<String> _kSensitiveHeaderKeys = {
+  'authorization',
+  'proxy-authorization',
+  'cookie',
+  'set-cookie',
+  'x-api-key',
+  'token',
+};
+
+const Set<String> _kSensitiveBodyKeys = {
+  'password',
+  'pwd',
+  'pass',
+  'token',
+  'authorization',
+  'cookie',
+  'api_key',
+  'apikey',
+  'secret',
+  'ipb_pass_hash',
+  'igneous',
+};
+
+Map<String, dynamic> _sanitizeHeaders(Map<String, dynamic> rawHeaders) {
+  final result = <String, dynamic>{};
+  for (final entry in rawHeaders.entries) {
+    final lower = entry.key.toLowerCase();
+    if (_kSensitiveHeaderKeys.contains(lower)) {
+      result[entry.key] = '<REDACTED>';
+    } else {
+      result[entry.key] = entry.value;
+    }
+  }
+  return result;
+}
+
+String _sanitizeRequestData(String path, dynamic data) {
+  if (data == null) return 'null';
+  final lowerPath = path.toLowerCase();
+  if (lowerPath.contains('login') ||
+      lowerPath.contains('sign-in') ||
+      lowerPath.contains('signin') ||
+      lowerPath.contains('auth')) {
+    return '<REDACTED_AUTH_BODY>';
+  }
+  if (data is Map) {
+    final masked = <String, dynamic>{};
+    for (final entry in data.entries) {
+      final k = entry.key.toString().toLowerCase();
+      if (_kSensitiveBodyKeys.any((s) => k.contains(s))) {
+        masked[entry.key.toString()] = '<REDACTED>';
+      } else {
+        masked[entry.key.toString()] = entry.value;
+      }
+    }
+    return masked.toString();
+  }
+  final text = data.toString();
+  final lowerText = text.toLowerCase();
+  if (_kSensitiveBodyKeys.any((s) => lowerText.contains(s))) {
+    return '<REDACTED_SENSITIVE_DATA>';
+  }
+  return text.length > 512 ? '${text.substring(0, 512)}...' : text;
+}
+
 class MyLogInterceptor extends Interceptor {
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
+    final safeBody = _sanitizeRequestData(
+      err.requestOptions.path,
+      err.response?.data,
+    );
     LogManager.addLog(LogLevel.error, "Network",
-        "${err.requestOptions.method} ${err.requestOptions.path}\n$err\n${err.response?.data.toString()}");
+        "${err.requestOptions.method} ${err.requestOptions.path}\n$err\n$safeBody");
     switch(err.type) {
       case DioExceptionType.badResponse:
         var statusCode = err.response?.statusCode;
@@ -62,10 +131,11 @@ class MyLogInterceptor extends Interceptor {
       Response<dynamic> response, ResponseInterceptorHandler handler) {
     final success = response.statusCode != null && response.statusCode! < 400;
     if (!success || LogManager.verboseNetwork) {
-      var headers = response.headers.map.map((key, value) => MapEntry(
-          key.toLowerCase(),
-          value.length == 1 ? value.first : value.toString()));
-      headers.remove("cookie");
+      var headers = _sanitizeHeaders(
+        response.headers.map.map((key, value) => MapEntry(
+            key.toLowerCase(),
+            value.length == 1 ? value.first : value.toString())),
+      );
       String content;
       if(response.data is List<int>) {
         try {
@@ -77,6 +147,7 @@ class MyLogInterceptor extends Interceptor {
       } else {
         content = response.data.toString();
       }
+      content = _sanitizeRequestData(response.realUri.path, content);
       LogManager.addLog(
           success ? LogLevel.info : LogLevel.error,
           "Network",
@@ -171,8 +242,10 @@ class AppHttpAdapter implements HttpClientAdapter{
   Future<ResponseBody> fetchOnce(RequestOptions o, Stream<Uint8List>? requestStream, Future<void>? cancelFuture) async{
     var options = o.copyWith();
     if (LogManager.verboseNetwork) {
+      final safeHeaders = _sanitizeHeaders(options.headers);
+      final safeData = _sanitizeRequestData(options.path, options.data);
       LogManager.addLog(LogLevel.info, "Network",
-          "${options.method} ${options.path}\nheaders:\n${options.headers.toString()}\ndata:${options.data}");
+          "${options.method} ${options.path}\nheaders:\n$safeHeaders\ndata:$safeData");
     }
     if(appdata.settings[58] == "0"){
       return checkCookie(await adapter!.fetch(options, requestStream, cancelFuture));

@@ -94,6 +94,42 @@ class ComicDetailsCache {
     }
   }
 
+  /// 只读批量导出详情缓存中的作者与标签索引，供历史记录模糊搜索补齐老记录（不修改 LRU 时间戳）。
+  Map<String, ({String author, List<String> tags})> readAllSearchIndex() {
+    final result = <String, ({String author, List<String> tags})>{};
+    try {
+      final rows = _db.select('SELECT comic_id, data FROM details_cache;');
+      for (final row in rows) {
+        final comicId = row[0]?.toString() ?? '';
+        final rawJson = row[1]?.toString() ?? '';
+        if (comicId.isEmpty || rawJson.isEmpty) continue;
+        try {
+          final map = jsonDecode(rawJson) as Map<String, dynamic>;
+          final author = (map['subTitle'] ?? '').toString().trim();
+          final tags = <String>[];
+          final rawTags = map['tags'];
+          if (rawTags is Map) {
+            for (final entry in rawTags.entries) {
+              final ns = entry.key.toString().trim();
+              final val = entry.value;
+              if (val is List) {
+                for (final item in val) {
+                  final t = item.toString().trim();
+                  if (t.isEmpty) continue;
+                  tags.add(ns.isEmpty ? t : '$ns:$t');
+                }
+              }
+            }
+          }
+          if (author.isNotEmpty || tags.isNotEmpty) {
+            result[comicId] = (author: author, tags: tags);
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+    return result;
+  }
+
   void _prune() {
     try {
       final count =

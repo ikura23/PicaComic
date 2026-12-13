@@ -467,10 +467,45 @@ class ComicReadingPageLogic extends StateController {
     tools = false;
     index = 1;
     isOnChapterCommentsPage = false;
-    pageController = _createPageController(1);
+    _replacePageController(1);
     requestedLoadingItems = [];
     clearPhotoViewControllers();
     update();
+  }
+
+  void _replacePageController(int initialPage) {
+    final old = pageController;
+    pageController = _createPageController(initialPage);
+    Future.microtask(() {
+      try {
+        old.dispose();
+      } catch (_) {}
+    });
+  }
+
+  void _replaceScrollController() {
+    final old = scrollController;
+    scrollController = ScrollController(keepScrollOffset: true);
+    Future.microtask(() {
+      try {
+        old.dispose();
+      } catch (_) {}
+    });
+  }
+
+  /// 退出阅读器时统一释放控制器与焦点资源，防止长时阅读累积内存泄漏。
+  void disposeResources() {
+    runningAutoPageTurning = false;
+    clearPhotoViewControllers();
+    try {
+      pageController.dispose();
+    } catch (_) {}
+    try {
+      scrollController.dispose();
+    } catch (_) {}
+    try {
+      focusNode.dispose();
+    } catch (_) {}
   }
 
   void jumpToChapter(int index) {
@@ -480,7 +515,7 @@ class ComicReadingPageLogic extends StateController {
     tools = false;
     this.index = 1;
     isOnChapterCommentsPage = false;
-    pageController = _createPageController(1);
+    _replacePageController(1);
     requestedLoadingItems = [];
     clearPhotoViewControllers();
     update();
@@ -503,7 +538,7 @@ class ComicReadingPageLogic extends StateController {
     isLoading = true;
     tools = false;
     isOnChapterCommentsPage = false;
-    pageController = _createPageController(1);
+    _replacePageController(1);
     index = 1;
     requestedLoadingItems = [];
     clearPhotoViewControllers();
@@ -535,11 +570,25 @@ class ComicReadingPageLogic extends StateController {
     autoPageTurning();
   }
 
+  /// 原地重载当前章所有图片（保留当前页码，清除缓存并重新拉取裂图/失败图）。
+  void reloadCurrentChapterImages() {
+    final keepPage = index;
+    BaseImageProvider.clearCache();
+    ComicImage.clear();
+    requestedLoadingItems = [];
+    for (int i = 0; i < urls.length; i++) {
+      final key = i.toString();
+      update([key]);
+    }
+    index = keepPage;
+    update();
+  }
+
   void refresh_() {
-    pageController = _createPageController(1);
+    _replacePageController(1);
     itemScrollController = ItemScrollController();
     itemScrollListener = ItemPositionsListener.create();
-    scrollController = ScrollController(keepScrollOffset: true);
+    _replaceScrollController();
     clearPhotoViewControllers();
     noScroll = false;
     currentScale = 1.0;
