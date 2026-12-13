@@ -431,15 +431,18 @@ class _ImportBackupState extends State<_ImportBackup>
     if (App.isAndroid) {
       AndroidFirstUseManager.instance.setFirstUse3("1");
     }
-    await ComicSource.reload();
+    try {
+      await ComicSource.reload();
+    } catch (e, s) {
+      LogManager.addLog(
+        LogLevel.error,
+        "WelcomePage",
+        "Failed to reload comic sources after migration: $e\n$s",
+      );
+    }
+    MyApp.updater?.call();
     if (mounted) {
-      context.to(() => const MainPage());
-      final route = ModalRoute.of(context);
-      Future.delayed(const Duration(milliseconds: 500), () {
-        if (mounted && route != null && route.isActive) {
-          Navigator.of(context).removeRoute(route);
-        }
-      });
+      App.off(context, () => const MainPage());
     }
   }
 

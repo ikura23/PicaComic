@@ -1232,22 +1232,22 @@ class _NaviMainViewState extends State<_NaviMainView> {
                   )
                 : null,
             body: Stack(
+              fit: StackFit.expand,
               children: [
                 Positioned.fill(child: mainContent),
                 if (shouldShowAppBar)
-                  ValueListenableBuilder<UpdateInfo?>(
-                    valueListenable: AutoUpdater().availableUpdate,
-                    builder: (context, updateInfo, _) {
-                      if (updateInfo == null) return const SizedBox.shrink();
-                      final bottomInset = useLiquidGlassBottomBar
-                          ? state.liquidGlassBottomBarHeight + 10
-                          : 12.0;
-                      final cs = Theme.of(context).colorScheme;
-                      return Positioned(
-                        left: 14,
-                        right: 14,
-                        bottom: bottomInset,
-                        child: Center(
+                  Positioned(
+                    left: 14,
+                    right: 14,
+                    bottom: useLiquidGlassBottomBar
+                        ? state.liquidGlassBottomBarHeight + 10
+                        : 12.0,
+                    child: ValueListenableBuilder<UpdateInfo?>(
+                      valueListenable: AutoUpdater().availableUpdate,
+                      builder: (context, updateInfo, _) {
+                        if (updateInfo == null) return const SizedBox.shrink();
+                        final cs = Theme.of(context).colorScheme;
+                        return Center(
                           child: ConstrainedBox(
                             constraints: const BoxConstraints(maxWidth: 460),
                             child: Material(
@@ -1313,9 +1313,9 @@ class _NaviMainViewState extends State<_NaviMainView> {
                               ),
                             ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
                 if (useLiquidGlassBottomBar && shouldShowAppBar)
                   Positioned(

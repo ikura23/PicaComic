@@ -799,6 +799,7 @@ void importDataSetting(BuildContext context) {
             Navigator.of(dialogContext).pop();
             final res = await showWebDavMigrationDialog(context);
             if (res != null && res.success) {
+              MyApp.updater?.call();
               showToast(message: "成功从 WebDAV 迁移数据".tl);
             }
           },
@@ -809,6 +810,7 @@ void importDataSetting(BuildContext context) {
             Navigator.of(dialogContext).pop();
             final res = await runGuidedBackupMigration(context);
             if (res != null && res.success) {
+              MyApp.updater?.call();
               showToast(message: "成功导入".tl);
             }
           },
