@@ -13,6 +13,7 @@ import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/image_loader/image_recombine.dart';
 import 'package:pica_comic/foundation/image_loader/script_image.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/source_health_manager.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:pica_comic/network/cookie_jar.dart';
@@ -25,7 +26,6 @@ import 'package:pica_comic/utils/file_type.dart';
 import '../base.dart';
 import '../network/eh_network/eh_main_network.dart';
 import '../network/hitomi_network/image.dart';
-import '../network/jm_network/jm_network.dart';
 import '../network/jm_network/headers.dart';
 import '../network/res.dart';
 
@@ -668,7 +668,12 @@ class ImageManager {
       caching = await CacheManager().openWrite(cacheKey);
       final savePath = caching.file.path;
 
-      var res = await dio.request<ResponseBody>(config['url'] ?? url,
+      final rawReqUrl = (config['url'] ?? url).toString();
+      final reqUrl = sourceKey == 'jm'
+          ? SourceHealthManager.instance.rewriteJmUrlIfNeeded(rawReqUrl)
+          : rawReqUrl;
+
+      var res = await dio.request<ResponseBody>(reqUrl,
           data: config['data'],
           options: Options(
               method: config['method'] ?? 'GET',
@@ -798,7 +803,12 @@ class ImageManager {
       caching = await CacheManager().openWrite(cacheKey);
       final savePath = caching.file.path;
 
-      var res = await dio.request<ResponseBody>(config['url'] ?? url,
+      final rawReqUrl = (config['url'] ?? url).toString();
+      final reqUrl = sourceKey == 'jm'
+          ? SourceHealthManager.instance.rewriteJmUrlIfNeeded(rawReqUrl)
+          : rawReqUrl;
+
+      var res = await dio.request<ResponseBody>(reqUrl,
           data: config['data'],
           options: Options(
               method: config['method'] ?? 'GET',

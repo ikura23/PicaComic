@@ -83,7 +83,52 @@ void main() {
         mgr.rewriteJmUrlIfNeeded('https://www.cdntwice.org/promote?page=0'),
         'https://www.cdnntr.cc/promote?page=0',
       );
+
+      mgr.preferredJmImageHost = 'cdn-msp.jmapinodeudzn.net';
+      expect(
+        mgr.isJmApiUrl('https://cdn-msp2.jmapinodeudzn.net/media/photos/1/00001.webp'),
+        isFalse,
+      );
+      expect(
+        mgr.isJmImageUrl('https://cdn-msp2.jmapinodeudzn.net/media/photos/1/00001.webp'),
+        isTrue,
+      );
+      expect(
+        mgr.rewriteJmUrlIfNeeded(
+            'https://cdn-msp2.jmapinodeudzn.net/media/photos/1/00001.webp'),
+        'https://cdn-msp.jmapinodeudzn.net/media/photos/1/00001.webp',
+      );
       mgr.preferredJmApiDomain = null;
+      mgr.preferredJmImageHost = null;
+    });
+
+    test('双通道代理绕过判断与 jmUseDirect 严格同步', () {
+      final mgr = SourceHealthManager.instance;
+      final jmApiUri = Uri.parse('https://www.cdnutc.cc/setting');
+      final jmImgUri = Uri.parse('https://cdn-msp.jmapinodeudzn.net/media/1.webp');
+      final ehUri = Uri.parse('https://e-hentai.org/');
+
+      // 直连模式：禁漫 API 和图床自动绕过梯子，EH 等外站不受影响
+      mgr.jmUseDirect = true;
+      expect(mgr.shouldBypassProxyForUri(jmApiUri), isTrue);
+      expect(mgr.shouldBypassProxyForUri(jmImgUri), isTrue);
+      expect(mgr.shouldBypassProxyForUri(ehUri), isFalse);
+      expect(proxyBypassPredicate, isNotNull);
+      expect(proxyBypassPredicate!(jmApiUri), isTrue);
+      expect(proxyBypassPredicate!(ehUri), isFalse);
+
+      // 代理兜底模式：禁漫 API 和图床同步切回走代理，不绕过
+      mgr.jmUseDirect = false;
+      expect(mgr.shouldBypassProxyForUri(jmApiUri), isFalse);
+      expect(mgr.shouldBypassProxyForUri(jmImgUri), isFalse);
+
+      // 恢复默认状态
+      mgr.jmUseDirect = true;
+    });
+
+    test('禁漫动态域名 AES 解密遇到非法密文时安全返回空列表而不崩溃', () {
+      expect(decryptJmServerList(''), isEmpty);
+      expect(decryptJmServerList('not-valid-base64!!!'), isEmpty);
     });
   });
 }

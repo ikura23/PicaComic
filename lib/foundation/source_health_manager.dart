@@ -9,6 +9,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/app_dio.dart';
+import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/update.dart';
 import 'package:pointycastle/export.dart' as pc;
 
@@ -69,7 +70,9 @@ class SourceHealthReport {
 
 /// 开软件自动检测漫画源 + 安全静默热更新脚本 + 点开 JM 按需抢跑选最优分流/图床引擎。
 class SourceHealthManager {
-  SourceHealthManager._();
+  SourceHealthManager._() {
+    proxyBypassPredicate = shouldBypassProxyForUri;
+  }
 
   static final SourceHealthManager instance = SourceHealthManager._();
 
@@ -108,21 +111,24 @@ class SourceHealthManager {
   DateTime? _lastAutoCheckAt;
   bool _prefsLoaded = false;
 
-  /// 运行时记录的禁漫最快直连 API 域名与图床域名（供 JsEngine 透明路由加速）。
+  /// 运行时记录的禁漫最快 API 域名、图床域名与生效通道（true=绕过代理直连，false=走当前代理）。
   String? preferredJmApiDomain;
   String? preferredJmImageHost;
+  bool jmUseDirect = true;
   final Set<String> _knownJmApiHosts = Set<String>.from(fallbackJmApiDomains);
   DateTime? _lastJmCheckAt;
+  int _lastJmProxyEpoch = -1;
   Future<SourceHealthStatus>? _jmInFlight;
 
   File get _stateFile => File('${App.dataPath}/source_health_state.json');
 
-  /// 判断一个请求 URL 是否属于禁漫 API 域名（排除域名列表本身）。
+  /// 判断一个请求 URL 是否属于禁漫 API 域名（排除域名列表与图床域名本身）。
   bool isJmApiUrl(String rawUrl) {
     final uri = Uri.tryParse(rawUrl);
     if (uri == null) return false;
     final host = uri.host.toLowerCase();
     if (host.isEmpty || host.contains('bytepluses.com')) return false;
+    if (isJmImageUrl(rawUrl)) return false;
     if (_knownJmApiHosts.contains(host)) return true;
     return host.contains('cdnutc.') ||
         host.contains('cdngwc.') ||
@@ -133,20 +139,38 @@ class SourceHealthManager {
         host.contains('jmapi');
   }
 
-  /// 将发往任意禁漫 API 域名的 URL 透明改写为已测出的最快直连活域名。
+  /// 判断一个请求 URL 是否属于禁漫图床 CDN 域名。
+  bool isJmImageUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+    if (host.isEmpty) return false;
+    if (jmImageHosts.contains(host)) return true;
+    return host.contains('jmapinode') || host.startsWith('cdn-msp');
+  }
+
+  /// 供全局 ProxyHttpOverrides 判断该请求是否应绕过代理直连（确保图床与 API 通道 100% 同步）。
+  bool shouldBypassProxyForUri(Uri uri) {
+    if (!jmUseDirect) return false;
+    final url = uri.toString();
+    return isJmApiUrl(url) || isJmImageUrl(url);
+  }
+
+  /// 将发往任意禁漫 API 域名或图床的 URL 透明改写为已测出的最快活域名。
   String rewriteJmUrlIfNeeded(String rawUrl) {
     final uri = Uri.tryParse(rawUrl);
     if (uri == null) return rawUrl;
     final host = uri.host.toLowerCase();
+    if (isJmImageUrl(rawUrl)) {
+      if (preferredJmImageHost != null && host != preferredJmImageHost) {
+        return uri.replace(host: preferredJmImageHost).toString();
+      }
+      return rawUrl;
+    }
     if (preferredJmApiDomain != null &&
         isJmApiUrl(rawUrl) &&
         host != preferredJmApiDomain) {
       return uri.replace(host: preferredJmApiDomain).toString();
-    }
-    if (preferredJmImageHost != null &&
-        jmImageHosts.contains(host) &&
-        host != preferredJmImageHost) {
-      return uri.replace(host: preferredJmImageHost).toString();
     }
     return rawUrl;
   }
@@ -220,11 +244,13 @@ class SourceHealthManager {
   }
 
   /// 当用户点开禁漫在线漫画时按需自动调用：
-  /// 1. 不走梯子裸连拉取官方最新动态域名池（自动兼容未来年份文件名）；
-  /// 2. 与历史可用保底域名合并成 8~9 条大池子，并发抢跑锁定最快 HTTP 200 线路；
-  /// 3. 同步并发测速禁漫图床 CDN，自动锁定最快图床分流。
+  /// 1. 优先用纯直连拉取官方最新动态域名池并与保底池合并并发抢跑（省梯子流量、避脏 IP 503）；
+  /// 2. 若直连全挂且当前配置了代理，自动切代理通道再抢跑兜底；
+  /// 3. 严格同步 `jmUseDirect`，保证测速通道与 JsEngine 实际访问通道 100% 一致。
   Future<SourceHealthStatus> ensureJmReadyOnDemand({bool force = false}) {
+    final proxyChanged = _lastJmProxyEpoch != proxyEpoch;
     if (!force &&
+        !proxyChanged &&
         preferredJmApiDomain != null &&
         _lastJmCheckAt != null &&
         DateTime.now().difference(_lastJmCheckAt!) < jmOnDemandCooldown) {
@@ -238,89 +264,50 @@ class SourceHealthManager {
     if (_jmInFlight != null) {
       return _jmInFlight!;
     }
-    final task = _runJmDirectRaceAndSelect().whenComplete(() {
+    final task = _runJmSmartRaceAndSelect().whenComplete(() {
       _jmInFlight = null;
     });
     _jmInFlight = task;
     return task;
   }
 
-  Future<SourceHealthStatus> _runJmDirectRaceAndSelect() async {
+  Future<SourceHealthStatus> _runJmSmartRaceAndSelect() async {
     final now = DateTime.now();
     final jmSource = ComicSource.find('jm');
     final sourceName = jmSource?.name ?? '禁漫天堂';
 
-    // 第 1 步：裸连拉取官方最新动态域名池（按当年 -> 2025 回退）
-    final officialDomains = await fetchOfficialJmDomainsDirect();
-    final mergedPool = <String>[];
-    final seen = <String>{};
-    for (final d in [...officialDomains, ...fallbackJmApiDomains]) {
-      final clean = d.trim().toLowerCase();
-      if (clean.isNotEmpty && seen.add(clean)) {
-        mergedPool.add(clean);
-        _knownJmApiHosts.add(clean);
-      }
+    // 阶段 1：优先纯直连抢跑（3 秒快测；国内开着梯子看 EH 时也能自动绕梯直连禁漫）
+    final directHit = await _raceJmOnChannel(forceDirect: true);
+    if (directHit != null) {
+      return _applyJmSelection(
+        jmSource: jmSource,
+        sourceName: sourceName,
+        selection: directHit,
+        useDirect: true,
+        checkedAt: now,
+      );
     }
 
-    // 第 2 步：API 域名大池子 + 图床 CDN 同步裸连并发竞速（绝不走梯子）
-    final apiFuture = pickFastestHealthyCandidate(
-      mergedPool.map((d) => 'https://$d/setting').toList(),
-      forceDirect: true,
-      timeout: const Duration(seconds: 4),
-    );
-    final imgFuture = pickFastestHealthyCandidate(
-      jmImageHosts.map((h) => 'https://$h/').toList(),
-      forceDirect: true,
-      timeout: const Duration(seconds: 4),
-    );
-    final apiBest = await apiFuture;
-    final imgBest = await imgFuture;
-
-    String? imgNote;
-    if (imgBest != null) {
-      final bestImgIdx = imgBest.$1 + 1;
-      preferredJmImageHost = jmImageHosts[imgBest.$1];
-      imgNote = '图床$bestImgIdx(${imgBest.$2}ms)';
-      if (jmSource != null && autoSwitchShunt) {
-        jmSource.data['settings'] ??= <String, dynamic>{};
-        (jmSource.data['settings'] as Map)['imageStream'] =
-            bestImgIdx.toString();
+    // 阶段 2：直连全挂时，若当前配置了代理/梯子，自动切换走代理通道再抢跑兜底
+    final hasActiveProxy = (proxyHttpOverrides?.proxyStr?.isNotEmpty ?? false);
+    if (hasActiveProxy) {
+      final proxyHit = await _raceJmOnChannel(forceDirect: false);
+      if (proxyHit != null) {
+        return _applyJmSelection(
+          jmSource: jmSource,
+          sourceName: sourceName,
+          selection: proxyHit,
+          useDirect: false,
+          checkedAt: now,
+        );
       }
     }
 
     _lastJmCheckAt = DateTime.now();
-
-    if (apiBest != null) {
-      final bestDomain = mergedPool[apiBest.$1];
-      final bestMs = apiBest.$2;
-      preferredJmApiDomain = bestDomain;
-
-      // 若命中官方列表前 4 条，同步更新 jm.js 里的 apiDomain 选项
-      final officialIdx = officialDomains.indexOf(bestDomain);
-      if (jmSource != null && autoSwitchShunt) {
-        if (officialIdx >= 0 && officialIdx < 4) {
-          jmSource.data['settings'] ??= <String, dynamic>{};
-          (jmSource.data['settings'] as Map)['apiDomain'] =
-              (officialIdx + 1).toString();
-        }
-        await jmSource.saveData();
-      }
-
-      final detail =
-          '直连已选优：$bestDomain (${bestMs}ms)${imgNote != null ? ' · $imgNote' : ''}';
-      final status = SourceHealthStatus(
-        sourceKey: 'jm',
-        sourceName: sourceName,
-        state: SourceHealthState.autoFixed,
-        latencyMs: bestMs,
-        message: detail,
-        checkedAt: now,
-      );
-      _updateSingleStatus('jm', status);
-      return status;
-    }
-
-    const failMsg = '禁漫当前所有直连线路都连不上，请检查手机网络或稍后再试。';
+    _lastJmProxyEpoch = proxyEpoch;
+    final failMsg = hasActiveProxy
+        ? '禁漫直连和当前代理线路都连不上，请检查网络或更换代理节点后重试。'
+        : '禁漫当前所有直连线路都连不上，请检查手机网络或稍后再试。';
     final status = SourceHealthStatus(
       sourceKey: 'jm',
       sourceName: sourceName,
@@ -332,14 +319,111 @@ class SourceHealthManager {
     return status;
   }
 
+  Future<
+      ({
+        String bestDomain,
+        int bestMs,
+        List<String> officialDomains,
+        (int, int)? imgBest,
+      })?> _raceJmOnChannel({required bool forceDirect}) async {
+    final officialDomains =
+        await fetchOfficialJmDomains(forceDirect: forceDirect);
+    final mergedPool = <String>[];
+    final seen = <String>{};
+    for (final d in [...officialDomains, ...fallbackJmApiDomains]) {
+      final clean = d.trim().toLowerCase();
+      if (clean.isNotEmpty && seen.add(clean)) {
+        mergedPool.add(clean);
+        _knownJmApiHosts.add(clean);
+      }
+    }
+
+    final timeout =
+        forceDirect ? const Duration(seconds: 3) : const Duration(seconds: 4);
+    final apiFuture = pickFastestHealthyCandidate(
+      mergedPool.map((d) => 'https://$d/setting').toList(),
+      forceDirect: forceDirect,
+      timeout: timeout,
+    );
+    final imgFuture = pickFastestHealthyCandidate(
+      jmImageHosts.map((h) => 'https://$h/').toList(),
+      forceDirect: forceDirect,
+      timeout: timeout,
+    );
+    final apiBest = await apiFuture;
+    if (apiBest == null) return null;
+    final imgBest = await imgFuture;
+
+    return (
+      bestDomain: mergedPool[apiBest.$1],
+      bestMs: apiBest.$2,
+      officialDomains: officialDomains,
+      imgBest: imgBest,
+    );
+  }
+
+  Future<SourceHealthStatus> _applyJmSelection({
+    required ComicSource? jmSource,
+    required String sourceName,
+    required ({
+      String bestDomain,
+      int bestMs,
+      List<String> officialDomains,
+      (int, int)? imgBest,
+    }) selection,
+    required bool useDirect,
+    required DateTime checkedAt,
+  }) async {
+    preferredJmApiDomain = selection.bestDomain;
+    jmUseDirect = useDirect;
+    _lastJmCheckAt = DateTime.now();
+    _lastJmProxyEpoch = proxyEpoch;
+
+    String? imgNote;
+    if (selection.imgBest != null) {
+      final bestImgIdx = selection.imgBest!.$1 + 1;
+      preferredJmImageHost = jmImageHosts[selection.imgBest!.$1];
+      imgNote = '图床$bestImgIdx(${selection.imgBest!.$2}ms)';
+      if (jmSource != null && autoSwitchShunt) {
+        jmSource.data['settings'] ??= <String, dynamic>{};
+        (jmSource.data['settings'] as Map)['imageStream'] =
+            bestImgIdx.toString();
+      }
+    }
+
+    final officialIdx = selection.officialDomains.indexOf(selection.bestDomain);
+    if (jmSource != null && autoSwitchShunt) {
+      if (officialIdx >= 0 && officialIdx < 4) {
+        jmSource.data['settings'] ??= <String, dynamic>{};
+        (jmSource.data['settings'] as Map)['apiDomain'] =
+            (officialIdx + 1).toString();
+      }
+      await jmSource.saveData();
+    }
+
+    final modeLabel = useDirect ? '直连已选优' : '代理已选优';
+    final detail =
+        '$modeLabel：${selection.bestDomain} (${selection.bestMs}ms)${imgNote != null ? ' · $imgNote' : ''}';
+    final status = SourceHealthStatus(
+      sourceKey: 'jm',
+      sourceName: sourceName,
+      state: SourceHealthState.autoFixed,
+      latencyMs: selection.bestMs,
+      message: detail,
+      checkedAt: checkedAt,
+    );
+    _updateSingleStatus('jm', status);
+    return status;
+  }
+
   void _updateSingleStatus(String key, SourceHealthStatus status) {
     final next = Map<String, SourceHealthStatus>.from(statuses.value);
     next[key] = status;
     statuses.value = Map.unmodifiable(next);
   }
 
-  /// 裸连拉取并解密禁漫官方动态域名列表（自动按 当年 -> 2025 尝试，未来官方改名也能自动接上）。
-  Future<List<String>> fetchOfficialJmDomainsDirect() async {
+  /// 拉取并解密禁漫官方动态域名列表（自动按 当年 -> 2025 尝试；支持直连或代理通道）。
+  Future<List<String>> fetchOfficialJmDomains({bool forceDirect = true}) async {
     final currentYear = DateTime.now().year;
     final candidateYears = <int>{currentYear + 1, currentYear, 2026, 2025}
         .where((y) => y >= 2025)
@@ -351,19 +435,21 @@ class SourceHealthManager {
       HttpClient? client;
       try {
         client = HttpClient()
-          ..connectionTimeout = const Duration(seconds: 4)
+          ..connectionTimeout = const Duration(seconds: 3)
           ..badCertificateCallback = ((_, __, ___) => true);
-        client.findProxy = (_) => 'DIRECT';
+        if (forceDirect) {
+          client.findProxy = (_) => 'DIRECT';
+        }
         final req = await client.getUrl(Uri.parse(url)).timeout(
-              const Duration(seconds: 4),
+              const Duration(seconds: 3),
             );
         req.headers.set('User-Agent', 'Mozilla/5.0');
-        final resp = await req.close().timeout(const Duration(seconds: 4));
+        final resp = await req.close().timeout(const Duration(seconds: 3));
         if (resp.statusCode == 200) {
           final body = await utf8.decoder
               .bind(resp)
               .join()
-              .timeout(const Duration(seconds: 4));
+              .timeout(const Duration(seconds: 3));
           final decoded = decryptJmServerList(body.trim());
           if (decoded.isNotEmpty) {
             return decoded;

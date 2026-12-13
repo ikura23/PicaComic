@@ -127,6 +127,9 @@ ProxyHttpOverrides? proxyHttpOverrides;
 /// 全局代理变更版本号，用于通知单例 AppHttpAdapter 立即关闭旧连接并重建适配器。
 int proxyEpoch = 0;
 
+/// 可选的直连绕过判断（例如国内开梯子时让禁漫 API/图床按直连结果自动绕过梯子，避免耗流量与脏 IP 503）。
+bool Function(Uri uri)? proxyBypassPredicate;
+
 ///获取代理设置并应用
 Future<void> setNetworkProxy() async {
   var rawProxy = await getProxy();
@@ -202,7 +205,12 @@ class ProxyHttpOverrides extends HttpOverrides {
         HttpClientBasicCredentials(cfg.username!, cfg.password!),
       );
     }
-    client.findProxy = (uri) => proxy ?? "DIRECT";
+    client.findProxy = (uri) {
+      if (proxyBypassPredicate != null && proxyBypassPredicate!(uri)) {
+        return "DIRECT";
+      }
+      return proxy ?? "DIRECT";
+    };
     client.idleTimeout = const Duration(seconds: 100);
     client.badCertificateCallback =
         (X509Certificate cert, String host, int port) {

@@ -1,9 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:cookie_jar/cookie_jar.dart';
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/base.dart';
@@ -63,6 +64,9 @@ class JsEngine with _JSEngineApi {
 
   Dio? _dio;
 
+  /// 专用直连 Dio（强制绕过全局代理，供国内开梯子时直连禁漫 API 与图床使用，避免耗流量与脏节点 503）。
+  Dio? _directDio;
+
   static Uint8List? _jsInitCache;
 
   static void cacheJsInit(Uint8List jsInit) {
@@ -80,14 +84,43 @@ class JsEngine with _JSEngineApi {
       return;
     }
     try {
-      _dio ??= logDio(BaseOptions(
-          responseType: ResponseType.plain, validateStatus: (status) => true));
-      final cookieJar = SingleInstanceCookieJar.instance;
-      if (cookieJar != null) {
-        _cookieJar ??= cookieJar;
-        _dio!.interceptors.add(CookieManagerSql(cookieJar));
+      if (_dio == null) {
+        _dio = logDio(BaseOptions(
+            responseType: ResponseType.plain, validateStatus: (status) => true));
+        final cookieJar = SingleInstanceCookieJar.instance;
+        if (cookieJar != null) {
+          _cookieJar ??= cookieJar;
+          _dio!.interceptors.add(CookieManagerSql(cookieJar));
+        }
+        _dio!.interceptors.add(CloudflareInterceptor());
       }
-      _dio!.interceptors.add(CloudflareInterceptor());
+      if (_directDio == null) {
+        final direct = Dio(BaseOptions(
+          responseType: ResponseType.plain,
+          validateStatus: (status) => true,
+          connectTimeout: const Duration(seconds: 12),
+          receiveTimeout: const Duration(seconds: 15),
+          sendTimeout: const Duration(seconds: 15),
+        ));
+        direct.httpClientAdapter = IOHttpClientAdapter(
+          createHttpClient: () {
+            final client = HttpClient()
+              ..connectionTimeout = const Duration(seconds: 5)
+              ..idleTimeout = const Duration(seconds: 100)
+              ..badCertificateCallback = ((_, __, ___) => true);
+            client.findProxy = (_) => 'DIRECT';
+            return client;
+          },
+        );
+        direct.interceptors.add(MyLogInterceptor());
+        final cookieJar = SingleInstanceCookieJar.instance;
+        if (cookieJar != null) {
+          _cookieJar ??= cookieJar;
+          direct.interceptors.add(CookieManagerSql(cookieJar));
+        }
+        direct.interceptors.add(CloudflareInterceptor());
+        _directDio = direct;
+      }
       _closed = false;
       _engine = FlutterQjs();
       _engine!.dispatch();
@@ -313,11 +346,14 @@ class JsEngine with _JSEngineApi {
     var targetUrl = req["url"]?.toString() ?? '';
     final healthMgr = SourceHealthManager.instance;
     final isJmRequest = healthMgr.isJmApiUrl(targetUrl);
+    final isJmImage = healthMgr.isJmImageUrl(targetUrl);
 
     try {
-      // 用户点开禁漫在线漫画时按需自动裸连抢跑选出最快 API 分流与图床（进软件不主动测 JM）
+      // 用户点开禁漫在线漫画时按需自动选优（直连优先、全挂再切代理兜底，进软件不主动测 JM）
       if (isJmRequest) {
         await healthMgr.ensureJmReadyOnDemand();
+      }
+      if (isJmRequest || isJmImage) {
         targetUrl = healthMgr.rewriteJmUrlIfNeeded(targetUrl);
       }
 
@@ -325,8 +361,13 @@ class JsEngine with _JSEngineApi {
       if (headers["user-agent"] == null && headers["User-Agent"] == null) {
         headers["User-Agent"] = webUA;
       }
+      // 严格对齐测速通道与实际请求通道：jmUseDirect=true 走强制直连 _directDio，false 走当前代理 _dio
+      final activeDio =
+          ((isJmRequest || isJmImage) && healthMgr.jmUseDirect && _directDio != null)
+              ? _directDio!
+              : _dio!;
       // Always use bytes responseType to avoid Content-Type parsing issues
-      response = await _dio!.request(targetUrl,
+      response = await activeDio.request(targetUrl,
           data: req["data"],
           options: Options(
               method: req['http_method'],
@@ -337,7 +378,7 @@ class JsEngine with _JSEngineApi {
       error = formatFriendlyNetworkError(
         e,
         statusCode: statusCode,
-        sourceName: isJmRequest ? '禁漫' : null,
+        sourceName: (isJmRequest || isJmImage) ? '禁漫' : null,
       );
     }
 
