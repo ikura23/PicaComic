@@ -48,4 +48,42 @@ void main() {
       expect(isNewerSourceVersion('1.9.9', '2.0.0'), isFalse);
     });
   });
+
+  group('大白话网络报错翻译与禁漫域名识别', () {
+    test('将 503/404/500/超时/DNS 报错翻译为简短易懂的中文提示', () {
+      expect(
+        formatFriendlyNetworkError('Invalid Status Code: 503', sourceName: '禁漫'),
+        contains('安全验证（503）'),
+      );
+      expect(
+        formatFriendlyNetworkError('HTTP 404 Not Found', statusCode: 404, sourceName: '禁漫'),
+        contains('404'),
+      );
+      expect(
+        formatFriendlyNetworkError('SocketException: Failed host lookup', sourceName: '禁漫'),
+        contains('连不上服务器'),
+      );
+      expect(
+        formatFriendlyNetworkError('TimeoutException after 0:00:05', sourceName: '禁漫'),
+        contains('连接超时'),
+      );
+    });
+
+    test('识别禁漫 API 域名并在设定优选域名后自动透明改写', () {
+      final mgr = SourceHealthManager.instance;
+      expect(mgr.isJmApiUrl('https://www.cdntwice.org/promote?page=0'), isTrue);
+      expect(mgr.isJmApiUrl('https://www.cdnutc.club/setting'), isTrue);
+      expect(
+        mgr.isJmApiUrl('https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/newsvr-2025.txt'),
+        isFalse,
+      );
+
+      mgr.preferredJmApiDomain = 'www.cdnntr.cc';
+      expect(
+        mgr.rewriteJmUrlIfNeeded('https://www.cdntwice.org/promote?page=0'),
+        'https://www.cdnntr.cc/promote?page=0',
+      );
+      mgr.preferredJmApiDomain = null;
+    });
+  });
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:pica_comic/foundation/app.dart';
@@ -9,6 +10,7 @@ import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/update.dart';
+import 'package:pointycastle/export.dart' as pc;
 
 /// 单个漫画源的健康状态枚举。
 enum SourceHealthState {
@@ -65,7 +67,7 @@ class SourceHealthReport {
   }
 }
 
-/// 开软件自动检测漫画源 + 安全静默热更新脚本 + 失效竞速切换健康分流引擎。
+/// 开软件自动检测漫画源 + 安全静默热更新脚本 + 点开 JM 按需抢跑选最优分流/图床引擎。
 class SourceHealthManager {
   SourceHealthManager._();
 
@@ -74,13 +76,27 @@ class SourceHealthManager {
   /// 自动巡检冷却时间（6 小时内不重复打扰，手动点“立即体检”不受此限）。
   static const Duration autoCheckCooldown = Duration(hours: 6);
 
-  /// 禁漫默认候选 API 域名池（按裸连直连优先探测）。
-  static const List<String> defaultJmApiDomains = [
+  /// JM 按需抢跑冷却（同一会话 30 分钟内无需重复测速）。
+  static const Duration jmOnDemandCooldown = Duration(minutes: 30);
+
+  /// 禁漫历史保底候选 API 域名池（按裸连直连优先探测）。
+  static const List<String> fallbackJmApiDomains = [
     'www.cdntwice.org',
     'www.cdnsha.org',
     'www.cdnaspa.cc',
     'www.cdnntr.cc',
   ];
+
+  /// 禁漫图床 CDN 候选池（对应 imageStream 1 / 2 / 3）。
+  static const List<String> jmImageHosts = [
+    'cdn-msp.jmapinodeudzn.net',
+    'cdn-msp2.jmapinodeudzn.net',
+    'cdn-msp3.jmapinodeudzn.net',
+  ];
+
+  static const _jmDomainSecret = 'diosfjckwpqpdfjkvnqQjsik';
+  static const _jmServerListBase =
+      'https://rup4a04-c02.tos-cn-hongkong.bytepluses.com/';
 
   final ValueNotifier<Map<String, SourceHealthStatus>> statuses =
       ValueNotifier<Map<String, SourceHealthStatus>>(const {});
@@ -92,7 +108,48 @@ class SourceHealthManager {
   DateTime? _lastAutoCheckAt;
   bool _prefsLoaded = false;
 
+  /// 运行时记录的禁漫最快直连 API 域名与图床域名（供 JsEngine 透明路由加速）。
+  String? preferredJmApiDomain;
+  String? preferredJmImageHost;
+  final Set<String> _knownJmApiHosts = Set<String>.from(fallbackJmApiDomains);
+  DateTime? _lastJmCheckAt;
+  Future<SourceHealthStatus>? _jmInFlight;
+
   File get _stateFile => File('${App.dataPath}/source_health_state.json');
+
+  /// 判断一个请求 URL 是否属于禁漫 API 域名（排除域名列表本身）。
+  bool isJmApiUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null) return false;
+    final host = uri.host.toLowerCase();
+    if (host.isEmpty || host.contains('bytepluses.com')) return false;
+    if (_knownJmApiHosts.contains(host)) return true;
+    return host.contains('cdnutc.') ||
+        host.contains('cdngwc.') ||
+        host.contains('cdntwice.') ||
+        host.contains('cdnsha.') ||
+        host.contains('cdnaspa.') ||
+        host.contains('cdnntr.') ||
+        host.contains('jmapi');
+  }
+
+  /// 将发往任意禁漫 API 域名的 URL 透明改写为已测出的最快直连活域名。
+  String rewriteJmUrlIfNeeded(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null) return rawUrl;
+    final host = uri.host.toLowerCase();
+    if (preferredJmApiDomain != null &&
+        isJmApiUrl(rawUrl) &&
+        host != preferredJmApiDomain) {
+      return uri.replace(host: preferredJmApiDomain).toString();
+    }
+    if (preferredJmImageHost != null &&
+        jmImageHosts.contains(host) &&
+        host != preferredJmImageHost) {
+      return uri.replace(host: preferredJmImageHost).toString();
+    }
+    return rawUrl;
+  }
 
   Future<void> _loadPrefs() async {
     if (_prefsLoaded) return;
@@ -137,7 +194,8 @@ class SourceHealthManager {
     } catch (_) {}
   }
 
-  /// App 冷启动后延迟 2 秒调用，满足 6 小时冷却时在后台静默运行三段式自愈。
+  /// App 冷启动后延迟 2 秒调用，满足 6 小时冷却时在后台静默运行。
+  /// 注意：开机巡检默认跳过禁漫（JM），改为用户点开禁漫在线漫画时再按需自动跑，避免无谓触发风控。
   Future<SourceHealthReport?> runStartupCheck({
     void Function(String message)? onAutoFixMessage,
   }) async {
@@ -154,18 +212,180 @@ class SourceHealthManager {
     }
 
     await Future.delayed(const Duration(seconds: 2));
-    final report = await runFullCheck(manual: false);
+    final report = await runFullCheck(manual: false, includeJm: false);
     if (report.hasAutoFix && onAutoFixMessage != null) {
       onAutoFixMessage(report.buildSummaryToast());
     }
     return report;
   }
 
-  /// 执行一次完整的三段式体检：
-  /// 1. 静默检查并安全热更新已安装漫画源 `.js` 脚本（先解析校验、备份 `.bak`，失败自动回滚）；
-  /// 2. 轻量探测各已安装源当前分流连通性（JM 强制直连裸测，避免代理误判）；
-  /// 3. 仅对失效/503/超时的源刷新域名池并自动竞速切换到最快健康分流。
-  Future<SourceHealthReport> runFullCheck({bool manual = true}) async {
+  /// 当用户点开禁漫在线漫画时按需自动调用：
+  /// 1. 不走梯子裸连拉取官方最新动态域名池（自动兼容未来年份文件名）；
+  /// 2. 与历史可用保底域名合并成 8~9 条大池子，并发抢跑锁定最快 HTTP 200 线路；
+  /// 3. 同步并发测速禁漫图床 CDN，自动锁定最快图床分流。
+  Future<SourceHealthStatus> ensureJmReadyOnDemand({bool force = false}) {
+    if (!force &&
+        preferredJmApiDomain != null &&
+        _lastJmCheckAt != null &&
+        DateTime.now().difference(_lastJmCheckAt!) < jmOnDemandCooldown) {
+      final cached = statuses.value['jm'];
+      if (cached != null &&
+          (cached.state == SourceHealthState.healthy ||
+              cached.state == SourceHealthState.autoFixed)) {
+        return Future.value(cached);
+      }
+    }
+    if (_jmInFlight != null) {
+      return _jmInFlight!;
+    }
+    final task = _runJmDirectRaceAndSelect().whenComplete(() {
+      _jmInFlight = null;
+    });
+    _jmInFlight = task;
+    return task;
+  }
+
+  Future<SourceHealthStatus> _runJmDirectRaceAndSelect() async {
+    final now = DateTime.now();
+    final jmSource = ComicSource.find('jm');
+    final sourceName = jmSource?.name ?? '禁漫天堂';
+
+    // 第 1 步：裸连拉取官方最新动态域名池（按当年 -> 2025 回退）
+    final officialDomains = await fetchOfficialJmDomainsDirect();
+    final mergedPool = <String>[];
+    final seen = <String>{};
+    for (final d in [...officialDomains, ...fallbackJmApiDomains]) {
+      final clean = d.trim().toLowerCase();
+      if (clean.isNotEmpty && seen.add(clean)) {
+        mergedPool.add(clean);
+        _knownJmApiHosts.add(clean);
+      }
+    }
+
+    // 第 2 步：API 域名大池子 + 图床 CDN 同步裸连并发竞速（绝不走梯子）
+    final apiFuture = pickFastestHealthyCandidate(
+      mergedPool.map((d) => 'https://$d/setting').toList(),
+      forceDirect: true,
+      timeout: const Duration(seconds: 4),
+    );
+    final imgFuture = pickFastestHealthyCandidate(
+      jmImageHosts.map((h) => 'https://$h/').toList(),
+      forceDirect: true,
+      timeout: const Duration(seconds: 4),
+    );
+    final apiBest = await apiFuture;
+    final imgBest = await imgFuture;
+
+    String? imgNote;
+    if (imgBest != null) {
+      final bestImgIdx = imgBest.$1 + 1;
+      preferredJmImageHost = jmImageHosts[imgBest.$1];
+      imgNote = '图床$bestImgIdx(${imgBest.$2}ms)';
+      if (jmSource != null && autoSwitchShunt) {
+        jmSource.data['settings'] ??= <String, dynamic>{};
+        (jmSource.data['settings'] as Map)['imageStream'] =
+            bestImgIdx.toString();
+      }
+    }
+
+    _lastJmCheckAt = DateTime.now();
+
+    if (apiBest != null) {
+      final bestDomain = mergedPool[apiBest.$1];
+      final bestMs = apiBest.$2;
+      preferredJmApiDomain = bestDomain;
+
+      // 若命中官方列表前 4 条，同步更新 jm.js 里的 apiDomain 选项
+      final officialIdx = officialDomains.indexOf(bestDomain);
+      if (jmSource != null && autoSwitchShunt) {
+        if (officialIdx >= 0 && officialIdx < 4) {
+          jmSource.data['settings'] ??= <String, dynamic>{};
+          (jmSource.data['settings'] as Map)['apiDomain'] =
+              (officialIdx + 1).toString();
+        }
+        await jmSource.saveData();
+      }
+
+      final detail =
+          '直连已选优：$bestDomain (${bestMs}ms)${imgNote != null ? ' · $imgNote' : ''}';
+      final status = SourceHealthStatus(
+        sourceKey: 'jm',
+        sourceName: sourceName,
+        state: SourceHealthState.autoFixed,
+        latencyMs: bestMs,
+        message: detail,
+        checkedAt: now,
+      );
+      _updateSingleStatus('jm', status);
+      return status;
+    }
+
+    const failMsg = '禁漫当前所有直连线路都连不上，请检查手机网络或稍后再试。';
+    final status = SourceHealthStatus(
+      sourceKey: 'jm',
+      sourceName: sourceName,
+      state: SourceHealthState.unhealthy,
+      message: failMsg,
+      checkedAt: now,
+    );
+    _updateSingleStatus('jm', status);
+    return status;
+  }
+
+  void _updateSingleStatus(String key, SourceHealthStatus status) {
+    final next = Map<String, SourceHealthStatus>.from(statuses.value);
+    next[key] = status;
+    statuses.value = Map.unmodifiable(next);
+  }
+
+  /// 裸连拉取并解密禁漫官方动态域名列表（自动按 当年 -> 2025 尝试，未来官方改名也能自动接上）。
+  Future<List<String>> fetchOfficialJmDomainsDirect() async {
+    final currentYear = DateTime.now().year;
+    final candidateYears = <int>{currentYear + 1, currentYear, 2026, 2025}
+        .where((y) => y >= 2025)
+        .toList()
+      ..sort((a, b) => b.compareTo(a));
+
+    for (final year in candidateYears) {
+      final url = '${_jmServerListBase}newsvr-$year.txt';
+      HttpClient? client;
+      try {
+        client = HttpClient()
+          ..connectionTimeout = const Duration(seconds: 4)
+          ..badCertificateCallback = ((_, __, ___) => true);
+        client.findProxy = (_) => 'DIRECT';
+        final req = await client.getUrl(Uri.parse(url)).timeout(
+              const Duration(seconds: 4),
+            );
+        req.headers.set('User-Agent', 'Mozilla/5.0');
+        final resp = await req.close().timeout(const Duration(seconds: 4));
+        if (resp.statusCode == 200) {
+          final body = await utf8.decoder
+              .bind(resp)
+              .join()
+              .timeout(const Duration(seconds: 4));
+          final decoded = decryptJmServerList(body.trim());
+          if (decoded.isNotEmpty) {
+            return decoded;
+          }
+        } else {
+          await resp.drain<void>();
+        }
+      } catch (_) {
+      } finally {
+        client?.close(force: true);
+      }
+    }
+    return const [];
+  }
+
+  /// 执行一次完整体检：
+  /// [includeJm] 为 false（开机静默巡检）时跳过禁漫，等用户点开禁漫在线漫画时再自动跑；
+  /// 手动点击「一键体检修复」时为 true，一并检测禁漫。
+  Future<SourceHealthReport> runFullCheck({
+    bool manual = true,
+    bool includeJm = true,
+  }) async {
     await _loadPrefs();
     if (isChecking.value) {
       return SourceHealthReport(
@@ -180,15 +400,26 @@ class SourceHealthManager {
     final nextStatuses = Map<String, SourceHealthStatus>.from(statuses.value);
 
     try {
-      // 第 1 步：静默检查并安全热更新在线漫画源脚本
       if (autoUpdateScripts) {
         final updated = await _autoUpdateInstalledScripts();
         updatedScripts.addAll(updated);
       }
 
-      // 第 2 & 3 步：对已安装的漫画源并发做轻量连通性探测与失效自愈
-      final installed = ComicSource.sources.where((s) => !s.isBuiltIn).toList();
+      final installed = ComicSource.sources
+          .where((s) => !s.isBuiltIn && (includeJm || s.key != 'jm'))
+          .toList();
       final futures = installed.map((source) async {
+        if (source.key == 'jm') {
+          final st = await ensureJmReadyOnDemand(force: manual);
+          nextStatuses['jm'] = st;
+          if (st.state == SourceHealthState.autoFixed &&
+              preferredJmApiDomain != null) {
+            switchedShunts.add(
+              '已为「${source.name}」锁定最快直连分流 (${st.latencyMs ?? 0}ms)',
+            );
+          }
+          return;
+        }
         final result = await _checkAndHealSingleSource(
           source,
           allowSwitchShunt: autoSwitchShunt,
@@ -276,7 +507,8 @@ class SourceHealthManager {
       if (remote == null) continue;
 
       final remoteVer = remote['version']?.toString() ?? '';
-      if (remoteVer.isEmpty || !isNewerSourceVersion(remoteVer, source.version)) {
+      if (remoteVer.isEmpty ||
+          !isNewerSourceVersion(remoteVer, source.version)) {
         continue;
       }
 
@@ -298,8 +530,8 @@ class SourceHealthManager {
             scriptText.trim().length < 50) {
           continue;
         }
-        // 写入前做基础完整性校验，防止 CDN 返回错误 HTML 页覆盖好脚本
-        if (!scriptText.contains('class ') || scriptText.trimLeft().startsWith('<')) {
+        if (!scriptText.contains('class ') ||
+            scriptText.trimLeft().startsWith('<')) {
           continue;
         }
 
@@ -310,7 +542,6 @@ class SourceHealthManager {
         }
         try {
           targetFile.writeAsStringSync(scriptText);
-          // 试解析确认新脚本语法完全健康，失败立刻从 .bak 秒回滚
           await ComicSourceParser().parse(scriptText, source.filePath);
           if (backupFile.existsSync()) {
             backupFile.deleteSync();
@@ -338,78 +569,13 @@ class SourceHealthManager {
     return updatedNames;
   }
 
-  /// 对单个漫画源执行轻量连通探针；若异常且允许切分流，则竞速切换到最快可用分流。
+  /// 对非 JM 漫画源执行轻量连通探针与失效自愈。
   Future<(SourceHealthStatus, String?)> _checkAndHealSingleSource(
     ComicSource source, {
     required bool allowSwitchShunt,
   }) async {
     final now = DateTime.now();
 
-    // 1. 禁漫天堂 (JM)：严格遵守裸连（直连不走梯子）探测策略
-    if (source.key == 'jm') {
-      final settings =
-          (source.data['settings'] is Map) ? source.data['settings'] as Map : {};
-      final currentIdx =
-          (int.tryParse(settings['apiDomain']?.toString() ?? '1') ?? 1)
-              .clamp(1, defaultJmApiDomains.length);
-      final currentDomain = defaultJmApiDomains[currentIdx - 1];
-      final probe = await probeEndpointLatency(
-        'https://$currentDomain/setting',
-        forceDirect: true,
-      );
-      if (probe.ok) {
-        return (
-          SourceHealthStatus(
-            sourceKey: source.key,
-            sourceName: source.name,
-            state: SourceHealthState.healthy,
-            latencyMs: probe.latencyMs,
-            message: '分流 $currentIdx 正常 (直连 ${probe.latencyMs}ms)',
-            checkedAt: now,
-          ),
-          null
-        );
-      }
-
-      if (allowSwitchShunt) {
-        final best = await pickFastestHealthyCandidate(
-          defaultJmApiDomains.map((d) => 'https://$d/setting').toList(),
-          forceDirect: true,
-        );
-        if (best != null) {
-          final bestIdx = best.$1 + 1;
-          final bestMs = best.$2;
-          source.data['settings'] ??= <String, dynamic>{};
-          (source.data['settings'] as Map)['apiDomain'] = bestIdx.toString();
-          await source.saveData();
-          final msg = '将「${source.name}」切至分流 $bestIdx (${bestMs}ms)';
-          return (
-            SourceHealthStatus(
-              sourceKey: source.key,
-              sourceName: source.name,
-              state: SourceHealthState.autoFixed,
-              latencyMs: bestMs,
-              message: '已自动切至分流 $bestIdx (直连 ${bestMs}ms)',
-              checkedAt: now,
-            ),
-            msg
-          );
-        }
-      }
-
-      return (
-        SourceHealthStatus(
-          sourceKey: source.key,
-          sourceName: source.name,
-          state: SourceHealthState.unhealthy,
-          message: '直连异常 (${probe.reason})，可稍后重试或切换网络',
-          checkedAt: now,
-        ),
-        null
-      );
-    }
-
-    // 2. 绅士漫画 (htmanga / wnacg)：探测当前域名，失效时拉取动态域名表竞速切换
     if (source.key == 'htmanga' || source.key == 'wnacg') {
       final settings =
           (source.data['settings'] is Map) ? source.data['settings'] as Map : {};
@@ -461,14 +627,17 @@ class SourceHealthManager {
           sourceKey: source.key,
           sourceName: source.name,
           state: SourceHealthState.unhealthy,
-          message: '当前域名不可达 (${probe.reason})',
+          message: formatFriendlyNetworkError(
+            probe.reason,
+            statusCode: probe.statusCode,
+            sourceName: source.name,
+          ),
           checkedAt: now,
         ),
         null
       );
     }
 
-    // 3. 其他已知在线源的轻量只读连通性状态检测（不盲改配置）
     final probeUrl = _defaultProbeUrlForSource(source.key);
     if (probeUrl == null) {
       return (
@@ -493,7 +662,11 @@ class SourceHealthManager {
         latencyMs: probe.ok ? probe.latencyMs : null,
         message: probe.ok
             ? '连通正常 (${probe.latencyMs}ms)'
-            : '当前网络受限 (${probe.reason})，建议检查代理',
+            : formatFriendlyNetworkError(
+                probe.reason,
+                statusCode: probe.statusCode,
+                sourceName: source.name,
+              ),
         checkedAt: now,
       ),
       null
@@ -536,6 +709,106 @@ class SourceHealthManager {
         return null;
     }
   }
+}
+
+/// 纯 Dart 解密禁漫官方动态域名表（AES-256-ECB + PKCS7，密钥为固定口令的 32 位小写 MD5 十六进制串）。
+List<String> decryptJmServerList(String base64Payload) {
+  if (base64Payload.isEmpty) return const [];
+  try {
+    final keyHex = md5
+        .convert(utf8.encode(SourceHealthManager._jmDomainSecret))
+        .toString()
+        .toLowerCase();
+    final keyBytes = Uint8List.fromList(utf8.encode(keyHex));
+    final encrypted = base64Decode(base64Payload.replaceAll(RegExp(r'\s+'), ''));
+
+    final cipher = pc.PaddedBlockCipherImpl(
+      pc.PKCS7Padding(),
+      pc.ECBBlockCipher(pc.AESEngine()),
+    )..init(
+        false,
+        pc.PaddedBlockCipherParameters<pc.KeyParameter, pc.CipherParameters?>(
+          pc.KeyParameter(keyBytes),
+          null,
+        ),
+      );
+    final decrypted = cipher.process(Uint8List.fromList(encrypted));
+    final jsonMap = jsonDecode(utf8.decode(decrypted, allowMalformed: true));
+    if (jsonMap is! Map) return const [];
+
+    final domains = <String>[];
+    final seen = <String>{};
+    void addHost(dynamic raw) {
+      final s = raw?.toString().trim().toLowerCase() ?? '';
+      if (s.isNotEmpty && s.contains('.') && seen.add(s)) {
+        domains.add(s);
+      }
+    }
+
+    if (jsonMap['Server'] is List) {
+      for (final item in jsonMap['Server'] as List) {
+        addHost(item);
+      }
+    }
+    if (jsonMap['jm3_Server'] is List) {
+      for (final item in jsonMap['jm3_Server'] as List) {
+        if (item is List && item.isNotEmpty) {
+          addHost(item.first);
+        } else {
+          addHost(item);
+        }
+      }
+    }
+    return domains;
+  } catch (_) {
+    return const [];
+  }
+}
+
+/// 将复杂英文网络堆栈/HTTP 报错翻译为简短一两句大白话，让普通用户一眼看懂原因与对策。
+String formatFriendlyNetworkError(
+  Object? error, {
+  int? statusCode,
+  String? sourceName,
+}) {
+  final prefix = (sourceName != null && sourceName.isNotEmpty)
+      ? '$sourceName：'
+      : '';
+  final raw = error?.toString() ?? '';
+  final lower = raw.toLowerCase();
+
+  final code = statusCode ?? _extractStatusCode(raw);
+  if (code == 503 || lower.contains('cloudflare')) {
+    return '${prefix}触发了网站安全验证（503），请完成验证或稍后重试。';
+  }
+  if (code == 403) {
+    return '${prefix}访问被拦截（403），请检查登录状态、代理或稍后重试。';
+  }
+  if (code == 404) {
+    return '${prefix}当前分流地址已失效（404），请重试以自动切换可用线路。';
+  }
+  if (code != null && code >= 500) {
+    return '${prefix}服务器暂时开小差了（$code），请下拉刷新或稍后再试。';
+  }
+  if (lower.contains('timeout') || lower.contains('超时')) {
+    return '${prefix}连接超时，当前网络较慢或线路拥堵，请重试或切换网络。';
+  }
+  if (lower.contains('failed host lookup') ||
+      lower.contains('socketexception') ||
+      lower.contains('connection refused') ||
+      lower.contains('connection reset')) {
+    return '${prefix}连不上服务器，请检查网络是否畅通（境外源请确认代理）。';
+  }
+  if (lower.contains('handshake') || lower.contains('certificate')) {
+    return '${prefix}安全连接握手失败，请检查代理设置或系统时间是否准确。';
+  }
+  return '${prefix}加载失败，请下拉刷新重试或切换网络环境。';
+}
+
+int? _extractStatusCode(String text) {
+  final match = RegExp(r'\b(403|404|500|502|503|504)\b').firstMatch(text);
+  if (match == null) return null;
+  return int.tryParse(match.group(1)!);
 }
 
 /// 轻量单端点探针结果。
@@ -592,7 +865,6 @@ Future<EndpointProbeResult> probeEndpointLatency(
     await resp.drain<void>().timeout(const Duration(seconds: 2));
     sw.stop();
     final code = resp.statusCode;
-    // 2xx / 3xx / 401（未登录但 API 在线）均视为线路可达；403/503/5xx 判定异常
     final healthy = (code >= 200 && code < 400) || code == 401;
     return EndpointProbeResult(
       ok: healthy,

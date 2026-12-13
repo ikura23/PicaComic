@@ -179,7 +179,7 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
                           contentPadding: EdgeInsets.zero,
                           title: Text('启动时自动检测更新源脚本并切换健康分流'.tl),
                           subtitle: Text(
-                            '每 6 小时静默巡检一次；正常零打扰，失效自动切分流（JM 裸连直测）'.tl,
+                            '每 6 小时静默巡检；禁漫不在开机时测试，点开禁漫在线漫画时自动裸连抢跑选最快分流与图床'.tl,
                           ),
                           value: mgr.autoCheckEnabled,
                           onChanged: (v) async {

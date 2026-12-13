@@ -12,6 +12,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/def.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/source_health_manager.dart';
 import 'package:pica_comic/foundation/js_pool.dart';
 import 'package:pica_comic/network/app_dio.dart';
 import 'package:html/parser.dart' as html;
@@ -309,21 +310,35 @@ class JsEngine with _JSEngineApi {
   Future<Map<String, dynamic>> _http(Map<String, dynamic> req) async {
     Response? response;
     String? error;
+    var targetUrl = req["url"]?.toString() ?? '';
+    final healthMgr = SourceHealthManager.instance;
+    final isJmRequest = healthMgr.isJmApiUrl(targetUrl);
 
     try {
+      // 用户点开禁漫在线漫画时按需自动裸连抢跑选出最快 API 分流与图床（进软件不主动测 JM）
+      if (isJmRequest) {
+        await healthMgr.ensureJmReadyOnDemand();
+        targetUrl = healthMgr.rewriteJmUrlIfNeeded(targetUrl);
+      }
+
       var headers = Map<String, dynamic>.from(req["headers"] ?? {});
       if (headers["user-agent"] == null && headers["User-Agent"] == null) {
         headers["User-Agent"] = webUA;
       }
       // Always use bytes responseType to avoid Content-Type parsing issues
-      response = await _dio!.request(req["url"],
+      response = await _dio!.request(targetUrl,
           data: req["data"],
           options: Options(
               method: req['http_method'],
               responseType: ResponseType.bytes,
               headers: headers));
     } catch (e) {
-      error = e.toString();
+      final statusCode = e is DioException ? e.response?.statusCode : null;
+      error = formatFriendlyNetworkError(
+        e,
+        statusCode: statusCode,
+        sourceName: isJmRequest ? '禁漫' : null,
+      );
     }
 
     Map<String, String> headers = {};
