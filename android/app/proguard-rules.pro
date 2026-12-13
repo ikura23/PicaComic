@@ -35,7 +35,8 @@
 -keep class androidx.glance.** { *; }
 -dontwarn androidx.glance.**
 
-# 7. 避免第三方依赖中可选桌面/平台引用触发 R8 警告中断
+# 7. 避免 Flutter 可选 Play Core 延迟组件与第三方可选引用触发 R8 中断
+-dontwarn com.google.android.play.core.**
 -dontwarn javax.annotation.**
 -dontwarn org.codehaus.mojo.animal_sniffer.**
 -dontwarn java.lang.invoke.StringConcatFactory
