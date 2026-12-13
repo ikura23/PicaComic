@@ -99,19 +99,6 @@ part 'ai_translation_settings.dart';
 part 'about.dart';
 part 'settings_search.dart';
 
-Future<void> _launchGroup() async {
-  try {
-    final response = await logDio().get<String>(kGroupUrl);
-    final groupUrl = response.data?.trim();
-    if (groupUrl == null || groupUrl.isEmpty) {
-      throw const FormatException("Group URL is empty");
-    }
-    await AppUrlLauncher.launchExternalUrl(groupUrl);
-  } catch (e) {
-    showToast(message: "${"获取群聊地址失败".tl}: $e");
-  }
-}
-
 String get _platformName {
   if (Platform.isIOS) {
     return "iOS版";
@@ -1105,7 +1092,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
   final _clusters = <(String, List<int>)>[
     ("浏览", [0, 1, 2, 3, 4]),
     ("外观与数据", [5, 6, 7, 8]),
-    ("更多", [9, 10, 11, 12]),
+    ("更多", [9, 11]),
   ];
 
   final _searchController = TextEditingController();
@@ -1512,12 +1499,6 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           onPressed: () => AppUrlLauncher.launchExternalUrl(kProjectIssuesUrl),
           trailing: const Icon(Icons.open_in_new),
         ),
-         fluent.ListTile(
-           leading: const Icon(Icons.telegram),
-           title: Text("加入群组群聊".tl),
-           onPressed: _launchGroup,
-           trailing: const Icon(Icons.open_in_new),
-         ),        
       ],
     );
   }

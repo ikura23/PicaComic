@@ -130,5 +130,27 @@ void main() {
       expect(decryptJmServerList(''), isEmpty);
       expect(decryptJmServerList('not-valid-base64!!!'), isEmpty);
     });
+
+    test('错误页翻译只转换技术英文报错，原样保留可读中文提示', () {
+      expect(
+        formatDisplayErrorMessage('Invalid Status Code: 500'),
+        contains('服务器临时开小差（500）'),
+      );
+      expect(
+        formatDisplayErrorMessage('没有探索页面\n请添加一些源'),
+        '没有探索页面\n请添加一些源',
+      );
+    });
+
+    test('禁漫分流异常时自动轮换到下一条真活域名', () {
+      final mgr = SourceHealthManager.instance;
+      mgr.healthyJmApiDomains = ['www.cdngwc.club', 'www.cdnutc.cc'];
+      mgr.preferredJmApiDomain = 'www.cdngwc.club';
+      final next = mgr.rotateJmApiDomainOnFailure('www.cdngwc.club');
+      expect(next, 'www.cdnutc.cc');
+      expect(mgr.preferredJmApiDomain, 'www.cdnutc.cc');
+      mgr.healthyJmApiDomains = const [];
+      mgr.preferredJmApiDomain = null;
+    });
   });
 }

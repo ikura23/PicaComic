@@ -367,12 +367,64 @@ class JsEngine with _JSEngineApi {
               ? _directDio!
               : _dio!;
       // Always use bytes responseType to avoid Content-Type parsing issues
-      response = await activeDio.request(targetUrl,
-          data: req["data"],
-          options: Options(
+      Future<Response<dynamic>> sendOnce(String url) => activeDio.request(
+            url,
+            data: req["data"],
+            options: Options(
               method: req['http_method'],
               responseType: ResponseType.bytes,
-              headers: headers));
+              headers: headers,
+            ),
+          );
+
+      bool isRetryableJmBadResponse(Response<dynamic>? r) {
+        if (r == null) return true;
+        final code = r.statusCode ?? 0;
+        if (code == 500 || code == 502 || code == 503 || code == 504) {
+          return true;
+        }
+        // 识别返回 HTML 假活/拦截页的 200 响应
+        if (code == 200 && r.data is List<int>) {
+          final bytes = r.data as List<int>;
+          final head = utf8
+              .decode(bytes.length > 64 ? bytes.sublist(0, 64) : bytes,
+                  allowMalformed: true)
+              .trimLeft()
+              .toLowerCase();
+          if (head.startsWith('<!doctype') || head.startsWith('<html') || head.startsWith('<!--')) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      try {
+        response = await sendOnce(targetUrl);
+        // 禁漫单条线路偶发 500/502/503/504 或返回假活 HTML 时，静默轮换到下一条真活域名重试 1 次
+        if (isJmRequest && isRetryableJmBadResponse(response)) {
+          final failedHost = Uri.tryParse(targetUrl)?.host ?? '';
+          final nextHost = healthMgr.rotateJmApiDomainOnFailure(failedHost);
+          if (nextHost != null && nextHost != failedHost) {
+            final retryUrl = Uri.parse(targetUrl).replace(host: nextHost).toString();
+            Log.info('JM', '分流 $failedHost 异常(${response?.statusCode})，自动切换 $nextHost 重试');
+            response = await sendOnce(retryUrl);
+          }
+        }
+      } catch (firstErr) {
+        if (isJmRequest) {
+          final failedHost = Uri.tryParse(targetUrl)?.host ?? '';
+          final nextHost = healthMgr.rotateJmApiDomainOnFailure(failedHost);
+          if (nextHost != null && nextHost != failedHost) {
+            final retryUrl = Uri.parse(targetUrl).replace(host: nextHost).toString();
+            Log.info('JM', '分流 $failedHost 请求失败，自动切换 $nextHost 重试');
+            response = await sendOnce(retryUrl);
+          } else {
+            rethrow;
+          }
+        } else {
+          rethrow;
+        }
+      }
     } catch (e) {
       final statusCode = e is DioException ? e.response?.statusCode : null;
       error = formatFriendlyNetworkError(

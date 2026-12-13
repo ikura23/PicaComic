@@ -95,16 +95,6 @@ class _AboutSettingsState extends State<AboutSettings> {
                 appdata.updateSettings();
               },
             ),
-            if (!PlatformUtils.isOhos)
-              SwitchListTile(
-                title: Text("切换至codeberg更新漫画源和更新".tl),
-                subtitle: const Text("关闭可切换回github"),
-                value: appdata.settings[105] == "1",
-                onChanged: (value) {
-                  setState(() => appdata.settings[105] = value ? "1" : "0");
-                  appdata.updateSettings();
-                },
-              ),
           ],
         ),
         _SettingsSection(
@@ -151,14 +141,6 @@ class _AboutSettingsState extends State<AboutSettings> {
               title: Text("用户协议与免责声明".tl),
               trailing: const Icon(Icons.info_outline),
               onTap: () => showDisclaimerDialog(context),
-            ),
-            ListTile(
-              leading: const Icon(Icons.auto_stories_outlined),
-              title: const Text("姐妹项目：EhViewer"),
-              subtitle: const Text("ikura23/EhViewer"),
-              trailing: const Icon(Icons.open_in_new),
-              onTap: () => AppUrlLauncher.launchExternalUrl(
-                  "https://github.com/ikura23/EhViewer"),
             ),
           ],
         ),

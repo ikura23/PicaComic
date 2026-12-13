@@ -111,8 +111,9 @@ class SourceHealthManager {
   DateTime? _lastAutoCheckAt;
   bool _prefsLoaded = false;
 
-  /// 运行时记录的禁漫最快 API 域名、图床域名与生效通道（true=绕过代理直连，false=走当前代理）。
+  /// 运行时记录的禁漫最快 API 域名、所有实测真活域名列表、图床域名与生效通道（true=绕过代理直连，false=走当前代理）。
   String? preferredJmApiDomain;
+  List<String> healthyJmApiDomains = const [];
   String? preferredJmImageHost;
   bool jmUseDirect = true;
   final Set<String> _knownJmApiHosts = Set<String>.from(fallbackJmApiDomains);
@@ -319,10 +320,34 @@ class SourceHealthManager {
     return status;
   }
 
+  /// 当某条禁漫分流域名临时抽风（500/502/503/504/超时/假活HTML）时，立即将其降权并轮换到下一条真活域名。
+  String? rotateJmApiDomainOnFailure(String failedHost) {
+    final cleanFailed = failedHost.trim().toLowerCase();
+    final pool = <String>[
+      ...healthyJmApiDomains,
+      for (final h in _knownJmApiHosts)
+        if (!healthyJmApiDomains.contains(h)) h,
+    ];
+    final next = pool.firstWhere(
+      (h) => h.isNotEmpty && h != cleanFailed,
+      orElse: () => '',
+    );
+    if (next.isEmpty) return null;
+    if (healthyJmApiDomains.contains(cleanFailed)) {
+      healthyJmApiDomains = [
+        ...healthyJmApiDomains.where((h) => h != cleanFailed),
+        cleanFailed,
+      ];
+    }
+    preferredJmApiDomain = next;
+    return next;
+  }
+
   Future<
       ({
         String bestDomain,
         int bestMs,
+        List<String> healthyDomains,
         List<String> officialDomains,
         (int, int)? imgBest,
       })?> _raceJmOnChannel({required bool forceDirect}) async {
@@ -339,27 +364,84 @@ class SourceHealthManager {
     }
 
     final timeout =
-        forceDirect ? const Duration(seconds: 3) : const Duration(seconds: 4);
-    final apiFuture = pickFastestHealthyCandidate(
-      mergedPool.map((d) => 'https://$d/setting').toList(),
+        forceDirect ? const Duration(seconds: 6) : const Duration(seconds: 7);
+    final apiFuture = _probeJmApiDomains(
+      mergedPool,
       forceDirect: forceDirect,
       timeout: timeout,
     );
     final imgFuture = pickFastestHealthyCandidate(
       jmImageHosts.map((h) => 'https://$h/').toList(),
       forceDirect: forceDirect,
-      timeout: timeout,
+      timeout: const Duration(seconds: 4),
     );
-    final apiBest = await apiFuture;
-    if (apiBest == null) return null;
+    final healthyApiList = await apiFuture;
+    if (healthyApiList.isEmpty) return null;
     final imgBest = await imgFuture;
 
     return (
-      bestDomain: mergedPool[apiBest.$1],
-      bestMs: apiBest.$2,
+      bestDomain: healthyApiList.first.$1,
+      bestMs: healthyApiList.first.$2,
+      healthyDomains: healthyApiList.map((e) => e.$1).toList(),
       officialDomains: officialDomains,
       imgBest: imgBest,
     );
+  }
+
+  /// 并发探测禁漫 API 候选池，带正式签名头并校验响应体为真实 JSON（剔除返回 HTML 网页的假活域名）。
+  Future<List<(String, int)>> _probeJmApiDomains(
+    List<String> domains, {
+    required bool forceDirect,
+    required Duration timeout,
+  }) async {
+    if (domains.isEmpty) return const [];
+    final ts = (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
+    final token = md5.convert(utf8.encode('${ts}18comicAPPContent')).toString();
+    final tokenParam = '$ts,1.7.5';
+
+    final results = await Future.wait(domains.map((domain) async {
+      final sw = Stopwatch()..start();
+      HttpClient? client;
+      try {
+        client = HttpClient()
+          ..connectionTimeout = timeout
+          ..badCertificateCallback = ((_, __, ___) => true);
+        if (forceDirect) {
+          client.findProxy = (_) => 'DIRECT';
+        }
+        final req = await client
+            .getUrl(Uri.parse('https://$domain/setting'))
+            .timeout(timeout);
+        req.headers.set('User-Agent', 'Mozilla/5.0 (Linux; Android 13)');
+        req.headers.set('tokenparam', tokenParam);
+        req.headers.set('token', token);
+        final resp = await req.close().timeout(timeout);
+        if (resp.statusCode != 200) {
+          await resp.drain<void>();
+          return null;
+        }
+        // 只读取前一小段响应体，校验是否为真实禁漫 JSON，剔除假活 HTML 页
+        final buffer = <int>[];
+        await for (final chunk in resp.timeout(const Duration(seconds: 3))) {
+          buffer.addAll(chunk);
+          if (buffer.length >= 256) break;
+        }
+        sw.stop();
+        final sample = utf8.decode(buffer, allowMalformed: true).trimLeft();
+        if (sample.startsWith('{') && sample.contains('"code"')) {
+          return (domain, sw.elapsedMilliseconds);
+        }
+        return null;
+      } catch (_) {
+        return null;
+      } finally {
+        client?.close(force: true);
+      }
+    }));
+
+    final alive = results.whereType<(String, int)>().toList()
+      ..sort((a, b) => a.$2.compareTo(b.$2));
+    return alive;
   }
 
   Future<SourceHealthStatus> _applyJmSelection({
@@ -368,6 +450,7 @@ class SourceHealthManager {
     required ({
       String bestDomain,
       int bestMs,
+      List<String> healthyDomains,
       List<String> officialDomains,
       (int, int)? imgBest,
     }) selection,
@@ -375,6 +458,7 @@ class SourceHealthManager {
     required DateTime checkedAt,
   }) async {
     preferredJmApiDomain = selection.bestDomain;
+    healthyJmApiDomains = selection.healthyDomains;
     jmUseDirect = useDirect;
     _lastJmCheckAt = DateTime.now();
     _lastJmProxyEpoch = proxyEpoch;
@@ -874,7 +958,7 @@ String formatFriendlyNetworkError(
     return '${prefix}当前分流地址已失效（404），请重试以自动切换可用线路。';
   }
   if (code != null && code >= 500) {
-    return '${prefix}服务器暂时开小差了（$code），请下拉刷新或稍后再试。';
+    return '${prefix}服务器临时开小差（$code），点「重试」或换一条分流再试即可。';
   }
   if (lower.contains('timeout') || lower.contains('超时')) {
     return '${prefix}连接超时，当前网络较慢或线路拥堵，请重试或切换网络。';
@@ -888,7 +972,38 @@ String formatFriendlyNetworkError(
   if (lower.contains('handshake') || lower.contains('certificate')) {
     return '${prefix}安全连接握手失败，请检查代理设置或系统时间是否准确。';
   }
-  return '${prefix}加载失败，请下拉刷新重试或切换网络环境。';
+  return '${prefix}加载失败，请点击重试或切换网络环境。';
+}
+
+/// 供全 App 错误页使用：把生硬的英文状态码/异常栈转成大白话，中文提示本身原样保留。
+String formatDisplayErrorMessage(String rawMessage) {
+  final trimmed = rawMessage.trim();
+  if (trimmed.isEmpty) return '加载失败，请点击重试。';
+  final lower = trimmed.toLowerCase();
+  final looksTechnical = lower.contains('invalid status code') ||
+      lower.contains('dioexception') ||
+      lower.contains('socketexception') ||
+      lower.contains('timeoutexception') ||
+      lower.contains('handshakeexception') ||
+      lower.contains('connection timeout') ||
+      lower.contains('receive timeout') ||
+      lower.contains('failed host lookup') ||
+      lower.contains('connection reset') ||
+      lower.contains('connection refused') ||
+      lower.contains('jsexception') ||
+      lower.contains('formatexception') ||
+      lower.contains('http 5') ||
+      lower.contains('http 404') ||
+      lower.contains('http 403');
+  if (!looksTechnical && RegExp(r'[\u4e00-\u9fff]').hasMatch(trimmed)) {
+    return trimmed;
+  }
+  if (lower.contains('formatexception') ||
+      lower.contains('unexpected character') ||
+      lower.contains('syntaxerror')) {
+    return '当前线路返回了异常页面，请点「重试」自动切换分流。';
+  }
+  return formatFriendlyNetworkError(trimmed);
 }
 
 int? _extractStatusCode(String text) {

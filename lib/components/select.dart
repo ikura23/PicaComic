@@ -88,16 +88,23 @@ class Select extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ConstrainedBox(
-              constraints: BoxConstraints(
-                minWidth: minWidth != null ? (minWidth! - 32) : 0,
+            Flexible(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: minWidth != null ? math.max(0, minWidth! - 32) : 0,
+                ),
+                child: Text(
+                  current ?? ' ',
+                  style: ts.s14,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              child: Text(current ?? ' ', style: ts.s14),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             Icon(Icons.arrow_drop_down, color: context.colorScheme.primary),
           ],
-        ).padding(const EdgeInsets.symmetric(horizontal: 12, vertical: 4)),
+        ).padding(const EdgeInsets.symmetric(horizontal: 10, vertical: 4)),
       ),
     );
   }
@@ -165,7 +172,7 @@ class _SelectWrapperState extends State<_SelectWrapper> {
       child: Select(
         current: currentIndex != null ? enabledValues[currentIndex] : null,
         values: enabledValues,
-        minWidth: widget.width - 32,
+        minWidth: math.max(0, widget.width - 28),
         onTap: (index) {
           setState(() {
             value = enabledIndices[index];

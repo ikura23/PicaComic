@@ -34,9 +34,9 @@ class NetworkError extends StatelessWidget {
     final displayMessage = isCopy210 && showCopyRepair
         ? "拷贝漫画版本认证\n"
         : isCopyReLoginFailure
-            ? "Login expired and re-login failed"
+            ? "登录已过期且自动重登失败，请重新登录账号。"
             : cfe == null
-                ? message
+                ? formatDisplayErrorMessage(message)
                 : "需要进行Cloudflare验证".tl;
     void Function()? effectiveRetry = retry;
     String? effectiveButtonText = buttonText;
@@ -93,10 +93,13 @@ class NetworkError extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          Text(
-            displayMessage,
-            textAlign: TextAlign.center,
-            maxLines: 3,
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Text(
+              displayMessage,
+              textAlign: TextAlign.center,
+              maxLines: 4,
+            ),
           ),
           TextButton(
             onPressed: () {

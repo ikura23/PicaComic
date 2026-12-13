@@ -3,8 +3,8 @@ import 'package:pica_comic/network/app_dio.dart';
 
 String? _updateInfo;
 
-bool get _useCodeberg =>
-    appdata.settings.length > 105 && appdata.settings[105] == "1";
+/// 统一使用自有 GitHub 仓库，不再切回上游 Codeberg。
+bool get _useCodeberg => false;
 
 const _githubComicSourceRepositoryUrl =
     "https://raw.githubusercontent.com/ikura23/pica_configs/refs/heads/master/";

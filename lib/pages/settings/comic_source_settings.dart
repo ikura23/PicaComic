@@ -105,6 +105,30 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
     );
   }
 
+  /// 将健康状态压缩为 2~4 字短标签，保持状态胶囊紧凑清爽。
+  String _shortHealthTag(SourceHealthStatus st) {
+    if (st.latencyMs != null) {
+      return '${st.sourceName} ${st.latencyMs}ms';
+    }
+    final msg = st.message;
+    String reason;
+    if (msg.contains('503')) {
+      reason = '503';
+    } else if (msg.contains('404')) {
+      reason = '404';
+    } else if (msg.contains('超时')) {
+      reason = '超时';
+    } else if (msg.contains('服务器') || msg.contains('网络') || msg.contains('连不上')) {
+      reason = '不可达';
+    } else if (st.state == SourceHealthState.healthy ||
+        st.state == SourceHealthState.autoFixed) {
+      reason = '正常';
+    } else {
+      reason = '异常';
+    }
+    return '${st.sourceName} $reason';
+  }
+
   Widget _buildSourceHealthSliver(BuildContext context) {
     final mgr = SourceHealthManager.instance;
     return SliverToBoxAdapter(
@@ -119,23 +143,20 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
                 final cs = Theme.of(context).colorScheme;
                 return Card(
                   elevation: 0,
-                  color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
+                  color: cs.surfaceContainerHighest.withValues(alpha: 0.42),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.all(14),
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Row(
                           children: [
-                            Icon(Icons.health_and_safety_outlined,
-                                size: 20, color: cs.primary),
-                            const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                '漫画源智能巡检与分流自愈'.tl,
+                                '源状态'.tl,
                                 style: Theme.of(context)
                                     .textTheme
                                     .titleSmall
@@ -143,6 +164,11 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
                               ),
                             ),
                             FilledButton.tonalIcon(
+                              style: FilledButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 6),
+                              ),
                               onPressed: checking
                                   ? null
                                   : () async {
@@ -151,13 +177,10 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
                                       if (!context.mounted) return;
                                       if (report.hasAutoFix) {
                                         showToast(
-                                          message:
-                                              '✨ ${report.buildSummaryToast()}',
+                                          message: report.buildSummaryToast(),
                                         );
                                       } else {
-                                        showToast(
-                                          message: '体检完成，已更新状态灯'.tl,
-                                        );
+                                        showToast(message: '检测完成'.tl);
                                       }
                                       if (mounted) setState(() {});
                                     },
@@ -168,19 +191,16 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
                                       child: CircularProgressIndicator(
                                           strokeWidth: 2),
                                     )
-                                  : const Icon(Icons.bolt, size: 16),
-                              label: Text(checking ? '体检中...'.tl : '一键体检修复'.tl),
+                                  : const Icon(Icons.refresh, size: 16),
+                              label: Text(checking ? '检测中'.tl : '检测'.tl),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 4),
                         SwitchListTile(
                           dense: true,
+                          visualDensity: VisualDensity.compact,
                           contentPadding: EdgeInsets.zero,
-                          title: Text('启动时自动检测更新源脚本并切换健康分流'.tl),
-                          subtitle: Text(
-                            '每 6 小时静默巡检；禁漫不在开机时测试，点开禁漫在线漫画时自动裸连抢跑选最快分流与图床'.tl,
-                          ),
+                          title: Text('自动更新源与分流'.tl),
                           value: mgr.autoCheckEnabled,
                           onChanged: (v) async {
                             await mgr.savePrefs(enabled: v);
@@ -188,29 +208,36 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
                           },
                         ),
                         if (statusMap.isNotEmpty) ...[
-                          const Divider(height: 12),
+                          const SizedBox(height: 6),
                           Wrap(
-                            spacing: 8,
+                            spacing: 6,
                             runSpacing: 6,
                             children: statusMap.values.map((st) {
                               final dotColor = switch (st.state) {
-                                SourceHealthState.healthy => Colors.green,
-                                SourceHealthState.autoFixed => Colors.orange,
+                                SourceHealthState.healthy ||
+                                SourceHealthState.autoFixed =>
+                                  Colors.green,
                                 SourceHealthState.unhealthy => Colors.red,
                                 SourceHealthState.unknown => Colors.grey,
                               };
-                              final text = st.latencyMs != null
-                                  ? '${st.sourceName} ${st.latencyMs}ms'
-                                  : '${st.sourceName} · ${st.message}';
-                              return Tooltip(
-                                message: st.message,
-                                child: Chip(
-                                  visualDensity: VisualDensity.compact,
-                                  avatar: Icon(Icons.circle,
-                                      size: 10, color: dotColor),
-                                  label: Text(text,
-                                      style: const TextStyle(fontSize: 12)),
+                              return ActionChip(
+                                visualDensity: VisualDensity.compact,
+                                materialTapTargetSize:
+                                    MaterialTapTargetSize.shrinkWrap,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 4),
+                                avatar: Icon(Icons.circle,
+                                    size: 9, color: dotColor),
+                                label: Text(
+                                  _shortHealthTag(st),
+                                  style: const TextStyle(fontSize: 12),
                                 ),
+                                onPressed: st.message.isNotEmpty
+                                    ? () => showToast(
+                                          message:
+                                              '${st.sourceName}：${st.message}',
+                                        )
+                                    : null,
                               );
                             }).toList(),
                           ),
@@ -2646,6 +2673,7 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
                 title: Text(title),
                 trailing: components.Select(
                   initialValue: currentIndex,
+                  width: 152,
                   values: optionTexts,
                   onChange: (index) {
                     writeSetting(optionValues[index]);
