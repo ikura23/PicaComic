@@ -448,6 +448,11 @@ Future<String?> writeBackupArchive(
     if (cookiesDb.existsSync()) {
       addEntry('cookies.db', cookiesDb.path);
     }
+    final comicSpecificSettings =
+        File("$path${pathSep}comic_specific_settings.json");
+    if (comicSpecificSettings.existsSync()) {
+      addEntry('comic_specific_settings.json', comicSpecificSettings.path);
+    }
     final comicSourceDir = Directory("$path/comic_source");
     if (comicSourceDir.existsSync()) {
       await for (var entry in comicSourceDir.list(followLinks: false)) {
@@ -501,6 +506,9 @@ Future<String> exportDataToFile(
         AnimatedPlaybackSpeedController.instance.loopMode.name;
     payload['animatedPlaybackSpeed'] =
         AnimatedPlaybackSpeedController.instance.speed;
+    // 确保漫画特定设置随备份导出（兼容旧版备份中缺少该字段）
+    payload['comicSpecificSettings'] =
+        jsonDecode(jsonEncode(appdata.comicSpecificSettings));
     if (syncVersion != null) {
       payload['settings'] = List<String>.of(appdata.settings)
         ..[46] = '$syncVersion';
@@ -514,6 +522,7 @@ Future<String> exportDataToFile(
       'cookies.db',
       'image_translation.db',
       'details_cache.db',
+      'download.db',
     ]) {
       final dbPath = "$path${pathSep}$dbName";
       if (File(dbPath).existsSync()) {
@@ -715,22 +724,32 @@ Future<MigrationImportResult> importBackupFileSafe(
     );
   }
 
-  // 先对当前在用库做 checkpoint 并释放连接，随后建立本机回滚快照。
+  // 先排空数据库串行队列与本地收藏写队列，再对当前在用库做 checkpoint 并释放连接，
+  // 随后建立本机回滚快照，避免子 Isolate checkpoint 与主线程长连接/在途写入锁冲突。
+  await DatabaseGateway.instance.runExclusive(() async {});
+  try {
+    await LocalFavoritesManager().flushPendingWrites();
+  } catch (e, s) {
+    Log.warning('importData', 'flush local favorites pending writes failed: $e\n$s');
+  }
   for (final dbName in const [
     'local_favorite.db',
     'history.db',
     'cookies.db',
     'details_cache.db',
+    'image_translation.db',
+    'download.db',
   ]) {
     checkpointSqliteFileSync('$path$pathSep$dbName');
   }
   SingleInstanceCookieJar.instance?.dispose();
   DownloadManager().dispose();
-  ComicDetailsCache().close();
+  ComicDetailsCache.closeExistingForMaintenance();
 
   MigrationRollbackSnapshot? snapshot;
   var rollbackFailed = false;
   String? linkedExternalPath;
+  List<String> quarantinedFiles = const [];
   String data = '';
   final tempDirPath = '$path${pathSep}dataTemp';
   try {
@@ -741,135 +760,168 @@ Future<MigrationImportResult> importBackupFileSafe(
     }
 
     final currentDownloadPath = DownloadManager().path ?? '$path${pathSep}download';
-    data = await compute<List<String>, String>((args) async {
-      final basePath = args[0];
-      final backupPath = args[1];
-      final downloadTarget = Directory(args[2]);
-      final extractRoot = '$basePath/dataTemp';
+    final existingDownloadEntries = Directory(currentDownloadPath).existsSync()
+        ? Directory(currentDownloadPath)
+            .listSync()
+            .map((e) => e.path)
+            .toSet()
+        : <String>{};
+    final importComputation = await compute<List<String>, ({String data, List<String> quarantined})>(
+      (args) async {
+        final basePath = args[0];
+        final backupPath = args[1];
+        final downloadTarget = Directory(args[2]);
+        final extractRoot = '$basePath/dataTemp';
 
-      await extractZipFile(backupPath, extractRoot);
-      _flattenExtractedRoot(extractRoot);
-      await verifyBackupDirectory(Directory(extractRoot));
+        await extractZipFile(backupPath, extractRoot);
+        _flattenExtractedRoot(extractRoot);
+        final verifyResult = await verifyBackupDirectory(Directory(extractRoot));
+        final quarantined = List<String>.from(verifyResult.quarantinedFiles);
 
-      const knownDirectories = {
-        "comic_source",
-        "download",
-        "local_add_comic",
-        "chapter_comments",
-        "comic_comments",
-      };
-      for (final item in Directory(extractRoot).listSync()) {
-        if (item is Directory) {
-          if (!knownDirectories.contains(item.name) &&
-              !Directory('$extractRoot/download').existsSync()) {
-            item.renameSync('$extractRoot/download');
+        const knownDirectories = {
+          "comic_source",
+          "download",
+          "local_add_comic",
+          "chapter_comments",
+          "comic_comments",
+          "corrupted_quarantine",
+        };
+        for (final item in Directory(extractRoot).listSync()) {
+          if (item is Directory) {
+            if (!knownDirectories.contains(item.name) &&
+                !Directory('$extractRoot/download').existsSync()) {
+              item.renameSync('$extractRoot/download');
+            }
           }
         }
-      }
 
-      final appdataFile = File('$extractRoot/appdata');
-      if (!appdataFile.existsSync()) {
-        throw Exception("未找到 appdata 配置文件，压缩包结构不完整。");
-      }
-      final jsonStr = appdataFile.readAsStringSync();
-
-      final legacyFavorite = File('$extractRoot/localFavorite');
-      if (legacyFavorite.existsSync()) {
-        legacyFavorite.copySync('$basePath/localFavorite');
-      } else {
-        final localFavoriteDb = File('$extractRoot/local_favorite.db');
-        if (localFavoriteDb.existsSync() && localFavoriteDb.lengthSync() > 0) {
-          cleanupSqliteSidecars('$basePath/local_favorite_temp.db');
-          localFavoriteDb.copySync('$basePath/local_favorite_temp.db');
+        final appdataFile = File('$extractRoot/appdata');
+        if (!appdataFile.existsSync()) {
+          throw Exception("未找到 appdata 配置文件，压缩包结构不完整。");
         }
-      }
+        final jsonStr = appdataFile.readAsStringSync();
 
-      final historyDb = File('$extractRoot/history.db');
-      if (historyDb.existsSync() && historyDb.lengthSync() > 0) {
-        cleanupSqliteSidecars('$basePath/history_temp.db');
-        historyDb.copySync('$basePath/history_temp.db');
-      }
-
-      final detailsCache = File('$extractRoot/details_cache.db');
-      if (detailsCache.existsSync() && detailsCache.lengthSync() > 0) {
-        cleanupSqliteSidecars('$basePath/details_cache.db');
-        detailsCache.copySync('$basePath/details_cache.db');
-      }
-
-      final localComicFolders = File('$extractRoot/local_comic_folders.json');
-      if (localComicFolders.existsSync()) {
-        localComicFolders.copySync('$basePath/local_comic_folders.json');
-      }
-
-      final localAddComicUi = File('$extractRoot/local_add_comic_ui.json');
-      if (localAddComicUi.existsSync()) {
-        localAddComicUi.copySync('$basePath/local_add_comic_ui.json');
-      }
-
-      final comicSource = Directory('$extractRoot/comic_source');
-      if (comicSource.existsSync()) {
-        final targetComicSource = Directory('$basePath/comic_source');
-        if (targetComicSource.existsSync()) {
-          targetComicSource.deleteSync(recursive: true);
-        }
-        await safeMoveDirectory(comicSource, targetComicSource);
-      }
-
-      final cookies = File('$extractRoot/cookies.db');
-      if (cookies.existsSync() && cookies.lengthSync() > 0) {
-        cleanupSqliteSidecars('$basePath/cookies.db');
-        cookies.copySync('$basePath/cookies.db');
-      }
-
-      final downloadData = Directory('$extractRoot/download');
-      if (downloadData.existsSync()) {
-        if (!downloadTarget.existsSync()) {
-          downloadTarget.createSync(recursive: true);
-        }
-        await safeMoveDirectory(downloadData, downloadTarget);
-      }
-
-      final localAddComicMarker = File('$extractRoot/local_add_comic.marker');
-      final localAddComicData = Directory('$extractRoot/local_add_comic');
-      if (localAddComicMarker.existsSync() || localAddComicData.existsSync()) {
-        final currentLocalAddComic = Directory('$basePath/local_add_comic');
-        if (currentLocalAddComic.existsSync()) {
-          currentLocalAddComic.deleteSync(recursive: true);
-        }
-        currentLocalAddComic.createSync(recursive: true);
-        if (localAddComicData.existsSync()) {
-          await safeMoveDirectory(localAddComicData, currentLocalAddComic);
-        }
-      }
-
-      for (final directoryName in const ['chapter_comments', 'comic_comments']) {
-        final marker = File('$extractRoot/$directoryName.marker');
-        final backupDirectory = Directory('$extractRoot/$directoryName');
-        if (marker.existsSync() || backupDirectory.existsSync()) {
-          final currentDirectory = Directory('$basePath/$directoryName');
-          if (currentDirectory.existsSync()) {
-            currentDirectory.deleteSync(recursive: true);
-          }
-          currentDirectory.createSync(recursive: true);
-          if (backupDirectory.existsSync()) {
-            await safeMoveDirectory(backupDirectory, currentDirectory);
+        final legacyFavorite = File('$extractRoot/localFavorite');
+        if (legacyFavorite.existsSync()) {
+          legacyFavorite.copySync('$basePath/localFavorite');
+        } else {
+          final localFavoriteDb = File('$extractRoot/local_favorite.db');
+          if (localFavoriteDb.existsSync() && localFavoriteDb.lengthSync() > 0) {
+            cleanupSqliteSidecars('$basePath/local_favorite_temp.db');
+            localFavoriteDb.copySync('$basePath/local_favorite_temp.db');
           }
         }
-      }
 
-      return jsonStr;
-    }, [
-      path,
-      filePath,
-      currentDownloadPath,
-    ]);
+        final historyDb = File('$extractRoot/history.db');
+        if (historyDb.existsSync() && historyDb.lengthSync() > 0) {
+          cleanupSqliteSidecars('$basePath/history_temp.db');
+          historyDb.copySync('$basePath/history_temp.db');
+        }
+
+        final detailsCache = File('$extractRoot/details_cache.db');
+        if (detailsCache.existsSync() && detailsCache.lengthSync() > 0) {
+          cleanupSqliteSidecars('$basePath/details_cache.db');
+          detailsCache.copySync('$basePath/details_cache.db');
+        }
+
+        final localComicFolders = File('$extractRoot/local_comic_folders.json');
+        if (localComicFolders.existsSync()) {
+          localComicFolders.copySync('$basePath/local_comic_folders.json');
+        }
+
+        final localAddComicUi = File('$extractRoot/local_add_comic_ui.json');
+        if (localAddComicUi.existsSync()) {
+          localAddComicUi.copySync('$basePath/local_add_comic_ui.json');
+        }
+
+        final comicSource = Directory('$extractRoot/comic_source');
+        if (comicSource.existsSync()) {
+          final targetComicSource = Directory('$basePath/comic_source');
+          if (targetComicSource.existsSync()) {
+            targetComicSource.deleteSync(recursive: true);
+          }
+          await safeMoveDirectory(comicSource, targetComicSource);
+        }
+
+        final cookies = File('$extractRoot/cookies.db');
+        if (cookies.existsSync() && cookies.lengthSync() > 0) {
+          cleanupSqliteSidecars('$basePath/cookies.db');
+          cookies.copySync('$basePath/cookies.db');
+        }
+
+        final downloadData = Directory('$extractRoot/download');
+        if (downloadData.existsSync()) {
+          if (!downloadTarget.existsSync()) {
+            downloadTarget.createSync(recursive: true);
+          }
+          await safeMoveDirectory(downloadData, downloadTarget);
+        }
+
+        final localAddComicMarker = File('$extractRoot/local_add_comic.marker');
+        final localAddComicData = Directory('$extractRoot/local_add_comic');
+        if (localAddComicMarker.existsSync() || localAddComicData.existsSync()) {
+          final currentLocalAddComic = Directory('$basePath/local_add_comic');
+          if (currentLocalAddComic.existsSync()) {
+            currentLocalAddComic.deleteSync(recursive: true);
+          }
+          currentLocalAddComic.createSync(recursive: true);
+          if (localAddComicData.existsSync()) {
+            await safeMoveDirectory(localAddComicData, currentLocalAddComic);
+          }
+        }
+
+        for (final directoryName in const ['chapter_comments', 'comic_comments']) {
+          final marker = File('$extractRoot/$directoryName.marker');
+          final backupDirectory = Directory('$extractRoot/$directoryName');
+          if (marker.existsSync() || backupDirectory.existsSync()) {
+            final currentDirectory = Directory('$basePath/$directoryName');
+            if (currentDirectory.existsSync()) {
+              currentDirectory.deleteSync(recursive: true);
+            }
+            currentDirectory.createSync(recursive: true);
+            if (backupDirectory.existsSync()) {
+              await safeMoveDirectory(backupDirectory, currentDirectory);
+            }
+          }
+        }
+
+        return (data: jsonStr, quarantined: quarantined);
+      },
+      [
+        path,
+        filePath,
+        currentDownloadPath,
+      ],
+    );
+    data = importComputation.data;
+    quarantinedFiles = importComputation.quarantined;
+    // 记录本次新移入下载目录的路径，失败回滚时仅撤销新增项，绝不删除用户原有文件
+    try {
+      final currentDownloadDir = Directory(currentDownloadPath);
+      if (currentDownloadDir.existsSync()) {
+        final newPaths = currentDownloadDir
+            .listSync()
+            .map((e) => e.path)
+            .where((p) => !existingDownloadEntries.contains(p))
+            .toList();
+        if (newPaths.isNotEmpty) {
+          snapshot.recordNewPaths(newPaths);
+        }
+      }
+    } catch (_) {}
 
     final translationStoreFile = File('$tempDirPath${pathSep}image_translation.db');
     if (await translationStoreFile.exists()) {
-      if (!TranslationStore().isInitialized) {
-        await TranslationStore().init();
+      try {
+        if (!TranslationStore().isInitialized) {
+          await TranslationStore().init();
+        }
+        await TranslationStore().mergeFrom(translationStoreFile.path);
+      } catch (e, s) {
+        // 非核心附属翻译库损坏：记入隔离清单，不阻断核心数据恢复
+        Log.warning('importData', 'translation store merge failed: $e\n$s');
+        quarantinedFiles = [...quarantinedFiles, 'image_translation.db'];
       }
-      await TranslationStore().mergeFrom(translationStoreFile.path);
     }
 
     final json = const JsonDecoder().convert(data) as Map<String, dynamic>;
@@ -915,6 +967,7 @@ Future<MigrationImportResult> importBackupFileSafe(
       inspection: inspection,
       linkedExternalDownloadPath: linkedExternalPath,
       needsOnlineSourceHint: inspection.needsOnlineSourceHint,
+      quarantinedFiles: quarantinedFiles,
     );
   } catch (e, s) {
     appdata.settings[46] = currentVersion.toString();
@@ -934,6 +987,7 @@ Future<MigrationImportResult> importBackupFileSafe(
           ? '导入失败，自动还原未完成。请保留回滚快照并暂停同步。'
           : '导入失败，请检查备份文件与剩余空间。',
       inspection: inspection,
+      quarantinedFiles: quarantinedFiles,
     );
   } finally {
     if (!rollbackFailed) snapshot?.dispose();
@@ -961,6 +1015,11 @@ Future<bool> importData([String? filePath, bool? checkTimestamp]) async {
     targetPath,
     checkTimestamp: checkTimestamp ?? false,
   );
+  if (result.success) {
+    // 非引导导入入口同样重载漫画源与 Cookie，确保导入的源数据与登录态立即生效
+    await ComicSource.reload(resetBuiltInData: true);
+    SingleInstanceCookieJar.instance?.init();
+  }
   return result.success;
 }
 

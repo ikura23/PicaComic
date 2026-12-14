@@ -34,6 +34,14 @@ String getCurTime() {
       .substring(0, 19);
 }
 
+/// 毫秒精度当前时间，用于收藏时间戳避免同秒删除墓碑误杀重收藏。
+String getCurTimeMillis() {
+  return DateTime.now()
+      .toIso8601String()
+      .replaceFirst("T", " ")
+      .substring(0, 23);
+}
+
 final class FavoriteType {
   final int key;
 
@@ -315,7 +323,6 @@ class FavoriteItemWithUpdateInfo extends FavoriteItem {
           tags: item.tags,
         );
 
-  @override
   String get description {
     var updateTime = this.updateTime ?? "Unknown";
     var sourceName = type.name;
@@ -379,19 +386,20 @@ List<String> _getTablesWithDB(Database db) {
 
 void _migrateFollowUpdatesFields(Database db, List<String> tables) {
   for (var table in tables) {
-    var columns = db.select('PRAGMA table_info("$table");');
+    final quoted = quoteSqlIdent(table);
+    var columns = db.select('PRAGMA table_info($quoted);');
     var columnNames = columns.map((e) => e["name"] as String).toList();
     if (!columnNames.contains("last_update_time")) {
       db.execute(
-          'ALTER TABLE "$table" ADD COLUMN last_update_time TEXT DEFAULT NULL;');
+          'ALTER TABLE $quoted ADD COLUMN last_update_time TEXT DEFAULT NULL;');
     }
     if (!columnNames.contains("has_new_update")) {
       db.execute(
-          'ALTER TABLE "$table" ADD COLUMN has_new_update INTEGER DEFAULT 0;');
+          'ALTER TABLE $quoted ADD COLUMN has_new_update INTEGER DEFAULT 0;');
     }
     if (!columnNames.contains("last_check_time")) {
       db.execute(
-          'ALTER TABLE "$table" ADD COLUMN last_check_time INTEGER DEFAULT NULL;');
+          'ALTER TABLE $quoted ADD COLUMN last_check_time INTEGER DEFAULT NULL;');
     }
   }
 }
@@ -421,7 +429,7 @@ void _checkAndCreate(Database db) {
   if (tables.isEmpty) return;
   var testTable = tables.first;
   var res = db.select("""
-    PRAGMA table_info("$testTable");
+    PRAGMA table_info(${quoteSqlIdent(testTable)});
   """);
   bool shouldUpdate = false;
   for (var row in res) {
@@ -432,11 +440,12 @@ void _checkAndCreate(Database db) {
   }
   if (shouldUpdate) {
     for (var table in tables) {
-      var tempName = "${table}_dw5d8g2_temp";
+      final quoted = quoteSqlIdent(table);
+      final tempName = quoteSqlIdent("${table}_dw5d8g2_temp");
       db.execute("""
-        CREATE TABLE "$tempName" AS SELECT * FROM "$table";
-        DROP TABLE "$table";
-        CREATE TABLE "$table" (
+        CREATE TABLE $tempName AS SELECT * FROM $quoted;
+        DROP TABLE $quoted;
+        CREATE TABLE $quoted (
           target text,
           name TEXT,
           author TEXT,
@@ -447,8 +456,8 @@ void _checkAndCreate(Database db) {
           display_order int,
           primary key (target, type)
         );
-        INSERT INTO "$table" SELECT * FROM "$tempName";
-        DROP TABLE "$tempName";
+        INSERT INTO $quoted SELECT * FROM $tempName;
+        DROP TABLE $tempName;
       """);
     }
   }
@@ -469,7 +478,7 @@ Map<String, dynamic> _readLocalFavoritesSnapshot(Database db) {
   final comics = <String, List<Map<String, dynamic>>>{};
   for (final folder in folders) {
     comics[folder] = db
-        .select('select * from "$folder";')
+        .select('select * from ${quoteSqlIdent(folder)};')
         .map(_rowToMap)
         .toList(growable: true);
   }
@@ -491,24 +500,29 @@ Future<void> _updateReadRows(
 ) {
   return DatabaseGateway.instance.isolateOp(path, (db) {
     db.execute("BEGIN TRANSACTION;");
-    for (final update in updates) {
-      final folder = update['folder'] as String;
-      final order = update['order'] as int?;
-      if (order == null) {
-        db.execute("""
-          UPDATE "$folder"
-          SET time = ?
-          WHERE target == ?;
-        """, [update['time'], update['target']]);
-      } else {
-        db.execute("""
-          UPDATE "$folder"
-          SET display_order = ?, time = ?
-          WHERE target == ?;
-        """, [order, update['time'], update['target']]);
+    try {
+      for (final update in updates) {
+        final folder = quoteSqlIdent(update['folder'] as String);
+        final order = update['order'] as int?;
+        if (order == null) {
+          db.execute("""
+            UPDATE $folder
+            SET time = ?
+            WHERE target == ?;
+          """, [update['time'], update['target']]);
+        } else {
+          db.execute("""
+            UPDATE $folder
+            SET display_order = ?, time = ?
+            WHERE target == ?;
+          """, [order, update['time'], update['target']]);
+        }
       }
+      db.execute("COMMIT;");
+    } catch (_) {
+      db.execute("ROLLBACK;");
+      rethrow;
     }
-    db.execute("COMMIT;");
   });
 }
 
@@ -607,6 +621,15 @@ class LocalFavoritesManager {
 
   Future<void> saveData() async {
     Webdav.scheduleAutoUpload();
+  }
+
+  /// 等待并排空所有串行后台写入队列，供导入/替换数据库前保证落盘完成。
+  Future<void> flushPendingWrites() async {
+    try {
+      await _lastWrite;
+    } catch (_) {
+      // 后台写失败已由 _runBackground 记录日志，这里不阻断导入流程。
+    }
   }
 
   /// 查询当前本地收藏墓碑总数，供防空库误上传保护使用。
@@ -846,8 +869,9 @@ class LocalFavoritesManager {
     }
     _runBackground(
       DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+        final quotedFolder = quoteSqlIdent(folder);
         db.execute("""
-          update "$folder"
+          update $quotedFolder
           set tags = ? || tags
           where target == ?
         """, [prefix, target]);
@@ -905,7 +929,7 @@ class LocalFavoritesManager {
     _runBackground(
       DatabaseGateway.instance.isolateOp(_dbPath, (db) {
         db.execute("""
-          create table "$name"(
+          create table ${quoteSqlIdent(name)}(
             target text,
             name TEXT,
             author TEXT,
@@ -963,6 +987,7 @@ class LocalFavoritesManager {
         (appdata.settings[53] == "0"
             ? maxValue(folder) + 1
             : minValue(folder) - 1);
+    // 精确到毫秒的时间戳，避免同秒「先删后重加」被旧墓碑误杀
     final row = <String, dynamic>{
       'target': comic.target,
       'name': comic.name,
@@ -970,13 +995,14 @@ class LocalFavoritesManager {
       'type': comic.type.key,
       'tags': comic.tags.join(','),
       'cover_path': comic.coverPath,
-      'time': comic.time,
+      'time': getCurTimeMillis(),
       'last_update_time': null,
       'has_new_update': 0,
       'last_check_time': null,
       'display_order': displayOrder,
     };
     rows.add(row);
+    final quotedFolder = quoteSqlIdent(folder);
     final values = <Object?>[
       row['target'],
       row['name'],
@@ -990,18 +1016,27 @@ class LocalFavoritesManager {
     _runBackground(
       DatabaseGateway.instance.isolateOp(_dbPath, (db) {
         ensureFavoriteTombstoneTables(db);
-        db.execute("""
-          insert into "$folder" (target, name, author, type, tags, cover_path, time, display_order)
-          values (?, ?, ?, ?, ?, ?, ?, ?);
-        """, values);
-        db.execute(
-          'delete from favorite_tombstones where folder = ? and target = ? and type = ?;',
-          [folder, row['target'], row['type'].toString()],
-        );
-        db.execute(
-          'delete from folder_tombstones where folder = ?;',
-          [folder],
-        );
+        db.execute("BEGIN TRANSACTION;");
+        try {
+          db.execute("""
+            insert into $quotedFolder (target, name, author, type, tags, cover_path, time, display_order)
+            values (?, ?, ?, ?, ?, ?, ?, ?);
+          """, values);
+          // 清除同秒或更早的条目墓碑/文件夹墓碑，确保重收藏不被旧墓碑删除
+          final nowMs = DateTime.now().millisecondsSinceEpoch;
+          db.execute(
+            'delete from favorite_tombstones where folder = ? and target = ? and type = ? and deleted_at <= ?;',
+            [folder, row['target'], row['type'].toString(), nowMs + 1000],
+          );
+          db.execute(
+            'delete from folder_tombstones where folder = ? and deleted_at <= ?;',
+            [folder, nowMs + 1000],
+          );
+          db.execute("COMMIT;");
+        } catch (_) {
+          db.execute("ROLLBACK;");
+          rethrow;
+        }
       }),
       upload: true,
     );
@@ -1063,19 +1098,27 @@ class LocalFavoritesManager {
     _folderNames.remove(name);
     _folderSync.removeWhere((row) => row['folder_name'] == name);
     final deletedAt = DateTime.now().millisecondsSinceEpoch;
+    final quotedFolder = quoteSqlIdent(name);
     _runBackground(
       DatabaseGateway.instance.isolateOp(_dbPath, (db) {
         ensureFavoriteTombstoneTables(db);
-        db.execute("""
-          delete from folder_sync where folder_name == ?;
-        """, [name]);
-        db.execute("""
-          drop table if exists "$name";
-        """);
-        db.execute("""
-          insert or replace into folder_tombstones (folder, deleted_at)
-          values (?, ?);
-        """, [name, deletedAt]);
+        db.execute("BEGIN TRANSACTION;");
+        try {
+          db.execute("""
+            delete from folder_sync where folder_name == ?;
+          """, [name]);
+          db.execute("""
+            drop table if exists $quotedFolder;
+          """);
+          db.execute("""
+            insert or replace into folder_tombstones (folder, deleted_at)
+            values (?, ?);
+          """, [name, deletedAt]);
+          db.execute("COMMIT;");
+        } catch (_) {
+          db.execute("ROLLBACK;");
+          rethrow;
+        }
       }),
       upload: true,
     );
@@ -1101,18 +1144,26 @@ class LocalFavoritesManager {
     rows.removeWhere(
         (row) => row['target'] == target && keys.contains(row['type']));
     final deletedAt = DateTime.now().millisecondsSinceEpoch;
+    final quotedFolder = quoteSqlIdent(folder);
     _runBackground(
       DatabaseGateway.instance.isolateOp(_dbPath, (db) {
         ensureFavoriteTombstoneTables(db);
-        db.execute("""
-          delete from "$folder"
-          where target == ? and type in (${List.filled(keys.length, '?').join(',')});
-        """, [target, ...keys]);
-        for (final key in keys) {
+        db.execute("BEGIN TRANSACTION;");
+        try {
           db.execute("""
-            insert or replace into favorite_tombstones (folder, target, type, deleted_at)
-            values (?, ?, ?, ?);
-          """, [folder, target, key.toString(), deletedAt]);
+            delete from $quotedFolder
+            where target == ? and type in (${List.filled(keys.length, '?').join(',')});
+          """, [target, ...keys]);
+          for (final key in keys) {
+            db.execute("""
+              insert or replace into favorite_tombstones (folder, target, type, deleted_at)
+              values (?, ?, ?, ?);
+            """, [folder, target, key.toString(), deletedAt]);
+          }
+          db.execute("COMMIT;");
+        } catch (_) {
+          db.execute("ROLLBACK;");
+          rethrow;
         }
       }),
       upload: true,
@@ -1163,9 +1214,21 @@ class LocalFavoritesManager {
       throw Exception("Failed to reorder: folder not found");
     }
     _modifiedAfterLastCache = true;
+    // 保留旧的更新信息列，避免重排后丢失 last_update_time / has_new_update / last_check_time
+    final oldRows = _comics[folder] ?? <Map<String, dynamic>>[];
+    Map<String, dynamic>? findOld(FavoriteItem comic) {
+      for (final old in oldRows) {
+        if (old['target'] == comic.target && old['type'] == comic.type.key) {
+          return old;
+        }
+      }
+      return null;
+    }
+
     final newRows = <Map<String, dynamic>>[];
     for (int i = 0; i < newFolder.length; i++) {
       final comic = newFolder[i];
+      final old = findOld(comic);
       newRows.add({
         'target': comic.target,
         'name': comic.name,
@@ -1174,9 +1237,9 @@ class LocalFavoritesManager {
         'tags': comic.tags.join(','),
         'cover_path': comic.coverPath,
         'time': comic.time,
-        'last_update_time': null,
-        'has_new_update': 0,
-        'last_check_time': null,
+        'last_update_time': old?['last_update_time'],
+        'has_new_update': old?['has_new_update'] ?? 0,
+        'last_check_time': old?['last_check_time'],
         'display_order': i,
       });
     }
@@ -1189,8 +1252,9 @@ class LocalFavoritesManager {
           db.execute('DELETE FROM $quoted;');
           final stmt = db.prepare('''
             INSERT OR REPLACE INTO $quoted
-              (target, name, author, type, tags, cover_path, time, display_order)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+              (target, name, author, type, tags, cover_path, time,
+               last_update_time, has_new_update, last_check_time, display_order)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
           ''');
           try {
             for (final row in newRows) {
@@ -1202,6 +1266,9 @@ class LocalFavoritesManager {
                 row['tags'],
                 row['cover_path'],
                 row['time'],
+                row['last_update_time'],
+                row['has_new_update'],
+                row['last_check_time'],
                 row['display_order'],
               ]);
             }
@@ -1223,9 +1290,6 @@ class LocalFavoritesManager {
     if (folderNames.contains(after)) {
       throw "Name already exists!";
     }
-    if (after.contains('"')) {
-      throw "Invalid name";
-    }
     if (!_comics.containsKey(before)) {
       throw Exception("Table '$before' does not exist");
     }
@@ -1242,18 +1306,27 @@ class LocalFavoritesManager {
         row['folder_name'] = after;
       }
     }
+    final quotedBefore = quoteSqlIdent(before);
+    final quotedAfter = quoteSqlIdent(after);
     _runBackground(
       DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-        db.execute("""
-          ALTER TABLE "$before"
-          RENAME TO "$after";
-        """);
-        if (hasFolderSync) {
+        db.execute("BEGIN TRANSACTION;");
+        try {
           db.execute("""
-            UPDATE folder_sync
-            set folder_name = ?
-            where folder_name == ?
-          """, [after, before]);
+            ALTER TABLE $quotedBefore
+            RENAME TO $quotedAfter;
+          """);
+          if (hasFolderSync) {
+            db.execute("""
+              UPDATE folder_sync
+              set folder_name = ?
+              where folder_name == ?
+            """, [after, before]);
+          }
+          db.execute("COMMIT;");
+        } catch (_) {
+          db.execute("ROLLBACK;");
+          rethrow;
         }
       }),
       upload: true,
@@ -1402,9 +1475,10 @@ class LocalFavoritesManager {
     for (final row in _comics[folder] ?? <Map<String, dynamic>>[]) {
       if (row['target'] == target) row['tags'] = value;
     }
+    final quotedFolder = quoteSqlIdent(folder);
     _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
       db.execute("""
-        update "$folder"
+        update $quotedFolder
         set tags = ?
         where target == ?;
       """, [value, target]);
@@ -1451,9 +1525,10 @@ class LocalFavoritesManager {
         row['tags'] = values[3];
       }
     }
+    final quotedFolder = quoteSqlIdent(folder);
     _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
       db.execute("""
-        update "$folder"
+        update $quotedFolder
         set name = ?, author = ?, cover_path = ?, tags = ?
         where target == ? and type == ?;
       """, values);
@@ -1502,9 +1577,10 @@ class LocalFavoritesManager {
         row['has_new_update'] = 0;
       }
     }
+    final quotedFolder = quoteSqlIdent(folder);
     _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
       db.execute("""
-        update "$folder"
+        update $quotedFolder
         set has_new_update = 0
         where target == ? and type == ?;
       """, [id, typeKey]);
@@ -1531,9 +1607,10 @@ class LocalFavoritesManager {
     row['last_update_time'] = updateTime;
     row['has_new_update'] = hasNewUpdate ? 1 : 0;
     row['last_check_time'] = checkTime;
+    final quotedFolder = quoteSqlIdent(folder);
     _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
       db.execute("""
-        update "$folder"
+        update $quotedFolder
         set last_update_time = ?, has_new_update = ?, last_check_time = ?
         where target == ? and type == ?;
       """, [updateTime, hasNewUpdate ? 1 : 0, checkTime, target, typeKey]);
@@ -1552,9 +1629,10 @@ class LocalFavoritesManager {
         row['last_check_time'] = checkTime;
       }
     }
+    final quotedFolder = quoteSqlIdent(folder);
     _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
       db.execute("""
-        update "$folder"
+        update $quotedFolder
         set last_check_time = ?
         where target == ? and type == ?;
       """, [checkTime, target, typeKey]);

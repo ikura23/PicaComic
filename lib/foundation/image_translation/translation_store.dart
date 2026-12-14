@@ -162,8 +162,8 @@ class TranslationStore with ChangeNotifier {
   /// one without dropping local rows — the WebDAV/backup import path. A device
   /// that translated chapters 1-5 and one that did 6-10 end up with all ten, and
   /// where both hold the same page the local row wins (INSERT OR IGNORE). The
-  /// source is opened read-only and disposed before returning. Tolerates a
-  /// foreign/absent file: an incompatible table simply merges nothing.
+  /// source is opened read-only and disposed before returning. A damaged or
+  /// foreign database is reported by throwing so the caller can quarantine it.
   Future<int> mergeFrom(String sourcePath) async {
     if (!isInitialized) {
       throw StateError("TranslationStore is not initialized; cannot merge");
@@ -181,6 +181,7 @@ class TranslationStore with ChangeNotifier {
       await _refreshSnapshot();
     } catch (e, s) {
       Log.error("TranslationStore", "merge failed: $e\n$s");
+      rethrow;
     }
     if ((merged > 0 || pageCountsChanged) && isInitialized) _notifyChanged();
     return merged;

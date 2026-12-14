@@ -192,14 +192,41 @@ bool _isArchiveImageName(String entryName) {
 }
 
 /// 去除 EhViewer 下载文件夹/文件常见的前导数字编号前缀（如 `3456789-漫画标题` → `漫画标题`）。
-/// 若裁剪后名称为空则原样保留，避免把纯数字文件夹裁空。
+///
+/// 覆盖 `gid-token`、括号编号、`#` 编号、数字 + 分隔符、5 位及以上数字 + 空格等格式，
+/// 并通过循环剥离支持多层组合（最多 4 层）。纯数字名称原样返回，避免把纯数字文件夹裁空；
+/// 同时要求 >=5 位纯数字 + 纯空格才剥离，防止误伤 `1984 George Orwell` 这类年份标题。
 String stripLeadingNumericId(String rawName) {
   final trimmed = rawName.trim();
   if (trimmed.isEmpty) return trimmed;
-  final stripped = trimmed
-      .replaceFirst(RegExp(r'^\s*\d{4,}\s*[-_]\s*'), '')
-      .trim();
-  return stripped.isNotEmpty ? stripped : trimmed;
+
+  // 各格式的前导编号模式，顺序由具体到宽松，逐轮循环剥离
+  final patterns = <RegExp>[
+    // EhViewer gid-token 前缀：`1234567-abcdef0123-标题`
+    RegExp(r'^\s*\d{4,}\s*[-_]\s*[0-9a-fA-F]{6,12}\s*[-_\s]+\s*'),
+    // 括号/方括号包裹 4 位及以上纯数字：`[12345] 标题`、`（12345）标题`
+    RegExp(r'^\s*[\[\(【（]\s*#?\d{4,}\s*[\]\)】）]\s*[-_.:：—–、\s]*'),
+    // `#` 编号前缀：`#123456 标题`
+    RegExp(r'^\s*#\d{4,}\s*[-_.:：—–、\s]+'),
+    // 4 位及以上纯数字 + 明确分隔符：`1234567-标题`、`1234567. 标题`
+    RegExp(r'^\s*\d{4,}\s*[-_.:：—–、]\s*'),
+    // 5 位及以上纯数字 + 纯空格：`1234567 标题`（避免误伤 4 位年份标题）
+    RegExp(r'^\s*\d{5,}\s+'),
+  ];
+
+  var current = trimmed;
+  for (var round = 0; round < 4; round++) {
+    var changed = false;
+    for (final pattern in patterns) {
+      final next = current.replaceFirst(pattern, '').trim();
+      if (next != current && next.isNotEmpty) {
+        current = next;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return current.isNotEmpty ? current : trimmed;
 }
 
 /// 移植 EhViewer 清洗书名逻辑：去除前导编号与常见汉化组/展会方括号前缀，便于标题搜索匹配。
@@ -211,8 +238,7 @@ String cleanLocalComicTitleForSearch(String rawTitle) {
     }
   }
   String stripPrefixes(String s) {
-    var out = s.trim();
-    out = out.replaceFirst(RegExp(r'^\s*\d{4,}\s*[-_]\s*'), '');
+    var out = stripLeadingNumericId(s);
     out = out.replaceFirst(
       RegExp(
         r'^\s*(?:jm|nh|eh|pica)\s*[-_#]?\s*\d+\s*[-_\s]*',
@@ -781,7 +807,7 @@ ProbedLocalArchive? probeLocalComicArchiveSync(
 
   final fileTitle = stripLeadingNumericId(p.basenameWithoutExtension(archivePath));
   final displayTitle = (comicInfo != null && comicInfo.title.isNotEmpty)
-      ? comicInfo.title
+      ? stripLeadingNumericId(comicInfo.title)
       : fileTitle;
 
   return ProbedLocalArchive(
@@ -1267,10 +1293,15 @@ class LocalComicSourceEnricher {
     ({String gid, String token})? ehViewerHint,
   }) async {
     final cleanTitle = stripLeadingNumericId(rawTitle);
+    final cleanComicInfoTitle = comicInfo != null && comicInfo.title.isNotEmpty
+        ? stripLeadingNumericId(comicInfo.title)
+        : '';
     // 先保留本地解析到的 ComicInfo 元数据作为保底
     final localFallback = comicInfo != null
         ? LocalComicMetadata(
-            title: comicInfo.title.isNotEmpty ? comicInfo.title : cleanTitle,
+            title: cleanComicInfoTitle.isNotEmpty
+                ? cleanComicInfoTitle
+                : cleanTitle,
             author: comicInfo.author,
             summary: comicInfo.summary,
             tags: comicInfo.tags,
@@ -1380,7 +1411,7 @@ class LocalComicSourceEnricher {
     }
 
     final basic = LocalComicMetadata(
-      title: candidate.comic.title,
+      title: stripLeadingNumericId(candidate.comic.title),
       author: candidate.comic.subTitle,
       summary: candidate.comic.description,
       tags: candidate.comic.tags,
@@ -1408,7 +1439,7 @@ class LocalComicSourceEnricher {
       }
     }
     return LocalComicMetadata(
-      title: info.title,
+      title: stripLeadingNumericId(info.title),
       author: info.subTitle ?? '',
       summary: info.description ?? '',
       tags: flatTags,

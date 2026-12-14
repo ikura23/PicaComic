@@ -596,12 +596,10 @@ class _HistoryPageState extends State<HistoryPage> {
                 ? comics_[i].cover
                 : getJmCoverUrl(comics_[i].target));
         final comic = ComicItemBrief(
-          comics_[i].title,
+          appdata.history.formatHistoryDisplayTitle(comics_[i]),
           comics_[i].subtitle,
           0,
-          comics_[i].cover != ""
-              ? comics_[i].cover
-              : getJmCoverUrl(comics_[i].target),
+          cover,
           comics_[i].target,
           [],
         );
@@ -749,7 +747,7 @@ class _LocalHistoryComicTile extends ComicTile {
       );
 
   @override
-  String get title => history.title;
+  String get title => appdata.history.formatHistoryDisplayTitle(history);
 
   @override
   String get subTitle =>

@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/network/webdav.dart';
 
 /// 动图倍速可选挡位（与 EhViewer 习惯对齐，覆盖慢放与高速）。
 const List<double> kAnimatedSpeedOptions = [
@@ -169,6 +170,20 @@ class AnimatedPlaybackClock {
     _speed = value.clamp(0.1, 8.0);
   }
 
+  /// 切换倍速时调用：更新速度并清空时间余额、重锚 VSync 基准点。
+  ///
+  /// 保留 [speed] setter 的原有语义（不清空余额），由播放组件在用户切换倍速时
+  /// 显式调用本方法，避免高倍速切低倍速的惯性连跳与低倍速切高倍速的残余等待。
+  void onSpeedChanged(double value) {
+    _speed = value.clamp(0.1, 8.0);
+    _accumulatedMs = 0;
+    resetClockAnchor();
+  }
+
+  /// 当前累计的媒体时间余额（毫秒），仅供测试与诊断使用。
+  @visibleForTesting
+  double get accumulatedMs => _accumulatedMs;
+
   /// 暂停或切离屏幕后重置基准时间戳，避免恢复时产生大跳变。
   void resetClockAnchor() {
     _lastVsyncTimestamp = null;
@@ -255,10 +270,20 @@ class AnimatedPlaybackSpeedController {
         await File(
           '${directory.path}/animated_loop.txt',
         ).writeAsString(mode.name);
+        _scheduleSyncUpload();
       } on FileSystemException {
         debugPrint('动图循环方式保存失败');
       }
     });
+  }
+
+  /// 写盘成功后触发 WebDAV 防抖上传；单测未初始化配置时静默无副作用。
+  void _scheduleSyncUpload() {
+    try {
+      Webdav.scheduleAutoUpload();
+    } catch (_) {
+      // 单元测试或未初始化 WebDAV 时安全忽略
+    }
   }
 
   Future<void> _saving = Future.value();
@@ -313,6 +338,7 @@ class AnimatedPlaybackSpeedController {
         try {
           await file.parent.create(recursive: true);
           await file.writeAsString(clamped.toString());
+          _scheduleSyncUpload();
         } on FileSystemException {
           debugPrint('动图倍速保存失败');
         }
@@ -414,6 +440,10 @@ class AcceleratedMultiFrameImageStreamCompleter extends ImageStreamCompleter {
   int? _frameLimit;
   int _framesDecoded = 0;
   bool _disposed = false;
+  bool _finished = false;
+
+  /// 是否已经播放到末帧（循环次数耗尽或单次播放结束）。
+  bool get isFinished => _finished;
 
   void _stopVsync() {
     final id = _vsyncId;
@@ -431,7 +461,24 @@ class AcceleratedMultiFrameImageStreamCompleter extends ImageStreamCompleter {
 
   void _onSpeedChanged() {
     if (_disposed) return;
-    _clock.speed = AnimatedPlaybackSpeedController.instance.speedNotifier.value;
+    final newSpeed = AnimatedPlaybackSpeedController.instance.speedNotifier.value;
+    // 更新倍速并将积压余额限制在当前帧时长内，避免高倍速切低倍速惯性连跳，
+    // 同时保留当前帧已播进度，不因减速误偷跑一帧，加速时在下一 VSync 立即生效。
+    _clock.speed = newSpeed;
+    if (_currentFrameDurationMs > 0) {
+      _clock.limitLag(_currentFrameDurationMs);
+    }
+    if (!_started ||
+        !animatedPlaybackActive.value ||
+        !hasListeners ||
+        _disposed ||
+        _finished) {
+      return;
+    }
+    if (_ready.isEmpty && _canDecode) {
+      unawaited(_prefetchNextFrame());
+    }
+    _ensureVsyncRunning();
   }
 
   Future<void> _handleCodecReady(ui.Codec codec) async {
@@ -575,6 +622,10 @@ class AcceleratedMultiFrameImageStreamCompleter extends ImageStreamCompleter {
     if (_ready.isEmpty) _clock.limitLag(duration + 250);
     if (selected != null) _emitFrame(selected);
     if (_disposed || !hasListeners) return;
+    if (_ready.isEmpty && !_canDecode && !_isDecodingNext && _codec != null) {
+      _finished = true;
+      return;
+    }
     if (_ready.length < _capacity && _canDecode) {
       unawaited(_prefetchNextFrame());
     }

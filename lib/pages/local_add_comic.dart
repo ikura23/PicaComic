@@ -629,9 +629,7 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
             itemBuilder: (context, comic) {
               final meta = comic.metadata ??
                   LocalComicMetadataStore.instance.getSync(comic.path);
-              final displayTitle = (meta != null && meta.title.isNotEmpty)
-                  ? meta.title
-                  : stripLeadingNumericId(comic.title);
+              final displayTitle = resolveLocalDisplayTitle(comic.title, meta);
               final pageText = _localChaptersPages(
                 comic.chapters.length,
                 comic.totalPages,
@@ -787,6 +785,12 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
     }
     final meta =
         comic.metadata ?? LocalComicMetadataStore.instance.getSync(comic.path);
+    // 清洗后的展示标题也应可被搜索命中（不改变任何原始数据）
+    if (resolveLocalDisplayTitle(comic.title, meta)
+        .toLowerCase()
+        .contains(keyword)) {
+      return true;
+    }
     if (meta != null) {
       if (meta.title.toLowerCase().contains(keyword) ||
           meta.author.toLowerCase().contains(keyword) ||
@@ -1002,7 +1006,9 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
   _SelectedMetadata _selectedMetadata() {
     final folder = _selectedFolder;
     return _SelectedMetadata(
-      title: folder?.name ?? "漫画库".tl,
+      title: folder == null
+          ? "漫画库".tl
+          : stripLeadingNumericId(folder.name),
       subtitle: folder == null
           ? "还没有漫画文件夹".tl
           : _controller.errorFor(folder.id) != null
@@ -1186,9 +1192,9 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
           title: Text("移除文件夹".tl),
           content: Text(
             isManagedCopy
-                ? '要移除“${folder.name}”吗？该文件夹是复制到本地存储目录中的副本，移除后将同时删除这些文件。'
+                ? '要移除“${stripLeadingNumericId(folder.name)}”吗？该文件夹是复制到本地存储目录中的副本，移除后将同时删除这些文件。'
                     .tl
-                : '要从本地页面移除“${folder.name}”吗？不会删除磁盘上的文件。'.tl,
+                : '要从本地页面移除“${stripLeadingNumericId(folder.name)}”吗？不会删除磁盘上的文件。'.tl,
           ),
           actions: [
             TextButton(
@@ -1374,7 +1380,7 @@ class _LocalSidebar extends StatelessWidget {
                 else
                   for (final folder in folders) ...[
                     _SidebarItem(
-                      label: folder.name,
+                      label: resolveLocalFolderDisplayName(folder),
                       icon: Icons.folder_outlined,
                       selected: selectedShelfKey == "folder:${folder.id}",
                       count: folderCounts[folder.id] ?? 0,
@@ -2116,8 +2122,9 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
       }
 
       // 第 3 级：未命中精准编号或精准接口拉取失败时，清洗书名并向所有已启用源搜索候选供点选
-      final candidates =
-          await LocalComicSourceEnricher.searchCandidates(widget.comic.title);
+      final candidates = await LocalComicSourceEnricher.searchCandidates(
+        resolveLocalDisplayTitle(widget.comic.title, widget.comic.metadata),
+      );
       if (!mounted) return;
       if (candidates.isEmpty) {
         showToast(
@@ -2256,7 +2263,7 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
     if (App.isFluent) {
       return fluent.ScaffoldPage(
         header: fluent.PageHeader(
-          title: Text(comic.title),
+          title: Text(resolveLocalDisplayTitle(comic.title, _meta)),
           leading: fluent.IconButton(
             icon: const Icon(fluent.FluentIcons.back),
             onPressed: () => Navigator.pop(context),
@@ -2324,9 +2331,7 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
           Padding(
             padding: const EdgeInsets.fromLTRB(0, 16, 0, 8),
             child: Text(
-              (_meta != null && _meta!.title.isNotEmpty)
-                  ? _meta!.title
-                  : comic.title,
+              resolveLocalDisplayTitle(comic.title, _meta),
               style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
@@ -2585,6 +2590,25 @@ class LocalLibraryComic {
       chapters.fold<int>(0, (count, chapter) => count + chapter.pageCount);
 }
 
+/// 解析本地漫画的展示标题：优先清洗元数据标题，其次清洗回退标题。
+///
+/// 仅用于界面展示与历史/阅读标题，绝不改动物理路径、`metadata.title` 原件
+/// 或 `detectComicSourceFromHints` 传入的原始文件名。
+String resolveLocalDisplayTitle(
+  String fallbackTitle, [
+  LocalComicMetadata? meta,
+]) {
+  if (meta != null && meta.title.trim().isNotEmpty) {
+    return stripLeadingNumericId(meta.title);
+  }
+  return stripLeadingNumericId(fallbackTitle);
+}
+
+/// 收藏夹/书库文件夹的展示名称：仅清洗前导编号，绝不改动 [LocalComicFolderEntry.path]。
+String resolveLocalFolderDisplayName(LocalComicFolderEntry folder) {
+  return stripLeadingNumericId(folder.name);
+}
+
 class LocalLibraryChapter {
   const LocalLibraryChapter({
     required this.id,
@@ -2607,10 +2631,7 @@ class LocalComicHistoryEntry with HistoryMixin {
   final LocalLibraryComic comic;
 
   @override
-  String get title =>
-      (comic.metadata != null && comic.metadata!.title.isNotEmpty)
-          ? comic.metadata!.title
-          : comic.title;
+  String get title => resolveLocalDisplayTitle(comic.title, comic.metadata);
 
   @override
   String? get subTitle {
@@ -2698,7 +2719,7 @@ class LocalFolderReadingData extends ReadingData {
   final Map<String, String> _eps;
 
   @override
-  String get title => comic.title;
+  String get title => resolveLocalDisplayTitle(comic.title, comic.metadata);
 
   @override
   String get id => comic.path;
@@ -2761,7 +2782,7 @@ class LocalArchiveReadingData extends ReadingData {
   final Map<String, String> _eps;
 
   @override
-  String get title => comic.title;
+  String get title => resolveLocalDisplayTitle(comic.title, comic.metadata);
 
   @override
   String get id => comic.path;
@@ -3077,9 +3098,11 @@ class LocalLibraryController extends ChangeNotifier {
     var meta = LocalComicMetadataStore.instance.getSync(archiveFile.path);
     if (meta == null && (probed.comicInfo != null || probed.ehViewerHint != null)) {
       meta = LocalComicMetadata(
-        title: probed.comicInfo?.title.isNotEmpty == true
-            ? probed.comicInfo!.title
-            : probed.displayTitle,
+        title: stripLeadingNumericId(
+          probed.comicInfo?.title.isNotEmpty == true
+              ? probed.comicInfo!.title
+              : probed.displayTitle,
+        ),
         author: probed.comicInfo?.author ?? '',
         summary: probed.comicInfo?.summary ?? '',
         tags: probed.comicInfo?.tags ?? const [],
@@ -3110,9 +3133,7 @@ class LocalLibraryController extends ChangeNotifier {
     final stat = await archiveFile.stat();
     return LocalLibraryComic(
       folderId: folderId,
-      title: (meta != null && meta.title.isNotEmpty)
-          ? meta.title
-          : probed.displayTitle,
+      title: resolveLocalDisplayTitle(probed.displayTitle, meta),
       path: archiveFile.path,
       coverPath: coverCachePath,
       modifiedAt: stat.modified,
@@ -3216,7 +3237,9 @@ class LocalLibraryController extends ChangeNotifier {
     if (meta == null && (xmlInfo != null || ehHint != null)) {
       if (xmlInfo != null) {
         meta = LocalComicMetadata(
-          title: xmlInfo.title.isNotEmpty ? xmlInfo.title : cleanDirTitle,
+          title: stripLeadingNumericId(
+            xmlInfo.title.isNotEmpty ? xmlInfo.title : cleanDirTitle,
+          ),
           author: xmlInfo.author,
           summary: xmlInfo.summary,
           tags: xmlInfo.tags,
@@ -3249,7 +3272,7 @@ class LocalLibraryController extends ChangeNotifier {
     }
 
     final resolvedTitle = (meta != null && meta.title.isNotEmpty)
-        ? meta.title
+        ? stripLeadingNumericId(meta.title)
         : (titleOverride != null && titleOverride.trim().isNotEmpty
             ? stripLeadingNumericId(titleOverride)
             : cleanDirTitle);

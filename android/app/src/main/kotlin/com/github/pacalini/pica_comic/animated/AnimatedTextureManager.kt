@@ -225,8 +225,21 @@ internal class AnimatedTextureClock(
         if (accumulatedMs < currentFrameMs) return null
 
         val frameMs = currentFrameMs.coerceAtLeast(10)
-        // 仅丢弃队列里已经解好的过期现成帧，绝不请求解码器现场补解
-        return ((accumulatedMs - frameMs) / frameMs).toInt().coerceIn(0, 3)
+        // 仅丢弃队列里已经解好的过期现成帧，绝不请求解码器现场补解；
+        // 上限放宽至 5，更好支撑 3.0x 倍速追帧。
+        return ((accumulatedMs - frameMs) / frameMs).toInt().coerceIn(0, 5)
+    }
+
+    /**
+     * 切换播放倍速：更新速度并清空时间余额、重锚 VSync 基准点。
+     *
+     * 清空余额可防止高倍速切低倍速时的惯性连跳，重锚可防止低倍速切高倍速
+     * 被旧帧残余等待拖慢，确保新的倍速在下一帧（1~8ms）内立刻生效。
+     */
+    fun onSpeedChanged(newSpeed: Double) {
+        speed = newSpeed.coerceIn(0.25, 3.0)
+        accumulatedMs = 0.0
+        resetAnchor()
     }
 
     /** 确实拿到新帧后，才扣掉这一帧占用的显示时长。 */
@@ -558,12 +571,19 @@ internal class AnimatedTextureSession(
         runOnMain {
             if (disposed) return@runOnMain
 
-            if (speed != null) clock.speed = speed
+            val oldSpeed = clock.speed
+            val oldPlaying = this.playing
+            val oldLoopMode = clock.loopMode
+
+            val speedChanged = speed != null && kotlin.math.abs(speed - oldSpeed) > 1e-4
+            val playingChanged = playing != null && playing != oldPlaying
+            val loopChanged = loopMode != null && loopMode != oldLoopMode
+
             if (loopMode != null) clock.loopMode = loopMode
 
-            if (playing != null && playing != this.playing) {
-                this.playing = playing
-                if (playing) {
+            if (playingChanged) {
+                this.playing = playing!!
+                if (this.playing) {
                     clock.resetAnchor()
                     startVsync()
                 } else {
@@ -572,21 +592,67 @@ internal class AnimatedTextureSession(
                 }
             }
 
-            // 立刻同步到 C++：暂停时后台预解码线程休眠省电，恢复时瞬间唤醒
-            val currentPlaying = this.playing
-            val allowLoop = clock.allowLoopNext()
-            lastSyncedAllowLoop = allowLoop
-            serialQueue.post {
-                if (!disposed) {
-                    try {
-                        NativeAnimatedDecoder.nativeSetPlaybackControl(
-                            handle,
-                            currentPlaying,
-                            allowLoop,
-                        )
-                    } catch (_: Throwable) {
-                        // 句柄可能已失效，忽略
+            // 仅当播放/循环状态变化时才派发 nativeSetPlaybackControl，
+            // 避免切倍速时往串行队列塞冗余控制任务造成阻塞。
+            if (playingChanged || loopChanged) {
+                val currentPlaying = this.playing
+                val allowLoop = clock.allowLoopNext()
+                lastSyncedAllowLoop = allowLoop
+                serialQueue.post {
+                    if (!disposed) {
+                        try {
+                            NativeAnimatedDecoder.nativeSetPlaybackControl(
+                                handle,
+                                currentPlaying,
+                                allowLoop,
+                            )
+                        } catch (_: Throwable) {
+                            // 句柄可能已失效，忽略
+                        }
                     }
+                }
+            }
+
+            if (speedChanged) {
+                val spedUp = speed!! > oldSpeed
+                // 切倍速：清余额并重锚；仅在加速时立刻推一帧让提速在 1~8ms 内肉眼生效，
+                // 减速时不额外跳帧，避免放慢瞬间反而快进。
+                clock.onSpeedChanged(speed)
+                if (spedUp && this.playing && surfaceReady && !clock.finished && !presentInFlight) {
+                    presentInFlight = true
+                    serialQueue.post {
+                        val outResult = IntArray(5)
+                        val ok = try {
+                            NativeAnimatedDecoder.nativePopAndPresent(handle, 0, outResult)
+                        } catch (_: Throwable) {
+                            false
+                        }
+                        val hasFrame = ok && outResult[4] != 0
+                        val nativeFinished = outResult[3] != 0
+                        runOnMain {
+                            if (disposed) {
+                                presentInFlight = false
+                                return@runOnMain
+                            }
+                            if (hasFrame) {
+                                clock.consumeCurrentFrame()
+                                clock.onAdvanceResult(
+                                    currentMs = outResult[0],
+                                    skippedMs = outResult[1],
+                                    wrapped = outResult[2] != 0,
+                                    nativeFinished = nativeFinished,
+                                )
+                            }
+                            presentInFlight = false
+                            if (playing && clock.finished) {
+                                stopVsync()
+                            }
+                        }
+                    }
+                }
+                // 确保 Choreographer VSync 回调处于激活状态（暂停/无 Surface/已结束时不误启动）
+                if (this.playing && surfaceReady && !clock.finished) {
+                    startVsync()
                 }
             }
         }

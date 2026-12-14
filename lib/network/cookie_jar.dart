@@ -149,25 +149,32 @@ class CookieJarSql {
 
 void _saveFromResponse(Database db, Uri uri, List<Cookie> cookies) {
   final current = _loadForRequest(db, uri);
-  for (final cookie in cookies) {
-    final currentCookie = current.firstWhereOrNull((element) =>
-        element.name == cookie.name &&
-        (cookie.path == null || cookie.path!.startsWith(element.path!)));
-    if (currentCookie != null) {
-      cookie.domain = currentCookie.domain;
+  db.execute('BEGIN TRANSACTION;');
+  try {
+    for (final cookie in cookies) {
+      final currentCookie = current.firstWhereOrNull((element) =>
+          element.name == cookie.name &&
+          (cookie.path == null || cookie.path!.startsWith(element.path!)));
+      if (currentCookie != null) {
+        cookie.domain = currentCookie.domain;
+      }
+      db.execute('''
+        INSERT OR REPLACE INTO cookies (name, value, domain, path, expires, secure, httpOnly)
+        VALUES (?, ?, ?, ?, ?, ?, ?);
+      ''', [
+        cookie.name,
+        cookie.value,
+        cookie.domain ?? uri.host,
+        cookie.path ?? '/',
+        cookie.expires?.millisecondsSinceEpoch,
+        cookie.secure ? 1 : 0,
+        cookie.httpOnly ? 1 : 0,
+      ]);
     }
-    db.execute('''
-      INSERT OR REPLACE INTO cookies (name, value, domain, path, expires, secure, httpOnly)
-      VALUES (?, ?, ?, ?, ?, ?, ?);
-    ''', [
-      cookie.name,
-      cookie.value,
-      cookie.domain ?? uri.host,
-      cookie.path ?? '/',
-      cookie.expires?.millisecondsSinceEpoch,
-      cookie.secure ? 1 : 0,
-      cookie.httpOnly ? 1 : 0,
-    ]);
+    db.execute('COMMIT;');
+  } catch (_) {
+    db.execute('ROLLBACK;');
+    rethrow;
   }
 }
 

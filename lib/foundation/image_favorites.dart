@@ -105,15 +105,25 @@ class ImageFavoriteManager {
     }
     final items = favorites.toList();
     if (items.isEmpty) return;
-    final keys = [
-      for (final favorite in items) [favorite.id, favorite.ep, favorite.page],
-    ];
+    final deletedAt = DateTime.now().millisecondsSinceEpoch;
     await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-      for (final key in keys) {
-        db.execute("""
-          delete from image_favorites
-          where id = ? and ep = ? and page = ?;
-        """, key);
+      ensureImageFavoriteTombstoneTable(db);
+      db.execute("BEGIN TRANSACTION;");
+      try {
+        for (final favorite in items) {
+          db.execute("""
+            delete from image_favorites
+            where id = ? and ep = ? and page = ?;
+          """, [favorite.id, favorite.ep, favorite.page]);
+          db.execute("""
+            insert or replace into image_favorite_tombstones (id, ep, page, deleted_at)
+            values (?, ?, ?, ?);
+          """, [favorite.id, favorite.ep, favorite.page, deletedAt]);
+        }
+        db.execute("COMMIT;");
+      } catch (_) {
+        db.execute("ROLLBACK;");
+        rethrow;
       }
     });
     final removed = items
@@ -121,7 +131,8 @@ class ImageFavoriteManager {
         .toSet();
     _cache.removeWhere((favorite) =>
         removed.contains((favorite.id, favorite.ep, favorite.page)));
-    Webdav.uploadData();
+    // 走统一防抖与 429 退避，避免绕过限流直调上传接口
+    Webdav.scheduleAutoUpload();
     Future.microtask(
         () => StateController.findOrNull(tag: "me_page")?.update());
   }

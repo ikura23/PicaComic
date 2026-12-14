@@ -16,6 +16,8 @@ import 'package:pica_comic/foundation/sync_merge.dart';
 import 'package:pica_comic/network/jm_network/jm_image.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
 import 'package:pica_comic/network/webdav.dart';
+import 'package:pica_comic/foundation/local_archive_service.dart';
+import 'package:pica_comic/pages/local_add_comic.dart' show isLocalHistoryEntry;
 import 'package:pica_comic/utils/android_widget.dart';
 import 'package:pica_comic/utils/ohos_widget.dart';
 import 'package:sqlite3/sqlite3.dart';
@@ -400,6 +402,14 @@ class HistoryManager {
     Webdav.scheduleAutoUpload();
   }
 
+  /// 历史记录的展示标题：本地漫画历史会清洗前导编号，在线漫画历史原样返回。
+  String formatHistoryDisplayTitle(History item) {
+    if (isLocalHistoryEntry(item)) {
+      return stripLeadingNumericId(item.title);
+    }
+    return item.title;
+  }
+
   /// 查询当前历史删除墓碑数量，供防空库误上传保护使用。
   Future<int> getTombstoneCount() async {
     if (!_ensureDbAvailable()) return 0;
@@ -461,9 +471,17 @@ class HistoryManager {
         final nextTags = existingTags.isEmpty && encodedTags.isNotEmpty
             ? encodedTags
             : existingTags;
+        // 本地历史存量洗白：同 target 的旧记录标题与新清洗标题不一致时同步更新
+        final existingTitle = (res.first['title'] ?? '').toString();
+        final newTitle = (item['title'] ?? '').toString();
+        final nextTitle = isLocalHistoryEntry(newItem) &&
+                newTitle.isNotEmpty &&
+                existingTitle != newTitle
+            ? newTitle
+            : existingTitle;
         db.execute(
-          "update history set time = ?, subtitle = ?, tags = ? where target == ?;",
-          [now, nextSub, nextTags, item['target']],
+          "update history set time = ?, subtitle = ?, tags = ?, title = ? where target == ?;",
+          [now, nextSub, nextTags, nextTitle, item['target']],
         );
       }
       db.execute("delete from history_tombstones where target == ?;", [item['target']]);
@@ -615,7 +633,7 @@ class HistoryManager {
       final history = histories[index];
       final fallbackCover = existingCovers[_ohosWidgetCoverCacheKey(history)];
       return <String, Object?>{
-        "title": history.title,
+        "title": formatHistoryDisplayTitle(history),
         "subtitle": history.subtitle,
         "cover": covers[index].isNotEmpty ? covers[index] : fallbackCover ?? '',
         "source": history.type.name,

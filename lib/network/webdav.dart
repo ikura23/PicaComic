@@ -397,17 +397,12 @@ class Webdav {
     var res = await _retryZone(Webdav.downloadData);
     await Future.delayed(const Duration(milliseconds: 50));
     if (!res) {
+      // 网络超时、断网、5xx 或 429 限流只提示失败，绝不静默永久关闭用户的自动同步开关。
       controller.close();
-      appdata.setAutoSync(false);
-      await appdata.writeImplicitData();
       showToast(
-        message: "下载数据失败, 已禁用同步".tl,
+        message: "下载数据失败, 请检查网络后重试".tl,
         trailing: Button.icon(
-          onPressed: () {
-            appdata.setAutoSync(true);
-            unawaited(appdata.writeImplicitData());
-            syncData();
-          },
+          onPressed: syncData,
           icon: const Icon(Icons.refresh),
         ),
       );

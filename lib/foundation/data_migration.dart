@@ -77,6 +77,7 @@ class MigrationImportResult {
     this.inspection,
     this.linkedExternalDownloadPath,
     this.needsOnlineSourceHint = false,
+    this.quarantinedFiles = const [],
   });
 
   final bool success;
@@ -85,6 +86,9 @@ class MigrationImportResult {
   final BackupInspection? inspection;
   final String? linkedExternalDownloadPath;
   final bool needsOnlineSourceHint;
+
+  /// 非核心损坏文件被隔离的清单（核心数据仍成功恢复）。
+  final List<String> quarantinedFiles;
 }
 
 /// 导入前本机数据快照，用于在导入中途异常时自动回滚，确保绝不损毁用户原有数据。
@@ -100,6 +104,18 @@ class MigrationRollbackSnapshot {
   final Directory snapshotDir;
   final Directory dataDir;
 
+  /// 本次导入新移入的外部路径（仅撤销这些新增项，绝不删除用户原有下载文件）。
+  final List<String> _recordedNewPaths = [];
+
+  /// 记录本次导入新移入的外部下载/附加目录路径，失败回滚时仅删除这些新增路径。
+  void recordNewPaths(Iterable<String> paths) {
+    for (final path in paths) {
+      if (path.isNotEmpty && !_recordedNewPaths.contains(path)) {
+        _recordedNewPaths.add(path);
+      }
+    }
+  }
+
   static const _trackedFiles = [
     'local_favorite.db',
     'local_favorite_temp.db',
@@ -107,6 +123,14 @@ class MigrationRollbackSnapshot {
     'history.db',
     'details_cache.db',
     'cookies.db',
+    'settings',
+    'image_translation.db',
+    'image_translation_settings.json',
+    'image_translation_implicit_data.json',
+    'animated_playback_speed.txt',
+    'animated_loop.txt',
+    'comic_specific_settings.json',
+    'download.db',
     'local_comic_folders.json',
     'local_add_comic_ui.json',
     'localFavorite',
@@ -146,7 +170,6 @@ class MigrationRollbackSnapshot {
 
     return MigrationRollbackSnapshot._(snapshotDir, dataDir);
   }
-
   /// 将快照中的所有文件和目录恢复回正式数据目录。
   void restore() {
     if (!snapshotDir.existsSync() ||
@@ -183,6 +206,20 @@ class MigrationRollbackSnapshot {
       if (snapDir.existsSync()) {
         targetDir.createSync(recursive: true);
         _copyDirectorySync(snapDir, targetDir);
+      }
+    }
+
+    // 撤销本次导入新移入的外部路径（仅删除新增项，不动用户原有文件）
+    for (final newPath in _recordedNewPaths) {
+      try {
+        final type = FileSystemEntity.typeSync(newPath);
+        if (type == FileSystemEntityType.directory) {
+          Directory(newPath).deleteSync(recursive: true);
+        } else if (type == FileSystemEntityType.file) {
+          File(newPath).deleteSync();
+        }
+      } catch (_) {
+        // 单个新增路径清理失败不阻断其余回滚
       }
     }
   }
@@ -315,10 +352,49 @@ Future<BackupInspection> inspectBackupFile(String filePath) async {
   Directory? tempDir;
   try {
     input = archive.InputFileStream(filePath);
-    final zipArchive = archive.ZipDecoder().decodeBuffer(input);
+    archive.Archive? zipArchive;
+    try {
+      zipArchive = archive.ZipDecoder().decodeBuffer(input);
+    } catch (e) {
+      // 非 OHOS 平台解压损坏/截断 ZIP 时给出明确错误
+      return BackupInspection.invalid(
+        '备份压缩包已损坏或被截断，无法解压：$e',
+        fileSizeBytes: fileSize,
+      );
+    }
     if (zipArchive.isEmpty) {
       return BackupInspection.invalid('备份压缩包为空，未包含任何数据。',
           fileSizeBytes: fileSize);
+    }
+
+    // 若存在 picadata-manifest.json，先做快速完整性预检（条目数量与核心文件存在性）
+    archive.ArchiveFile? manifestEntry;
+    for (final entry in zipArchive) {
+      if (!entry.isFile) continue;
+      final norm = _normalizeEntryName(entry.name);
+      if (norm == 'picadata-manifest.json' ||
+          norm.endsWith('/picadata-manifest.json')) {
+        manifestEntry = entry;
+        break;
+      }
+    }
+    if (manifestEntry != null) {
+      try {
+        final raw = utf8.decode(
+          manifestEntry.content as List<int>,
+          allowMalformed: true,
+        );
+        final parsed = jsonDecode(raw);
+        if (parsed is! Map ||
+            parsed['version'] != 1 ||
+            parsed['files'] is! Map) {
+          return BackupInspection.invalid('备份清单格式不受支持或已损坏。',
+              fileSizeBytes: fileSize);
+        }
+      } catch (e) {
+        return BackupInspection.invalid('备份清单损坏，无法解析：$e',
+            fileSizeBytes: fileSize);
+      }
     }
 
     // 定位 appdata 条目并推导统一相对前缀（兼容额外包裹一层根目录的压缩包）

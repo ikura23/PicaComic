@@ -4,6 +4,7 @@ import 'package:pica_comic/foundation/comic_details_cache.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_archive_service.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/pages/local_add_comic.dart' show isLocalHistoryEntry;
 import 'package:pica_comic/network/download.dart';
 import 'package:pica_comic/utils/opencc.dart';
 import 'package:pica_comic/utils/tags_translation.dart';
@@ -77,12 +78,17 @@ class HistorySearchDoc {
     required this.title,
     required this.author,
     required this.tags,
+    String? displayTitle,
     bool includeTagCnTranslation = true,
   }) {
     final fields = <String>[];
     final normTitle = normalizeFuzzyText(title);
+    final normDisplayTitle = normalizeFuzzyText(displayTitle ?? '');
     final normAuthor = normalizeFuzzyText(author);
     if (normTitle.isNotEmpty) fields.add(normTitle);
+    if (normDisplayTitle.isNotEmpty && normDisplayTitle != normTitle) {
+      fields.add(normDisplayTitle);
+    }
     if (normAuthor.isNotEmpty) fields.add(normAuthor);
 
     final tagTokens = <String>{};
@@ -250,6 +256,8 @@ class HistorySearchIndex {
         title: h.title,
         author: authors.toSet().join(' '),
         tags: tags.toList(),
+        // 本地历史条目额外纳入清洗后的展示标题，保证展示标题可被搜索命中
+        displayTitle: isLocalHistoryEntry(h) ? stripLeadingNumericId(h.title) : null,
       );
     }
   }
@@ -261,6 +269,8 @@ class HistorySearchIndex {
           title: h.title,
           author: h.subtitle,
           tags: h.tags,
+          displayTitle:
+              isLocalHistoryEntry(h) ? stripLeadingNumericId(h.title) : null,
         );
     return doc.matchesQuery(query);
   }

@@ -325,11 +325,12 @@ class ComicSourceParser {
         var source = ComicSource.sources
             .firstWhere((element) => element.key == _key);
         source.data["account"] = <String>[account, pwd];
-        source.saveData();
+        await source.saveData();
         return const Res(true);
       } catch (e, s) {
-        log("$e\n$s", "Network", LogLevel.error);
-        return Res.error(e.toString());
+        // 异常日志严格脱敏：绝不记录账号、密码原文或完整 Cookie
+        log(_sanitizeLoginError(e, s, account, pwd), "Network", LogLevel.error);
+        return Res.error(_sanitizeLoginError(e, s, account, pwd, includeStack: false));
       }
     }
 
@@ -1529,4 +1530,30 @@ class ComicSourceParser {
     }
     return result;
   }
+}
+
+/// 登录异常脱敏：抹去账号、密码原文与任何疑似 Cookie/Token 片段后再写入日志或错误提示。
+String _sanitizeLoginError(
+  Object error,
+  StackTrace stack,
+  Object? account,
+  Object? pwd, {
+  bool includeStack = true,
+}) {
+  var text = includeStack ? "$error\n$stack" : error.toString();
+  final secrets = <String>[];
+  if (account != null) secrets.add(account.toString());
+  if (pwd != null) secrets.add(pwd.toString());
+  for (final secret in secrets) {
+    if (secret.trim().isEmpty) continue;
+    text = text.replaceAll(secret, '***');
+  }
+  text = text.replaceAllMapped(
+    RegExp(
+      r'(cookie|set-cookie|authorization|token|password|passwd|pwd)\s*[:=]\s*[^;\s,}]+',
+      caseSensitive: false,
+    ),
+    (m) => '${m.group(1)}: ***',
+  );
+  return text;
 }

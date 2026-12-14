@@ -474,13 +474,14 @@ void producerLoop(Session* session) {
             if (session->stopRequested.load()) {
                 return;
             }
-            // 一次最多额外快进 1 帧，绝不连解 6~7 帧把解码器堵死。
+            // 高帧率动图在 2x/3x 倍速下需要更快追帧：上限放宽至 3 帧，
+            // 但仍避免一次连解过多帧把解码器堵死。
             skip = session->pendingSkip.exchange(0);
             if (skip < 0) {
                 skip = 0;
             }
-            if (skip > 1) {
-                skip = 1;
+            if (skip > 3) {
+                skip = 3;
             }
         }
 
@@ -494,7 +495,6 @@ void producerLoop(Session* session) {
         const int32_t steps = 1 + skip;
         bool haveFrame = false;
         bool isFinished = false;
-        int64_t skippedMs = 0;
         for (int32_t i = 0; i < steps; ++i) {
             int64_t duration = 0;
             bool wrapped = false;
@@ -517,11 +517,12 @@ void producerLoop(Session* session) {
                 break;
             }
             if (i + 1 < steps) {
-                // 中间帧只用于快进，展示时长并入最终帧，保持媒体时钟连续。
-                skippedMs += duration;
+                // 中间帧只用于快进：被跳过帧的时长只做内部丢弃，
+                // 绝不并入最终上屏帧的展示时长，否则会抵消倍速加速。
                 haveFrame = false;
             } else {
-                dst.durationMs = static_cast<int32_t>(duration + skippedMs);
+                // dst.durationMs 始终等于当前上屏帧自身的规范化展示时长。
+                dst.durationMs = static_cast<int32_t>(duration);
                 dst.wrapped = wrapped;
                 dst.finished = false;
                 haveFrame = true;
@@ -562,9 +563,17 @@ void popAndPresent(Session* session, int32_t maxDropReady, int32_t out[5]) {
     {
         std::lock_guard<std::mutex> lock(session->queueMutex);
         if (session->count <= 0) {
-            // 后台还没来得及解好：如高倍速已落后则轻推一次快进信号，绝不阻塞主线程。
+            // 后台还没来得及解好：按落后缺口把快进需求（1..3 帧）交给生产者线程，
+            // 绝不阻塞主线程。
             if (maxDropReady > 0) {
-                session->pendingSkip.store(1);
+                int32_t gap = maxDropReady;
+                if (gap < 1) {
+                    gap = 1;
+                }
+                if (gap > 3) {
+                    gap = 3;
+                }
+                session->pendingSkip.store(gap);
                 session->queueCv.notify_all();
             }
             out[0] = 0;
@@ -577,7 +586,15 @@ void popAndPresent(Session* session, int32_t maxDropReady, int32_t out[5]) {
 
         int32_t drop = std::min(std::max(maxDropReady, 0), session->count - 1);
         if (maxDropReady > drop) {
-            session->pendingSkip.store(1);
+            // 队列里的现成帧已被丢弃完，剩余缺口按 1..3 帧交给后台继续快进
+            int32_t gap = maxDropReady - drop;
+            if (gap < 1) {
+                gap = 1;
+            }
+            if (gap > 3) {
+                gap = 3;
+            }
+            session->pendingSkip.store(gap);
         }
         while (drop-- > 0) {
             DecodedFrameSlot& stale = session->slots[static_cast<size_t>(session->head)];

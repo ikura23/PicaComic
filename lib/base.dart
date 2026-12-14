@@ -879,9 +879,28 @@ class Appdata {
         "firstUse": firstUse,
         "blockingKeywords": blockingKeyword,
         "favoriteTags": favoriteTags.toList(),
+        "jmBlockingKeyword": jmBlockingKeyword,
+        "blockedCommentWords": blockedCommentWords,
+        "searchHistory": searchHistory,
+        "comicSpecificSettings": _comicSpecificSettings,
         "translationSettings": translationSettings,
         "translationImplicitData": translationImplicitData,
       };
+
+  /// 解析 `settings[100]` 中声明的跳过同步字段索引集合（兼容逗号/空白分隔）。
+  Set<int> parseDisableSyncIndexes([String? raw]) {
+    final source = raw ?? settings[100];
+    final result = <int>{};
+    for (final part in source.split(RegExp(r'[,;\s]+'))) {
+      final trimmed = part.trim();
+      if (trimmed.isEmpty) continue;
+      final index = int.tryParse(trimmed);
+      if (index != null && index >= 0 && index < settings.length) {
+        result.add(index);
+      }
+    }
+    return result;
+  }
 
   Future<bool> readDataFromJson(Map<String, dynamic> json, {bool keepSyncConfig = false}) async {
     try {
@@ -889,8 +908,22 @@ class Appdata {
       var downloadPath = settings[22];
       var authRequired = settings[13];
       final syncConfig = settings[45];
+      // 解析本机/备份声明的跳过同步字段，导入时保留本机原值不覆盖
+      final disabledFields = <int>{
+        ...parseDisableSyncIndexes(settings[100]),
+        ...parseDisableSyncIndexes(
+          newSettings.length > 100 ? newSettings[100] : '',
+        ),
+      };
+      final localSettings = List<String>.of(settings);
       for (var i = 0; i < settings.length && i < newSettings.length; i++) {
+        if (disabledFields.contains(i)) continue;
         settings[i] = newSettings[i];
+      }
+      for (final index in disabledFields) {
+        if (index < localSettings.length && index < settings.length) {
+          settings[index] = localSettings[index];
+        }
       }
       settings[26] = normalizeDownloadSort(settings[26]);
       settings[22] = downloadPath;
@@ -903,12 +936,47 @@ class Appdata {
       if (json["history"] != null) {
         await history.readDataFromJson(json["history"]);
       }
-      // merge data
-      blockingKeyword = Set<String>.from(
-              ((json["blockingKeywords"] ?? []) + blockingKeyword) as List)
-          .toList();
-      favoriteTags =
-          Set.from((json["favoriteTags"] ?? []) + List.from(favoriteTags));
+      // merge data（兼容旧版备份缺少新增字段的情况，避免 List<dynamic> + List<String> 类型异常）
+      blockingKeyword = <String>{
+        if (json["blockingKeywords"] is List)
+          ...(json["blockingKeywords"] as List).map((e) => e.toString()),
+        ...blockingKeyword,
+      }.toList();
+      favoriteTags = <String>{
+        if (json["favoriteTags"] is List)
+          ...(json["favoriteTags"] as List).map((e) => e.toString()),
+        ...favoriteTags,
+      };
+      if (json["jmBlockingKeyword"] is List) {
+        jmBlockingKeyword = <String>{
+          ...(json["jmBlockingKeyword"] as List).map((e) => e.toString()),
+          ...jmBlockingKeyword,
+        }.toList();
+      }
+      if (json["blockedCommentWords"] is List) {
+        blockedCommentWords = <String>{
+          ...(json["blockedCommentWords"] as List).map((e) => e.toString()),
+          ...blockedCommentWords,
+        }.toList();
+      }
+      if (json["searchHistory"] is List) {
+        searchHistory = (json["searchHistory"] as List)
+            .map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList();
+      }
+      if (json['comicSpecificSettings'] is Map) {
+        _comicSpecificSettings = Map<String, Map<String, dynamic>>.from(
+          (json['comicSpecificSettings'] as Map).map(
+            (k, v) => MapEntry(
+              k.toString(),
+              Map<String, dynamic>.from(v as Map),
+            ),
+          ),
+        );
+      } else {
+        await readComicSpecificSettings();
+      }
       if (json['translationSettings'] is Map) {
         translationSettings =
             Map<String, dynamic>.from(json['translationSettings'] as Map);
@@ -918,6 +986,13 @@ class Appdata {
             Map<String, dynamic>.from(json['translationImplicitData'] as Map);
       }
       await writeData(false);
+      // 修复 Android 端导入后屏蔽关键词与收藏标签未落盘的 Bug
+      writeBlockingKeyword();
+      writeFavoriteTags();
+      writeJmBlockingKeyword();
+      writeBlockedCommentWords();
+      writeSearchHistory();
+      _saveComicSpecificSettings();
       return true;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Appdata.readDataFromJson",
@@ -931,6 +1006,10 @@ class Appdata {
 
   /// 漫画特定阅读设置
   Map<String, Map<String, dynamic>> _comicSpecificSettings = {};
+
+  /// 导出备份时读取漫画特定设置的只读副本。
+  Map<String, dynamic> get comicSpecificSettings =>
+      {for (final e in _comicSpecificSettings.entries) e.key: e.value};
 
   bool isComicSpecificSettingsEnabled(String comicId, String sourceKey) {
     return _comicSpecificSettings["$comicId@$sourceKey"]

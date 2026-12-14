@@ -25,6 +25,12 @@ class ComicDetailsCache {
 
   late final Database _db;
 
+  /// 维护期（备份导入/替换数据库）是否已协同暂停连接。
+  bool _maintenanceClosed = false;
+
+  /// 维护期访问时是否已自动重连。
+  bool get isClosed => _maintenanceClosed;
+
   ComicDetailsCache._open(String path) {
     _db = openSqliteDatabase(path);
     _db.execute('''
@@ -39,8 +45,32 @@ class ComicDetailsCache {
     _prune();
   }
 
+  /// 备份导入/替换数据库前协同关闭连接，消除主线程长连接与子 Isolate checkpoint 的锁冲突。
+  /// 后续首次访问会自动重开连接。
+  void closeForMaintenance() {
+    if (_maintenanceClosed) return;
+    _maintenanceClosed = true;
+    try {
+      _db.dispose();
+    } catch (_) {
+      // 连接可能已关闭
+    }
+    if (identical(_instance, this)) _instance = null;
+  }
+
+  /// 仅当缓存实例已存在时协同关闭连接，避免无谓创建新实例/文件。
+  static void closeExistingForMaintenance() {
+    final inst = _instance;
+    if (inst != null) {
+      inst.closeForMaintenance();
+    }
+  }
+
   void close() {
-    _db.dispose();
+    _maintenanceClosed = false;
+    try {
+      _db.dispose();
+    } catch (_) {}
     if (identical(_instance, this)) _instance = null;
   }
 
