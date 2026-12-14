@@ -1,9 +1,5 @@
 package com.github.pacalini.pica_comic.animated
 
-import android.graphics.PixelFormat
-import android.hardware.HardwareBuffer
-import android.media.ImageReader
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Choreographer
@@ -273,11 +269,10 @@ internal class AnimatedTextureClock(
 /**
  * 统一的帧输出目标抽象。
  *
- * - API >= 29：零拷贝 `ImageTextureEntry` + 线性共享显存 `ImageReader`（RGBA_8888）；
- * - API < 29：退回 `SurfaceProducer`（老设备驱动才需要的兼容路径）。
- *
- * 彻底不再让 3D 渲染用的 `ImageFormat.PRIVATE` 与解码器抢同一块显存布局，
- * 消除格式撞车导致的绿屏、花屏与掉帧。
+ * 统一使用 Flutter 引擎内置的 `TextureRegistry.SurfaceProducer`（Android 10+ 内部为
+ * `ImageReaderSurfaceProducer`，由引擎自身维护 `OnImageAvailableListener`、互斥锁与
+ * `lastDequeuedImage` 延迟两帧安全回收机制），彻底避免自建 `ImageReader` +
+ * `ImageTextureEntry.pushImage()` 导致的 `Image is already closed` 竞态与 `SIGABRT` 闪退。
  */
 internal interface FrameTarget {
     /** Flutter TextureRegistry 分配的真实纹理 ID，必须透传给 Dart Texture Widget。 */
@@ -286,121 +281,15 @@ internal interface FrameTarget {
     /** 交给 native 侧 `nativeAttachSurface` 的输出 Surface。 */
     val surface: Surface
 
-    /** 有新帧写入 Surface 后调用；零拷贝目标在此把 Image 推给 Flutter 触发渲染。 */
-    fun onFramePosted()
+    /** 注册引擎 Surface 销毁/恢复回调（后台内存回收时先解绑再重画，杜绝黑屏与野指针）。 */
+    fun bindLifecycle(onCleanup: () -> Unit, onAvailable: () -> Unit)
 
     /** 释放底层资源，必须在 native 线程完全停止后调用。 */
     fun release()
 }
 
 /**
- * API >= 29 的零拷贝目标：`TextureRegistry.ImageTextureEntry` + `ImageReader`。
- *
- * 解码器把 RGBA_8888 像素直接写进 `ImageReader` 的线性共享显存，
- * `pushImage` 把同一个 `Image` 零拷贝交给 Impeller，并自动 `scheduleEngineFrame()`，
- * 完全不经过 `ImageFormat.PRIVATE` 的驱动重映射路径。
- */
-internal class ImageTextureFrameTarget(
-    private val imageTextureEntry: TextureRegistry.ImageTextureEntry,
-    targetW: Int,
-    targetH: Int,
-) : FrameTarget {
-
-    override val textureId: Long = imageTextureEntry.id()
-
-    private val width: Int = targetW.coerceAtLeast(1)
-    private val height: Int = targetH.coerceAtLeast(1)
-
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val imageReader: ImageReader = createImageReader(width, height)
-
-    @Volatile
-    private var released: Boolean = false
-
-    override val surface: Surface get() = imageReader.surface
-
-    /**
-     * 取最新一帧并零拷贝推入 Flutter。
-     *
-     * 注意：Impeller 消费完会自动 close 旧的 `Image`，
-     * 这里只负责把新帧交出去，绝不再手动复用或重映射。
-     */
-    override fun onFramePosted() {
-        if (released) return
-        val img = try {
-            imageReader.acquireLatestImage()
-        } catch (_: Throwable) {
-            null
-        } ?: return
-        if (released) {
-            try {
-                img.close()
-            } catch (_: Throwable) {
-            }
-            return
-        }
-        try {
-            imageTextureEntry.pushImage(img)
-        } catch (_: Throwable) {
-            // 推送失败时自行回收，避免 Image 泄漏
-            try {
-                img.close()
-            } catch (_: Throwable) {
-                // 忽略重复关闭
-            }
-        }
-    }
-
-    /**
-     * 严格按先注销 Flutter ImageTextureEntry、延迟关闭 ImageReader 的顺序释放，
-     * 防止 1.raster 线程在当前帧尚未消费完 Image 时遇到 IllegalStateException 触发 SIGABRT。
-     */
-    override fun release() {
-        if (released) return
-        released = true
-        try {
-            imageTextureEntry.release()
-        } catch (_: Throwable) {
-            // 已释放时忽略
-        }
-        mainHandler.postDelayed({
-            try {
-                imageReader.close()
-            } catch (_: Throwable) {
-                // 已关闭时忽略
-            }
-        }, 150L)
-    }
-
-    private companion object {
-        /** 使用 CPU 写入 + GPU 采样的线性共享显存，最多缓存 4 帧供 Impeller 追帧。 */
-        const val MAX_IMAGES = 4
-
-        @Suppress("NewApi")
-        fun createImageReader(width: Int, height: Int): ImageReader {
-            val usage = HardwareBuffer.USAGE_CPU_WRITE_OFTEN or
-                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
-            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ImageReader.Builder(width, height)
-                    .setImageFormat(PixelFormat.RGBA_8888)
-                    .setMaxImages(MAX_IMAGES)
-                    .setUsage(usage)
-                    .build()
-            } else {
-                ImageReader.newInstance(
-                    width,
-                    height,
-                    PixelFormat.RGBA_8888,
-                    MAX_IMAGES,
-                    usage,
-                )
-            }
-        }
-    }
-}
-
-/**
- * API < 29 的兼容目标：沿用 `SurfaceProducer`，仅作为老系统兜底。
+ * 基于 Flutter 官方 `TextureRegistry.SurfaceProducer` 的稳健零拷贝输出目标。
  */
 internal class SurfaceProducerFrameTarget(
     private val producer: TextureRegistry.SurfaceProducer,
@@ -416,12 +305,24 @@ internal class SurfaceProducerFrameTarget(
 
     override val surface: Surface get() = producer.surface
 
-    /** 老路径由引擎自己消费 Surface，无需额外推送。 */
-    override fun onFramePosted() {
-        // 空实现：SurfaceProducer 由 Flutter 引擎直接持有并渲染
+    override fun bindLifecycle(onCleanup: () -> Unit, onAvailable: () -> Unit) {
+        producer.setCallback(object : TextureRegistry.SurfaceProducer.Callback {
+            override fun onSurfaceCleanup() {
+                onCleanup()
+            }
+
+            override fun onSurfaceAvailable() {
+                onAvailable()
+            }
+        })
     }
 
     override fun release() {
+        try {
+            producer.setCallback(null)
+        } catch (_: Throwable) {
+            // 忽略
+        }
         try {
             producer.release()
         } catch (_: Throwable) {
@@ -452,7 +353,7 @@ internal class AnimatedTextureSession(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val clock = AnimatedTextureClock(speed, loopMode, repeatCount, firstFrameMs)
 
-    /** 帧输出目标：API 29+ 走零拷贝 ImageTextureEntry，老系统才回退 SurfaceProducer。 */
+    /** 帧输出目标：统一走 Flutter 官方 SurfaceProducer（自带安全帧队列与两帧延迟回收）。 */
     private val frameTarget: FrameTarget = createFrameTarget(
         flutterEngine = flutterEngine,
         targetW = targetW,
@@ -485,6 +386,48 @@ internal class AnimatedTextureSession(
     }
 
     init {
+        // 监听引擎 Surface 生命周期：切后台回收时先断开 ANativeWindow，回来时重绑并重画当前帧防黑屏
+        frameTarget.bindLifecycle(
+            onCleanup = {
+                surfaceReady = false
+                runOnMain { stopVsync() }
+                serialQueue.post {
+                    if (disposed) return@post
+                    try {
+                        NativeAnimatedDecoder.nativeAttachSurface(handle, null)
+                    } catch (_: Throwable) {
+                        // 忽略
+                    }
+                }
+            },
+            onAvailable = {
+                if (disposed) return@bindLifecycle
+                serialQueue.post {
+                    if (disposed) return@post
+                    val reattached = try {
+                        NativeAnimatedDecoder.nativeAttachSurface(handle, frameTarget.surface)
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (reattached) {
+                        try {
+                            NativeAnimatedDecoder.nativePresentCurrentFrame(handle)
+                        } catch (_: Throwable) {
+                            // 忽略
+                        }
+                    }
+                    runOnMain {
+                        if (disposed) return@runOnMain
+                        surfaceReady = reattached
+                        if (playing && reattached && !clock.finished) {
+                            clock.resetAnchor()
+                            startVsync()
+                        }
+                    }
+                }
+            },
+        )
+
         // 初始挂载统一排入会话串行队列，杜绝主线程与解码线程并发访问同一原生句柄
         serialQueue.post {
             if (disposed) return@post
@@ -493,14 +436,12 @@ internal class AnimatedTextureSession(
             } catch (_: Throwable) {
                 false
             }
-            val presented = attached && try {
-                NativeAnimatedDecoder.nativePresentCurrentFrame(handle)
-            } catch (_: Throwable) {
-                false
-            }
-            if (presented) {
-                // 首帧立刻零拷贝推给 Flutter，避免开场白屏
-                frameTarget.onFramePosted()
+            if (attached) {
+                try {
+                    NativeAnimatedDecoder.nativePresentCurrentFrame(handle)
+                } catch (_: Throwable) {
+                    // 忽略
+                }
             }
             // 同步初始播放状态与循环许可：暂停时 C++ 预解码线程直接休眠省电
             try {
@@ -570,15 +511,6 @@ internal class AnimatedTextureSession(
             }
             val hasFrame = ok && outResult[4] != 0
             val nativeFinished = outResult[3] != 0
-
-            // 有新帧且未结束：立刻零拷贝推进 Flutter ImageTextureEntry 并触发渲染
-            if (hasFrame && !nativeFinished) {
-                try {
-                    frameTarget.onFramePosted()
-                } catch (_: Throwable) {
-                    // 推送失败不影响后续帧
-                }
-            }
 
             runOnMain {
                 if (disposed) {
@@ -690,28 +622,14 @@ internal class AnimatedTextureSession(
 
     private companion object {
         /**
-         * 按系统版本选择帧输出目标。
-         *
-         * API >= 29 必须走 `ImageTextureEntry` 零拷贝路径；
-         * 只有 API < 29 才退回 `SurfaceProducer`。
+         * 统一使用 Flutter 引擎内置 `SurfaceProducer`（Android 10+ 自动启用
+         * `ImageReaderSurfaceProducer`，带锁与两帧延迟安全回收，杜绝 `Image is already closed` 闪退）。
          */
-        @Suppress("NewApi")
         fun createFrameTarget(
             flutterEngine: FlutterEngine,
             targetW: Int,
             targetH: Int,
         ): FrameTarget {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                try {
-                    return ImageTextureFrameTarget(
-                        imageTextureEntry = flutterEngine.renderer.createImageTexture(),
-                        targetW = targetW,
-                        targetH = targetH,
-                    )
-                } catch (_: Throwable) {
-                    // 创建失败则继续尝试老路径兜底
-                }
-            }
             return SurfaceProducerFrameTarget(
                 producer = flutterEngine.renderer.createSurfaceProducer(),
                 targetW = targetW,
