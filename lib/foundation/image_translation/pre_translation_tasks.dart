@@ -1477,35 +1477,18 @@ class PreTranslationTaskManager with ChangeNotifier {
   }
 
   void _load() {
-    var active = appdata.translationImplicitData[_activeKey];
-    if (active is List) {
-      currentTasks
-        ..clear()
-        ..addAll(
-          active.whereType<Map>().map((e) {
-            var task = PreTranslationTask.fromJson(
-              Map<String, dynamic>.from(e),
-            );
-            // Older paused snapshots were system interruptions and must resume.
-            task.status = e['keepPaused'] == true
-                ? PreTranslationTaskStatus.paused
-                : PreTranslationTaskStatus.running;
-            task.finishedAt = null;
-            return task;
-          }),
-        );
-    }
-    var history = appdata.translationImplicitData[_historyKey];
-    if (history is List) {
-      historyTasks
-        ..clear()
-        ..addAll(
-          history.whereType<Map>().map(
-                (e) =>
-                    PreTranslationTask.fromJson(Map<String, dynamic>.from(e)),
-              ),
-        );
-    }
+    currentTasks.addAll(
+      readTranslationQueue(
+        appdata.translationImplicitData[_activeKey],
+        active: true,
+      ),
+    );
+    historyTasks.addAll(
+      readTranslationQueue(
+        appdata.translationImplicitData[_historyKey],
+        active: false,
+      ),
+    );
   }
 
   /// Resumes jobs interrupted by app termination. Called once at startup.
@@ -1611,4 +1594,49 @@ class _ImageRateLimit {
     );
     return math.min(userMax, aimd.limitFor(bucket));
   });
+}
+
+/// Isolate broken records so an interrupted write cannot block app startup.
+Iterable<PreTranslationTask> readTranslationQueue(
+  Object? records, {
+  required bool active,
+}) sync* {
+  if (records is! List) return;
+  final ids = <String>{};
+  for (final record in records.whereType<Map>()) {
+    try {
+      final task = PreTranslationTask.fromJson(
+        Map<String, dynamic>.from(record),
+      );
+      if (task.id.isEmpty ||
+          task.cid.isEmpty ||
+          task.chapters.isEmpty ||
+          task.chapters.any(
+            (c) =>
+                c.done < 0 ||
+                c.failed < 0 ||
+                c.total < 0 ||
+                (c.total > 0 && c.done + c.failed > c.total) ||
+                c.failedPages.any(
+                  (p) => p < 0 || (c.total > 0 && p >= c.total),
+                ),
+          ) ||
+          !ids.add(task.id)) {
+        continue;
+      }
+      if (active) {
+        task.status = record['keepPaused'] == true
+            ? PreTranslationTaskStatus.paused
+            : PreTranslationTaskStatus.running;
+        task.finishedAt = null;
+      }
+      yield task;
+    } on Exception {
+      continue;
+    } on TypeError {
+      continue;
+    } on RangeError {
+      continue;
+    }
+  }
 }

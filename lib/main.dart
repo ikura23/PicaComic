@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:pica_comic/foundation/animated_image_accelerator.dart';
+import 'package:pica_comic/foundation/image_loader/base_image_provider.dart';
 
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:dynamic_color/dynamic_color.dart';
@@ -42,15 +44,22 @@ void main(List<String> args) {
   if (runWebViewTitleBarWidget(args)) {
     return;
   }
-  runZonedGuarded(() async {
-    WidgetsFlutterBinding.ensureInitialized();
-    await ImageEnhanceShader.instance.preload();
-    await LiquidGlassWidgets.initialize();
-    await init();
-    FlutterError.onError = (details) {
-      LogManager.addLog(LogLevel.error, "Unhandled Exception",
-          "${details.exception}\n${details.stack}");
-    };
+  runZonedGuarded(
+    () async {
+      WidgetsFlutterBinding.ensureInitialized();
+      await LiquidGlassWidgets.initialize();
+      await init();
+      if (appdata.settings.length > ImageEnhanceShader.enabledSettingIndex &&
+          appdata.settings[ImageEnhanceShader.enabledSettingIndex] == '1') {
+        await ImageEnhanceShader.instance.preload();
+      }
+      FlutterError.onError = (details) {
+        LogManager.addLog(
+          LogLevel.error,
+          "Unhandled Exception",
+          "${details.exception}\n${details.stack}",
+        );
+      };
 
     await setNetworkProxy();
     String? initialWidgetAction;
@@ -137,7 +146,22 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   }
 
   @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    BaseImageProvider.clearCache();
+    PaintingBinding.instance.imageCache.clear();
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    animatedPlaybackActive.value =
+        state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
     // 安全检查settings数组
     bool enableAuth = false;
     try {
@@ -255,11 +279,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           "Error setting screenshot block: $e");
     }
 
-    if (App.isIOS) {
-      PaintingBinding.instance.imageCache.maximumSizeBytes = 200 * 1024 * 1024;
-    } else {
-      PaintingBinding.instance.imageCache.maximumSizeBytes = 200 * 1024 * 1024;
-    }
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 200 * 1024 * 1024;
     super.initState();
   }
 
@@ -542,73 +562,73 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                         ? Brightness.light
                         : Brightness.dark,
                   ),
-                  child: _SystemUiProvider(widget));
-            }
-            throw ('widget is null');
-          },
-        );
-        if (enableLiquidGlassUi) {
-          app = LiquidGlassWidgets.wrap(
-            child: _GlobalGlassShell(child: app),
+                  child: _SystemUiProvider(widget),
+                );
+              }
+              throw ('widget is null');
+            },
           );
+          if (enableLiquidGlassUi) {
+            app = LiquidGlassWidgets.wrap(child: _GlobalGlassShell(child: app));
+          }
+          return app;
         }
-        return app;
-      }
-      Widget app = MaterialApp(
-        title: 'Pica Comic',
-        debugShowCheckedModeBanner: false,
-        navigatorKey: App.navigatorKey,
-        navigatorObservers: [KazumiDialog.observer],
-        scrollBehavior: const _CustomScrollBehavior(),
-        theme: ThemeData(
-          colorScheme: lightColor,
-          useMaterial3: true,
-          fontFamily: _getFontConfig().$1,
-          fontFamilyFallback: _getFontConfig().$2,
-        ),
-        darkTheme: ThemeData(
-          colorScheme: darkColor,
-          useMaterial3: true,
-          fontFamily: _getFontConfig().$1,
-          fontFamilyFallback: _getFontConfig().$2,
-          brightness: Brightness.dark,
-        ),
-        themeMode: appdata.appSettings.darkMode == 2
-            ? ThemeMode.dark
-            : appdata.appSettings.darkMode == 1
-                ? ThemeMode.light
-                : ThemeMode.system,
-        onGenerateInitialRoutes: _buildInitialRoutes,
-        onGenerateRoute: (settings) => AppPageRoute(
-          builder: (context) => _buildRootPage(),
-        ),
-        localizationsDelegates: const [
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
-        supportedLocales: const [
-          Locale('zh', 'CN'),
-          Locale('zh', 'TW'),
-          Locale('en', 'US')
-        ],
-        builder: (context, widget) {
-          ErrorWidget.builder = (details) {
-            LogManager.addLog(LogLevel.error, "Unhandled Exception",
-                "${details.exception}\n${details.stack}");
-            return Material(
-              child: Center(
-                child: Text(details.exception.toString()),
-              ),
-            );
-          };
-          if (widget != null) {
-            widget = OverlayWidget(widget);
-            if (App.isDesktop) {
-              widget = Shortcuts(
-                shortcuts: {
-                  LogicalKeySet(LogicalKeyboardKey.escape): VoidCallbackIntent(
-                    () {
+        Widget app = MaterialApp(
+          title: 'Pica Comic',
+          debugShowCheckedModeBanner: false,
+          navigatorKey: App.navigatorKey,
+          navigatorObservers: [KazumiDialog.observer],
+          scrollBehavior: const _CustomScrollBehavior(),
+          theme: ThemeData(
+            colorScheme: lightColor,
+            useMaterial3: true,
+            fontFamily: _getFontConfig().$1,
+            fontFamilyFallback: _getFontConfig().$2,
+          ),
+          darkTheme: ThemeData(
+            colorScheme: darkColor,
+            useMaterial3: true,
+            fontFamily: _getFontConfig().$1,
+            fontFamilyFallback: _getFontConfig().$2,
+            brightness: Brightness.dark,
+          ),
+          themeMode: appdata.appSettings.darkMode == 2
+              ? ThemeMode.dark
+              : appdata.appSettings.darkMode == 1
+              ? ThemeMode.light
+              : ThemeMode.system,
+          onGenerateInitialRoutes: _buildInitialRoutes,
+          onGenerateRoute: (settings) =>
+              AppPageRoute(builder: (context) => _buildRootPage()),
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          supportedLocales: const [
+            Locale('zh', 'CN'),
+            Locale('zh', 'TW'),
+            Locale('en', 'US'),
+          ],
+          builder: (context, widget) {
+            ErrorWidget.builder = (details) {
+              LogManager.addLog(
+                LogLevel.error,
+                "Unhandled Exception",
+                "${details.exception}\n${details.stack}",
+              );
+              return Material(
+                child: Center(child: Text(details.exception.toString())),
+              );
+            };
+            if (widget != null) {
+              widget = OverlayWidget(widget);
+              if (App.isDesktop) {
+                widget = Shortcuts(
+                  shortcuts: {
+                    LogicalKeySet(
+                      LogicalKeyboardKey.escape,
+                    ): VoidCallbackIntent(() {
                       final globalNavigator = App.navigatorKey.currentState;
                       if (globalNavigator != null && globalNavigator.canPop()) {
                         globalNavigator.maybePop();
@@ -619,26 +639,26 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
                           mainNavigator.maybePop();
                         }
                       }
-                    },
-                  ),
-                },
-                child: WindowFrame(widget),
-              );
+                    }),
+                  },
+                  child: WindowFrame(widget),
+                );
+              }
+              widget = _SystemUiProvider(widget);
+              if (enableLiquidGlassUi) {
+                widget = _GlobalGlassShell(child: widget);
+              }
+              return widget;
             }
-            widget = _SystemUiProvider(widget);
-            if (enableLiquidGlassUi) {
-              widget = _GlobalGlassShell(child: widget);
-            }
-            return widget;
-          }
-          throw ('widget is null');
-        },
-      );
-      if (enableLiquidGlassUi) {
-        app = LiquidGlassWidgets.wrap(child: app);
-      }
-      return app;
-    });
+            throw ('widget is null');
+          },
+        );
+        if (enableLiquidGlassUi) {
+          app = LiquidGlassWidgets.wrap(child: app);
+        }
+        return app;
+      },
+    );
   }
 }
 

@@ -12,6 +12,7 @@ import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/foundation/animated_image_accelerator.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:pica_comic/foundation/comic_source/built_in/picacg.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
@@ -1676,7 +1677,6 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
 
   Widget _buildGlassBackground() {
     final scheme = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: scheme.surface,

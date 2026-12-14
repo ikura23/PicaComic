@@ -22,7 +22,7 @@
      - **欢迎页直通 WebDAV 一键恢复**：原本在旧版配过坚果云 / NAS WebDAV 的用户，首次打开欢迎页即可直接拉取云端备份，免去回旧版手动导出的麻烦。
      - **旧版外部下载目录零拷贝挂载**：导入时若检测到旧版自定义外部下载目录仍可读，支持一键勾选原位复用，免去几十 GB 已下载漫画重复搬运。
 2. **100% GitHub Actions 公开透明构建**
-   - Android APK、Windows x64、Linux、iOS、macOS 全部通过公开源码在 GitHub Actions 云端自动编译，并附带 `SHA256SUMS.txt` 校验码，**绝不上传不明来源的本地私包**。
+   - 主工作流运行离线测试并构建 Android APK、Windows x64，附带 `SHA256SUMS.txt`。Linux、iOS、macOS 通过独立工作流手动构建。
 3. **持续精修与全平台体验打磨**
    - 继承在线漫画源、内置 AI 图片翻译、Shader 图像增强、本地漫画阅读等特性，并重点治理同步覆盖、跨分区导入失败、SQLite WAL 丢数据等高危隐患。
 
@@ -60,11 +60,13 @@
    ```shell
    git clone https://github.com/ikura23/PicaComic.git
    ```
-2. 安装 [Flutter SDK](https://docs.flutter.dev/get-started/install)（建议最新稳定版）。
+2. 安装 [Flutter SDK](https://docs.flutter.dev/get-started/install)（CI 使用 Flutter 3.44.9）。
 3. 获取依赖并运行/构建：
    ```shell
    flutter pub get
-   flutter test test/data_migration_test.dart
+   flutter test --exclude-tags live
+   # 可选：联网验证网站接口
+   flutter test --tags live
    flutter build apk --release --android-skip-build-dependency-validation
    ```
 
@@ -77,4 +79,4 @@
 ## 鸣谢与许可
 
 - 感谢原作者 [wgh136](https://github.com/wgh136)、上游维护者 [Pacalini](https://github.com/Pacalini) 与 [ccbkv](https://github.com/ccbkv) 及所有社区贡献者的长期付出。
-- 本项目基于 [GPL-3.0](LICENSE) 协议开源，仅供学习与技术交流使用。
+- 本项目基于 [MIT](LICENSE) 协议开源，仅供学习与技术交流使用。

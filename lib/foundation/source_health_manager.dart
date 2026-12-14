@@ -323,6 +323,8 @@ class SourceHealthManager {
   /// 当某条禁漫分流域名临时抽风（500/502/503/504/超时/假活HTML）时，立即将其降权并轮换到下一条真活域名。
   String? rotateJmApiDomainOnFailure(String failedHost) {
     final cleanFailed = failedHost.trim().toLowerCase();
+    // 暂时轮换供当前请求重试，下一次打开时重新检测线路。
+    if (cleanFailed == preferredJmApiDomain) _lastJmCheckAt = null;
     final pool = <String>[
       ...healthyJmApiDomains,
       for (final h in _knownJmApiHosts)
@@ -399,45 +401,47 @@ class SourceHealthManager {
     final token = md5.convert(utf8.encode('${ts}18comicAPPContent')).toString();
     final tokenParam = '$ts,1.7.5';
 
-    final results = await Future.wait(domains.map((domain) async {
-      final sw = Stopwatch()..start();
-      HttpClient? client;
-      try {
-        client = HttpClient()
-          ..connectionTimeout = timeout
-          ..badCertificateCallback = ((_, __, ___) => true);
-        if (forceDirect) {
-          client.findProxy = (_) => 'DIRECT';
-        }
-        final req = await client
-            .getUrl(Uri.parse('https://$domain/setting'))
-            .timeout(timeout);
-        req.headers.set('User-Agent', 'Mozilla/5.0 (Linux; Android 13)');
-        req.headers.set('tokenparam', tokenParam);
-        req.headers.set('token', token);
-        final resp = await req.close().timeout(timeout);
-        if (resp.statusCode != 200) {
-          await resp.drain<void>();
+    final results = await Future.wait(
+      domains.map((domain) async {
+        final sw = Stopwatch()..start();
+        HttpClient? client;
+        try {
+          client = HttpClient()
+            ..connectionTimeout = timeout
+            ..badCertificateCallback = ((_, __, ___) => true);
+          if (forceDirect) {
+            client.findProxy = (_) => 'DIRECT';
+          }
+          final req = await client
+              .getUrl(Uri.parse('https://$domain/setting'))
+              .timeout(timeout);
+          req.headers.set('User-Agent', 'Mozilla/5.0 (Linux; Android 13)');
+          req.headers.set('tokenparam', tokenParam);
+          req.headers.set('token', token);
+          final resp = await req.close().timeout(timeout);
+          if (resp.statusCode != 200) {
+            await resp.drain<void>();
+            return null;
+          }
+          // 只读取前一小段响应体，校验是否为真实禁漫 JSON，剔除假活 HTML 页
+          final buffer = <int>[];
+          await for (final chunk in resp.timeout(const Duration(seconds: 3))) {
+            buffer.addAll(chunk);
+            if (buffer.length >= 256) break;
+          }
+          sw.stop();
+          final sample = utf8.decode(buffer, allowMalformed: true).trimLeft();
+          if (sample.startsWith('{') && sample.contains('"code"')) {
+            return (domain, sw.elapsedMilliseconds);
+          }
           return null;
+        } catch (_) {
+          return null;
+        } finally {
+          client?.close(force: true);
         }
-        // 只读取前一小段响应体，校验是否为真实禁漫 JSON，剔除假活 HTML 页
-        final buffer = <int>[];
-        await for (final chunk in resp.timeout(const Duration(seconds: 3))) {
-          buffer.addAll(chunk);
-          if (buffer.length >= 256) break;
-        }
-        sw.stop();
-        final sample = utf8.decode(buffer, allowMalformed: true).trimLeft();
-        if (sample.startsWith('{') && sample.contains('"code"')) {
-          return (domain, sw.elapsedMilliseconds);
-        }
-        return null;
-      } catch (_) {
-        return null;
-      } finally {
-        client?.close(force: true);
-      }
-    }));
+      }),
+    );
 
     final alive = results.whereType<(String, int)>().toList()
       ..sort((a, b) => a.$2.compareTo(b.$2));
@@ -706,30 +710,19 @@ class SourceHealthManager {
         }
 
         final targetFile = File(source.filePath);
-        final backupFile = File('${source.filePath}.bak');
-        if (targetFile.existsSync()) {
-          targetFile.copySync(backupFile.path);
-        }
-        try {
-          targetFile.writeAsStringSync(scriptText);
-          await ComicSourceParser().parse(scriptText, source.filePath);
-          if (backupFile.existsSync()) {
-            backupFile.deleteSync();
-          }
-          ComicSource.updates.remove(source.key);
-          updatedNames.add(source.name);
-          needReload = true;
-        } catch (parseErr) {
-          LogManager.addLog(
-            LogLevel.warning,
-            'SourceHealth',
-            '新脚本 ${source.name} 预检失败，已自动回滚旧版本：$parseErr',
+        if (!targetFile.existsSync()) continue;
+        // Parsing updates the live JS registry. Reload it even after a failure.
+        needReload = true;
+        await replaceSourceScript(targetFile, scriptText, (candidate) async {
+          await ComicSourceParser().parse(
+            candidate,
+            source.filePath,
+            expectedKey: source.key,
+            expectedVersion: remoteVer,
           );
-          if (backupFile.existsSync()) {
-            backupFile.copySync(targetFile.path);
-            backupFile.deleteSync();
-          }
-        }
+        });
+        ComicSource.updates.remove(source.key);
+        updatedNames.add(source.name);
       } catch (_) {}
     }
 
@@ -762,7 +755,7 @@ class SourceHealthManager {
             message: '当前域名正常 (${probe.latencyMs}ms)',
             checkedAt: now,
           ),
-          null
+          null,
         );
       }
 
@@ -786,7 +779,7 @@ class SourceHealthManager {
                 message: '已自动切换可用域名 (${bestMs}ms)',
                 checkedAt: now,
               ),
-              msg
+              msg,
             );
           }
         }
@@ -804,7 +797,7 @@ class SourceHealthManager {
           ),
           checkedAt: now,
         ),
-        null
+        null,
       );
     }
 
@@ -818,7 +811,7 @@ class SourceHealthManager {
           message: '已就绪 (v${source.version})',
           checkedAt: now,
         ),
-        null
+        null,
       );
     }
     final isApiOrCdnRoot = const {'picacg', 'copy_manga', 'hitomi'}
@@ -829,29 +822,27 @@ class SourceHealthManager {
     );
     // 对于 Cloudflare / 防爬 403/503（常见于未带 Cookie 的裸探针），若实际站点可达则温和提示而非误报红灯
     final isSoftChallenge =
-        !probe.ok && (probe.statusCode == 403 || probe.statusCode == 503);
+        probe.statusCode == 401 ||
+        probe.statusCode == 403 ||
+        probe.statusCode == 503;
     return (
       SourceHealthStatus(
         sourceKey: source.key,
         sourceName: source.name,
-        state: probe.ok
-            ? SourceHealthState.healthy
-            : (isSoftChallenge
-                ? SourceHealthState.unknown
-                : SourceHealthState.unhealthy),
-        latencyMs: probe.ok ? probe.latencyMs : null,
-        message: probe.ok
-            ? '连通正常 (${probe.latencyMs}ms)'
-            : (isSoftChallenge
-                ? '站点可达（需验证或登录后使用）'
-                : formatFriendlyNetworkError(
-                    probe.reason,
-                    statusCode: probe.statusCode,
-                    sourceName: source.name,
-                  )),
+        state: endpointHealth(probe),
+        latencyMs: probe.latencyMs,
+        message: isSoftChallenge
+            ? '站点返回 HTTP ${probe.statusCode}，请检查登录或稍后重试'
+            : probe.ok
+            ? '服务器可达 (${probe.latencyMs}ms)，尚未验证业务功能'
+            : formatFriendlyNetworkError(
+                probe.reason,
+                statusCode: probe.statusCode,
+                sourceName: source.name,
+              ),
         checkedAt: now,
       ),
-      null
+      null,
     );
   }
 
@@ -1137,4 +1128,29 @@ Future<(int, int)?> pickFastestHealthyCandidate(
     }
   }
   return best;
+}
+
+// An HTTP reply establishes connectivity only. Business checks are separate.
+SourceHealthState endpointHealth(EndpointProbeResult probe) {
+  if (probe.ok || const {401, 403, 503}.contains(probe.statusCode)) {
+    return SourceHealthState.unknown;
+  }
+  return SourceHealthState.unhealthy;
+}
+
+Future<void> replaceSourceScript(
+  File target,
+  String text,
+  Future<void> Function(String) validate,
+) async {
+  final stage = await target.parent.createTemp('source-update-');
+  final candidate = File('${stage.path}/candidate');
+  try {
+    await candidate.writeAsString(text, flush: true);
+    await validate(await candidate.readAsString());
+    await candidate.rename(target.path);
+  } finally {
+    if (await candidate.exists()) await candidate.delete();
+    await stage.delete();
+  }
 }

@@ -149,7 +149,12 @@ class ComicSource {
     }
   }
 
-  static Future reload() async {
+  static Future reload({bool resetBuiltInData = false}) async {
+    if (resetBuiltInData) {
+      for (final source in builtIn) {
+        source.data = <String, dynamic>{};
+      }
+    }
     sources.clear();
     JsEngine().runCode("ComicSource.sources = {};");
     await init();
@@ -236,6 +241,9 @@ class ComicSource {
 
   Future<void> loadData() async {
     var file = File("${App.dataPath}/comic_source/$key.data");
+    // The same built-in source objects survive reloads. Clear their in-memory
+    // state first so imports without this source cannot retain an old account.
+    data = <String, dynamic>{};
     if (await file.exists()) {
       try {
         data = Map.from(jsonDecode(await file.readAsString()));
@@ -263,23 +271,17 @@ class ComicSource {
     }
   }
 
-  bool _isSaving = false;
-  bool _haveWaitingTask = false;
+  Future<void> _saveQueue = Future.value();
 
-  Future<void> saveData() async {
-    if (_haveWaitingTask) return;
-    while (_isSaving) {
-      _haveWaitingTask = true;
-      await Future.delayed(const Duration(milliseconds: 20));
-      _haveWaitingTask = false;
-    }
-    _isSaving = true;
-    var file = File("${App.dataPath}/comic_source/$key.data");
-    if (!await file.exists()) {
-      await file.create(recursive: true);
-    }
-    await file.writeAsString(jsonEncode(data));
-    _isSaving = false;
+  Future<void> saveData() {
+    final write = _saveQueue.then((_) async {
+      final file = File("${App.dataPath}/comic_source/$key.data");
+      await file.parent.create(recursive: true);
+      await file.writeAsString(jsonEncode(data), flush: true);
+    });
+    // A failed write must not block later saves. Callers still see the error.
+    _saveQueue = write.catchError((Object _) {});
+    return write;
   }
 
   Future<bool> reLogin() async {

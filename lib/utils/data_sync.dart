@@ -25,7 +25,7 @@ class DataSync extends StateController {
 
   bool get isEnabled {
     var config = appdata.settings[45];
-    if (config == null || config.toString().isEmpty) {
+    if (config.isEmpty) {
       return false;
     }
     var configs = config.toString().split(';');
@@ -40,7 +40,7 @@ class DataSync extends StateController {
     update();
 
     try {
-      var result = await Webdav.uploadData();
+      var result = await Webdav.uploadData(appdata.settings[45]);
       if (!result) {
         _lastError = 'Upload failed';
       }

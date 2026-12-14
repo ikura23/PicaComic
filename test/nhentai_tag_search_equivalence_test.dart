@@ -166,6 +166,7 @@ void main() {
           expect(taggedIds, isNotEmpty);
           expect(searchIds, orderedEquals(taggedIds));
         },
+        tags: ['live'],
         timeout: const Timeout(Duration(seconds: 30)),
       );
     }

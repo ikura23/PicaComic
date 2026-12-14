@@ -26,21 +26,53 @@ void main() {
 
       // 静态 WebP (VP8X flags = 0x00)
       final staticWebp = Uint8List.fromList([
-        0x52, 0x49, 0x46, 0x46,
-        0x20, 0x00, 0x00, 0x00,
-        0x57, 0x45, 0x42, 0x50,
-        0x56, 0x50, 0x38, 0x58,
-        0x0A, 0x00, 0x00, 0x00,
+        0x52,
+        0x49,
+        0x46,
+        0x46,
+        0x20,
         0x00,
-        0x00, 0x00, 0x00,
+        0x00,
+        0x00,
+        0x57,
+        0x45,
+        0x42,
+        0x50,
+        0x56,
+        0x50,
+        0x38,
+        0x58,
+        0x0A,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
       ]);
       expect(isAnimatedImageBytes(staticWebp), isFalse);
 
       // 静态 JPEG
       final jpeg = Uint8List.fromList([
-        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+        0xFF,
+        0xD8,
+        0xFF,
+        0xE0,
+        0x00,
+        0x10,
+        0x4A,
+        0x46,
+        0x49,
+        0x46,
+        0x00,
+        0x01,
       ]);
       expect(isAnimatedImageBytes(jpeg), isFalse);
+    });
+
+    test('默认解码尺寸上限兼顾清晰度和内存占用', () {
+      expect(kDefaultMaxAnimatedDecodeDim, 2048);
     });
 
     test('按 EhViewer 规则计算降采样尺寸：超大动图等比缩小，接近或小于阈值保持原尺寸', () {
@@ -75,34 +107,34 @@ void main() {
       expect(small.height, 600);
     });
 
+    test('高帧率动图保留帧时长，不被错误拉慢到约 10 FPS', () {
+      expect(AnimatedPlaybackClock.normalizeFrameDurationMs(1), 10);
+      expect(AnimatedPlaybackClock.normalizeFrameDurationMs(10), 10);
+      expect(AnimatedPlaybackClock.normalizeFrameDurationMs(16), 16);
+      expect(AnimatedPlaybackClock.normalizeFrameDurationMs(40), 40);
+      expect(AnimatedPlaybackClock.normalizeFrameDurationMs(0), 100);
+      expect(AnimatedPlaybackClock.normalizeFrameDurationMs(-1), 100);
+    });
+
     test('VSync 单调媒体时钟按倍速精确推进并支持高倍速追帧跳帧', () {
-      expect(computeMaxSkipFrames(0.5), 0);
-      expect(computeMaxSkipFrames(1.0), 0);
-      expect(computeMaxSkipFrames(1.25), 0);
-      expect(computeMaxSkipFrames(2.0), 3);
-      expect(computeMaxSkipFrames(3.0), 4);
-
-      // 1x 原速：50ms 帧在 16.6ms 节拍下第 3 拍不足、第 4 拍换帧
-      final clock1x = AnimatedPlaybackClock(initialSpeed: 1.0);
-      expect(clock1x.advanceByDeltaMs(deltaMs: 20, currentFrameDurationMs: 50), 0);
-      expect(clock1x.advanceByDeltaMs(deltaMs: 20, currentFrameDurationMs: 50), 0);
-      expect(clock1x.advanceByDeltaMs(deltaMs: 20, currentFrameDurationMs: 50), 1);
-
-      // 0.5x 慢放：50ms 帧实际需要 100ms 才推进 1 帧
-      final clockHalf = AnimatedPlaybackClock(initialSpeed: 0.5);
-      expect(clockHalf.advanceByDeltaMs(deltaMs: 50, currentFrameDurationMs: 50), 0);
-      expect(clockHalf.advanceByDeltaMs(deltaMs: 50, currentFrameDurationMs: 50), 1);
-
-      // 3x 高倍速：单步 40ms 推进媒体时间 120ms -> 对 40ms 帧直接推进 3 帧（含跳 2 帧）
-      final clock3x = AnimatedPlaybackClock(initialSpeed: 3.0);
-      expect(clock3x.advanceByDeltaMs(deltaMs: 40, currentFrameDurationMs: 40), 3);
-
-      // 切后台卡顿保护：单步 5000ms 被钳制为 100ms，不发生巨幅跳变
-      final clockBg = AnimatedPlaybackClock(initialSpeed: 1.0);
-      expect(
-        clockBg.advanceByDeltaMs(deltaMs: 5000, currentFrameDurationMs: 100),
-        1,
-      );
+      final clock = AnimatedPlaybackClock(initialSpeed: 0.5);
+      clock.tick(Duration.zero);
+      clock.tick(const Duration(milliseconds: 40));
+      expect(clock.consume(40), isFalse);
+      clock.speed = 3;
+      clock.tick(const Duration(milliseconds: 80));
+      expect(clock.consume(40), isTrue);
+      expect(clock.consume(80), isTrue);
+      expect(clock.consume(40), isFalse);
+      clock.resetClockAnchor();
+      clock.tick(const Duration(seconds: 5));
+      expect(clock.consume(40), isFalse);
+      clock.speed = 1;
+      clock.tick(const Duration(seconds: 10));
+      expect(clock.consume(100), isTrue);
+      expect(clock.consume(40), isFalse);
+      clock.limitLag(10);
+      expect(clock.consume(20), isFalse);
     });
 
     test('格式化倍速标签清晰简洁', () {

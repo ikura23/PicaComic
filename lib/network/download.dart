@@ -42,6 +42,16 @@ import 'picacg_network/models.dart';
 
 typedef DownloadingCallback = void Function();
 
+Future<int> countDownloadedPages(Directory directory) async {
+  final pages = <int>{};
+  await for (final file in directory.list(followLinks: false)) {
+    if (file is! File) continue;
+    final page = int.tryParse(file.name.split('.').first);
+    if (page != null && page >= 0) pages.add(page);
+  }
+  return pages.length;
+}
+
 class DownloadManager with _DownloadDb implements Listenable {
   static DownloadManager? cache;
 
@@ -435,15 +445,13 @@ class DownloadManager with _DownloadDb implements Listenable {
   /// 获取漫画章节的长度, 适用于有章节的漫画
   Future<int> getEpLength(String id, int ep) async {
     var directory = Directory("$path/${getDirectory(id)}/$ep");
-    var files = directory.list();
-    return files.length;
+    return countDownloadedPages(directory);
   }
 
   /// 获取漫画的长度, 适用于无章节的漫画
   Future<int> getComicLength(String id) async {
     var directory = Directory("$path/${getDirectory(id)}");
-    var files = directory.list();
-    return await files.length - 1;
+    return countDownloadedPages(directory);
   }
 
   ///获取图片, 对于无章节的漫画, ep参数为0
@@ -470,26 +478,29 @@ class DownloadManager with _DownloadDb implements Listenable {
     } else {
       downloadPath = "$path/${getDirectory(id)}/$ep/";
     }
-    var fileName = _downloadedFileName["$id$ep$index"];
+    final key = (id, ep, index);
+    final fileName = _downloadedFileName[key];
     if (fileName != null) {
-      return File(downloadPath + fileName);
+      final cached = File(downloadPath + fileName);
+      if (await cached.exists()) return cached;
+      _downloadedFileName.remove(key);
     }
-    await for (var file in Directory(downloadPath).list()) {
-      var i = file.uri.pathSegments.last.replaceFirst(RegExp(r"\..+"), "");
-      if (i.isNum) {
-        if (_downloadedFileName.length > 2000) {
-          _downloadedFileName.remove(_downloadedFileName.keys.first);
-        }
-        _downloadedFileName["$id$ep$i"] = file.name;
+    File? found;
+    await for (final file in Directory(downloadPath).list()) {
+      if (file is! File) continue;
+      final page = int.tryParse(file.name.split('.').first);
+      if (page == null) continue;
+      if (page == index) found = file;
+      if (_downloadedFileName.length >= 2000) {
+        _downloadedFileName.remove(_downloadedFileName.keys.first);
       }
+      _downloadedFileName[(id, ep, page)] = file.name;
     }
-    if (_downloadedFileName["$id$ep$index"] == null) {
-      throw Exception("File not found");
-    }
-    return File(downloadPath + _downloadedFileName["$id$ep$index"]!);
+    if (found == null) throw Exception('File not found');
+    return found;
   }
 
-  static final _downloadedFileName = <String, String>{};
+  static final _downloadedFileName = <(String, int, int), String>{};
 
   ///获取封面, 所有漫画源通用
   File getCover(String id) {

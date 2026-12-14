@@ -281,6 +281,24 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             settingsIndex: 98,
             icon: const Icon(Icons.battery_std),
           ),
+        ValueListenableBuilder<double>(
+          valueListenable: AnimatedPlaybackSpeedController.instance.speedNotifier,
+          builder: (context, speed, _) => SelectSetting(
+            leading: const Icon(Icons.speed_rounded),
+            title: '动图播放倍速',
+            initialValue: kAnimatedSpeedOptions.indexOf(speed),
+            values: kAnimatedSpeedOptions.map(formatAnimatedSpeedLabel).toList(),
+            onChanged: (i) => AnimatedPlaybackSpeedController.instance
+                .setSpeed(kAnimatedSpeedOptions[i]),
+          ),
+        ),
+        SelectSetting(
+          leading: const Icon(Icons.repeat),
+          title: '动图循环方式（重新加载生效）',
+          initialValue: AnimatedPlaybackSpeedController.instance.loopMode.index,
+          values: const ['无限循环', '遵循文件', '仅播放一次'],
+          onChanged: (i) => AnimatedPlaybackSpeedController.instance.setLoopMode(AnimatedLoopMode.values[i]),
+        ),
         SelectSetting(
           leading: const Icon(Icons.image_outlined),
           title: "图片预加载".tl,

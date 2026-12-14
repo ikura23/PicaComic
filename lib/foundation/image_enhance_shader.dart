@@ -60,7 +60,10 @@ class ImageEnhanceShader {
 
   /// Compile the shader program. Safe to call multiple times; only the first
   /// call does work. Errors are swallowed and disable the feature.
-  Future<void> preload() async {
+  Future<void>? _loading;
+  Future<void> preload() => _loading ??= _compile();
+
+  Future<void> _compile() async {
     if (_available != null) return;
     try {
       _program = await ui.FragmentProgram.fromAsset(

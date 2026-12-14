@@ -1,5 +1,4 @@
 import 'dart:async' show Future;
-import 'dart:io' show Platform;
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -7,7 +6,6 @@ import 'package:pica_comic/foundation/animated_image_accelerator.dart';
 import 'package:pica_comic/network/download.dart';
 
 class FileImageProvider extends ImageProvider<FileImageProvider> {
-
   /// Image provider for downloaded comic
   const FileImageProvider(this.id, this.ep, this.index);
 
@@ -23,7 +21,10 @@ class FileImageProvider extends ImageProvider<FileImageProvider> {
   }
 
   @override
-  ImageStreamCompleter loadImage(FileImageProvider key, ImageDecoderCallback decode) {
+  ImageStreamCompleter loadImage(
+    FileImageProvider key,
+    ImageDecoderCallback decode,
+  ) {
     return AcceleratedMultiFrameImageStreamCompleter(
       codec: _loadAsync(key, decode: decode),
       scale: 1.0,
@@ -32,33 +33,11 @@ class FileImageProvider extends ImageProvider<FileImageProvider> {
   }
 
   Future<Codec> _loadAsync(
-      FileImageProvider key, {
-        required ImageDecoderCallback decode,
-      }) async {
+    FileImageProvider key, {
+    required ImageDecoderCallback decode,
+  }) async {
     var file = await DownloadManager().getImageAsync(id, ep, index);
-    final int lengthInBytes = await file.length();
-    if (lengthInBytes == 0) {
-      // The file may become available later.
-      PaintingBinding.instance.imageCache.evict(key);
-      throw StateError('$file is empty and cannot be loaded as an image.');
-    }
-    final animated = await isAnimatedImageFile(file);
-    final ImmutableBuffer buffer;
-    if (Platform.isWindows) {
-      // Workaround: ImmutableBuffer.fromFilePath uses fopen() with an ANSI
-      // path, so it fails when the path exceeds MAX_PATH (260) or contains
-      // characters outside the system code page. dart:io reads via
-      // wide-character APIs with long-path support, so load bytes manually.
-      final bytes = await file.readAsBytes();
-      buffer = await ImmutableBuffer.fromUint8List(bytes);
-    } else {
-      buffer = await ImmutableBuffer.fromFilePath(file.path);
-    }
-    return decodeCodecWithAnimatedAcceleration(
-      buffer: buffer,
-      maybeAnimated: animated,
-      fallbackDecode: decode,
-    );
+    return decodeReaderFile(file, key, decode);
   }
 
   @override
@@ -66,10 +45,10 @@ class FileImageProvider extends ImageProvider<FileImageProvider> {
     if (other.runtimeType != runtimeType) {
       return false;
     }
-    return other is FileImageProvider
-        && other.id == id
-        && other.ep == ep
-        && other.index == index;
+    return other is FileImageProvider &&
+        other.id == id &&
+        other.ep == ep &&
+        other.index == index;
   }
 
   @override

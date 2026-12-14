@@ -19,6 +19,7 @@ class BackupInspection {
     this.imageFavoriteCount = 0,
     this.comicSourceCount = 0,
     this.comicSourceNames = const [],
+    this.sourceDataKeys = const {},
     this.hasCookies = false,
     this.hasTranslationStore = false,
     this.hasDownloadData = false,
@@ -44,6 +45,7 @@ class BackupInspection {
   final int imageFavoriteCount;
   final int comicSourceCount;
   final List<String> comicSourceNames;
+  final Set<String> sourceDataKeys;
   final bool hasCookies;
   final bool hasTranslationStore;
   final bool hasDownloadData;
@@ -87,13 +89,21 @@ class MigrationImportResult {
 
 /// 导入前本机数据快照，用于在导入中途异常时自动回滚，确保绝不损毁用户原有数据。
 class MigrationRollbackSnapshot {
-  MigrationRollbackSnapshot._(this.snapshotDir, this.dataDir);
+  MigrationRollbackSnapshot._(this.snapshotDir, this.dataDir)
+    : _entries = snapshotDir
+          .listSync(recursive: true)
+          .map((entry) => entry.path)
+          .toList();
+
+  final List<String> _entries;
 
   final Directory snapshotDir;
   final Directory dataDir;
 
   static const _trackedFiles = [
     'local_favorite.db',
+    'local_favorite_temp.db',
+    'history_temp.db',
     'history.db',
     'details_cache.db',
     'cookies.db',
@@ -112,13 +122,7 @@ class MigrationRollbackSnapshot {
   /// 在覆写正式数据前创建回滚快照。
   static MigrationRollbackSnapshot create(String dataPath) {
     final dataDir = Directory(dataPath);
-    final snapshotDir = Directory(
-      p.join(
-        dataPath,
-        'migration_rollback_${DateTime.now().millisecondsSinceEpoch}',
-      ),
-    );
-    snapshotDir.createSync(recursive: true);
+    final snapshotDir = dataDir.createTempSync('migration_rollback_');
 
     for (final fileName in _trackedFiles) {
       final src = File(p.join(dataPath, fileName));
@@ -145,7 +149,13 @@ class MigrationRollbackSnapshot {
 
   /// 将快照中的所有文件和目录恢复回正式数据目录。
   void restore() {
-    if (!snapshotDir.existsSync()) return;
+    if (!snapshotDir.existsSync() ||
+        _entries.any(
+          (path) =>
+              FileSystemEntity.typeSync(path) == FileSystemEntityType.notFound,
+        )) {
+      throw StateError('回滚快照缺失');
+    }
 
     for (final fileName in _trackedFiles) {
       final targetPath = p.join(dataDir.path, fileName);
@@ -153,6 +163,8 @@ class MigrationRollbackSnapshot {
       final snapFile = File(p.join(snapshotDir.path, fileName));
       if (snapFile.existsSync()) {
         snapFile.copySync(targetPath);
+      } else if (File(targetPath).existsSync()) {
+        File(targetPath).deleteSync();
       }
       for (final suffix in const ['-wal', '-shm']) {
         final snapSidecar = File(p.join(snapshotDir.path, '$fileName$suffix'));
@@ -165,10 +177,10 @@ class MigrationRollbackSnapshot {
     for (final dirName in _trackedDirs) {
       final snapDir = Directory(p.join(snapshotDir.path, dirName));
       final targetDir = Directory(p.join(dataDir.path, dirName));
+      if (targetDir.existsSync()) {
+        targetDir.deleteSync(recursive: true);
+      }
       if (snapDir.existsSync()) {
-        if (targetDir.existsSync()) {
-          targetDir.deleteSync(recursive: true);
-        }
         targetDir.createSync(recursive: true);
         _copyDirectorySync(snapDir, targetDir);
       }
@@ -356,6 +368,7 @@ Future<BackupInspection> inspectBackupFile(String filePath) async {
 
     // 扫描压缩包结构（不解压下载漫画等大文件）
     final comicSourceNames = <String>[];
+    final sourceDataKeys = <String>{};
     bool hasCookies = false;
     bool hasTranslationStore = false;
     bool hasDownloadData = false;
@@ -392,7 +405,10 @@ Future<BackupInspection> inspectBackupFile(String filePath) async {
       } else if (rel.startsWith('comic_source/')) {
         final name = rel.substring('comic_source/'.length);
         if (name.isNotEmpty && !name.contains('/')) {
-          comicSourceNames.add(name);
+          if (name.endsWith('.js')) comicSourceNames.add(name);
+          if (name.endsWith('.data') && entry.size > 0) {
+            sourceDataKeys.add(name.substring(0, name.length - 5));
+          }
         }
       } else if (rel.startsWith('local_add_comic/')) {
         hasLocalAddComic = true;
@@ -495,6 +511,7 @@ Future<BackupInspection> inspectBackupFile(String filePath) async {
       imageFavoriteCount: imageFavCount,
       comicSourceCount: comicSourceNames.length,
       comicSourceNames: comicSourceNames,
+      sourceDataKeys: sourceDataKeys,
       hasCookies: hasCookies,
       hasTranslationStore: hasTranslationStore,
       hasDownloadData: hasDownloadData,

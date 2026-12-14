@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:file_selector/file_selector.dart';
@@ -2814,7 +2815,7 @@ class LocalArchiveReadingData extends ReadingData {
 
   @override
   String buildImageKey(int ep, int page, String url) =>
-      "arc-$ep-$page-${comic.path.hashCode}-$url";
+      "arc-$ep-$page-${comic.path}-${comic.modifiedAt.microsecondsSinceEpoch}-$url";
 }
 
 class LocalLibraryController extends ChangeNotifier {
@@ -3054,7 +3055,8 @@ class LocalLibraryController extends ChangeNotifier {
     File archiveFile, {
     required String folderId,
   }) async {
-    final probed = probeLocalComicArchiveSync(archiveFile.path);
+    final archivePath = archiveFile.path;
+    final probed = await Isolate.run(() => probeLocalComicArchiveSync(archivePath));
     if (probed == null) return null;
 
     final coverCachePath = LocalComicMetadataStore.buildArchiveCachePath(

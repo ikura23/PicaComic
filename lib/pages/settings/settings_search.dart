@@ -319,6 +319,8 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
   ),
   _SettingsSearchEntry("翻页模式", 1, keywords: ["tap"]),
   _SettingsSearchEntry("页面动画", 1),
+  _SettingsSearchEntry('动图循环方式', 1, keywords: ['gif', 'webp', '循环', '单次']),
+  _SettingsSearchEntry('动图播放倍速', 1, keywords: ['gif', 'webp', '速度', '动画']),
   _SettingsSearchEntry("阅读模式", 1, keywords: ["gallery", "continuous"]),
   _SettingsSearchEntry(
     '自适应阅读模式',

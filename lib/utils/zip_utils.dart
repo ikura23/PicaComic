@@ -68,8 +68,11 @@ Future<int> extractComicArchive(List<String> paths) async {
   }
 }
 
-ZipArchiveWriter createPortableZipWriter(String outputPath) {
-  if (PlatformUtils.isOhos) {
+ZipArchiveWriter createPortableZipWriter(
+  String outputPath, {
+  bool portable = false,
+}) {
+  if (portable || PlatformUtils.isOhos) {
     return _ArchiveZipWriter(outputPath);
   }
   return _ZipFlutterWriter(outputPath);
@@ -83,25 +86,41 @@ ZipArchiveWriter createZipWriter(String outputPath) {
 }
 
 Future<void> extractPortableZipFile(
-    String zipFilePath, String destinationDir) async {
-  final bytes = File(zipFilePath).readAsBytesSync();
-  final archiveData = archive.ZipDecoder().decodeBytes(bytes, verify: true);
-  Directory(destinationDir).createSync(recursive: true);
-  for (final file in archiveData) {
-    final outPath = '$destinationDir/${file.name}';
-    if (file.isFile) {
-      File(outPath)
-        ..createSync(recursive: true)
-        ..writeAsBytesSync(file.content as List<int>);
-    } else {
-      Directory(outPath).createSync(recursive: true);
+  String zipFilePath,
+  String destinationDir,
+) async {
+  final input = archive.InputFileStream(zipFilePath);
+  try {
+    final entries = archive.ZipDecoder().decodeBuffer(input);
+    final root = p.normalize(Directory(destinationDir).absolute.path);
+    Directory(root).createSync(recursive: true);
+    for (final file in entries) {
+      final name = file.name.replaceAll('\\', '/');
+      final outPath = p.normalize(p.join(root, name));
+      if (file.isSymbolicLink || !p.isWithin(root, outPath)) {
+        throw const FormatException('备份文件路径无效');
+      }
+      if (file.isFile) {
+        final bytes = file.content as List<int>;
+        if (bytes.length != file.size ||
+            archive.getCrc32(bytes) != file.crc32) {
+          throw const FormatException('备份条目校验失败');
+        }
+        File(outPath)
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(bytes);
+        file.clear();
+      } else {
+        Directory(outPath).createSync(recursive: true);
+      }
     }
+  } finally {
+    await input.close();
   }
 }
 
 Future<void> extractZipFile(String zipFilePath, String destinationDir) async {
   if (PlatformUtils.isOhos) {
-    // 在 OHOS 上直接读入内存解压，避免 InputFileStream 可能的兼容问题
     await extractPortableZipFile(zipFilePath, destinationDir);
     return;
   }

@@ -10,16 +10,17 @@ import 'package:pica_comic/pages/search_result_page.dart';
 //import 'package:pica_comic/utils/extensions.dart';
 import 'package:pica_comic/utils/translations.dart';
 
-import '../network/res.dart';
+import 'package:pica_comic/foundation/search_sources.dart';
 
 class AggregatedSearchPage extends StatefulWidget {
-   const AggregatedSearchPage({
+  const AggregatedSearchPage({
     super.key,
     required this.keyword,
     this.displayMode = 1,
   });
 
   final String keyword;
+
   /// 1: separate display (分开展示), 2: merged display (合并展示)
   final int displayMode;
 
@@ -60,7 +61,7 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
 
   @override
   Widget build(BuildContext context) {
-        if (widget.displayMode == 2) {
+    if (widget.displayMode == 2) {
       return Scaffold(
         appBar: AppBar(
           title: TextField(
@@ -129,17 +130,14 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
         slivers: [
           SliverList(
             key: ValueKey(_keyword),
-            delegate: SliverChildBuilderDelegate(
-              (context, index) {
-                final source = sources[index];
-                return _SearchResultItem(
-                  key: ValueKey(source.key + _keyword),
-                  source: source,
-                  keyword: _keyword,
-                );
-              },
-              childCount: sources.length,
-            ),
+            delegate: SliverChildBuilderDelegate((context, index) {
+              final source = sources[index];
+              return _SearchResultItem(
+                key: ValueKey(source.key + _keyword),
+                source: source,
+                keyword: _keyword,
+              );
+            }, childCount: sources.length),
           ),
         ],
       ),
@@ -148,7 +146,7 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
 }
 
 class _MergedSearchComicList extends ComicsPage<BaseComic> {
-    _MergedSearchComicList({
+  _MergedSearchComicList({
     super.key,
     required this.keyword,
     required this.header,
@@ -165,74 +163,66 @@ class _MergedSearchComicList extends ComicsPage<BaseComic> {
   @override
   String? get title => null;
 
- @override
-   String? get tag => "aggregated_merged";
-
   @override
-    final Map<String, String> _comicSources = {};
+  String? get tag => "aggregated_merged";
+
+  final Map<BaseComic, String> _comicSources = Map.identity();
 
   @override
   Future<Res<List<BaseComic>>> getComics(int i) async {
     final sources = ComicSource.sources
-        .where((e) =>
-            e.searchPageData != null && e.searchPageData!.loadPage != null)
+        .where(
+          (e) => e.searchPageData != null && e.searchPageData!.loadPage != null,
+        )
         .toList();
 
     // Fetch all sources in parallel
-    final results = await Future.wait(sources.map((source) async {
-      final options = (source.searchPageData!.searchOptions ?? [])
-          .map((e) => e.defaultValue)
-          .toList();
-      final res = await source.searchPageData!.loadPage!(keyword, i, options);
-         return (source: source, res: res);
-    }));
+    final results = await Future.wait(
+      sources.map((source) async {
+        final options = (source.searchPageData!.searchOptions ?? [])
+            .map((e) => e.defaultValue)
+            .toList();
+        final res = await loadSearchSource(
+          () => source.searchPageData!.loadPage!(keyword, i, options),
+        );
+        return (source: source, res: res);
+      }),
+    );
 
-    // Collect non-error results with their source keys
-    final sourceResults = <({ComicSource source, List<BaseComic> comics})>[];
+    final pages = <String, List<BaseComic>>{};
+    int? maxPages;
     for (final r in results) {
-      if (!r.res.error) {
-        sourceResults.add((source: r.source, comics: r.res.data));
+      if (r.res.error) continue;
+      pages[r.source.key] = r.res.data;
+      final count = r.res.subData;
+      if (count is int && (maxPages == null || count > maxPages)) {
+        maxPages = count;
       }
     }
-
+    if (pages.isEmpty && results.isNotEmpty) {
+      return const Res.error('所有来源搜索失败，请重试');
+    }
     final merged = <BaseComic>[];
-    final ids = <String>{};
-    dynamic firstSubData;
-
-    // Round-robin interleave: take one from each source in turn
-    final indices = List.filled(sourceResults.length, 0);
-    bool hasMore = true;
-    while (hasMore) {
-      hasMore = false;
-      for (var j = 0; j < sourceResults.length; j++) {
-        final entry = sourceResults[j];
-        if (indices[j] < entry.comics.length) {
-          hasMore = true;
-          final comic = entry.comics[indices[j]];
-          indices[j]++;
-          if (ids.add(comic.id)) {
-            _comicSources[comic.id] = entry.source.key;
-            merged.add(comic);
-          }
-        }
-      }
+    for (final (key, comic) in interleaveSearchResults(
+      pages,
+      (item) => item.id,
+    )) {
+      _comicSources[comic] = key;
+      merged.add(comic);
     }
-
-    return Res<List<BaseComic>>(merged, subData: firstSubData);
+    return Res<List<BaseComic>>(merged, subData: maxPages);
   }
-
 
   @override
   Widget buildItem(BuildContext context, BaseComic item) {
     return buildComicTile(
       context,
       item,
-      _comicSources[item.id] ?? sourceKey,
+      _comicSources[item] ?? sourceKey,
       addonMenuOptions: addonMenuOptions,
-     badge: ComicSource.find(_comicSources[item.id] ?? sourceKey)?.name,
     );
   }
-  }
+}
 
 class _SearchResultItem extends StatefulWidget {
   const _SearchResultItem({
@@ -263,29 +253,24 @@ class _SearchResultItemState extends State<_SearchResultItem>
 
   String? error;
 
-  void load() async {
+  int _request = 0;
+
+  Future<void> load() async {
+    final request = ++_request;
     final data = widget.source.searchPageData!;
-    var options =
-        (data.searchOptions ?? []).map((e) => e.defaultValue).toList();
-    if (data.loadPage != null) {
-      var res = await data.loadPage!(widget.keyword, 1, options);
-      if (!res.error) {
-        setState(() {
-          comics = res.data;
-          isLoading = false;
-        });
-      } else {
-        setState(() {
-          error = res.errorMessage ?? "Unknown error".tl;
-          isLoading = false;
-        });
-      }
-    } else {
-      setState(() {
-        error = "Search not supported".tl;
-        isLoading = false;
-      });
-    }
+    final loader = data.loadPage;
+    final options = (data.searchOptions ?? [])
+        .map((e) => e.defaultValue)
+        .toList();
+    final result = loader == null
+        ? Res<List<BaseComic>>.error('Search not supported'.tl)
+        : await loadSearchSource(() => loader(widget.keyword, 1, options));
+    if (!mounted || request != _request) return;
+    setState(() {
+      comics = result.dataOrNull;
+      error = result.errorMessage;
+      isLoading = false;
+    });
   }
 
   @override
@@ -297,7 +282,8 @@ class _SearchResultItemState extends State<_SearchResultItem>
   @override
   void didUpdateWidget(_SearchResultItem oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.keyword != widget.keyword) {
+    if (oldWidget.keyword != widget.keyword ||
+        oldWidget.source != widget.source) {
       setState(() {
         isLoading = true;
         comics = null;
@@ -327,11 +313,7 @@ class _SearchResultItemState extends State<_SearchResultItem>
         children: [
           Expanded(
             child: IgnorePointer(
-              child: buildComicTile(
-                context,
-                c,
-                widget.source.key,
-              ),
+              child: buildComicTile(context, c, widget.source.key),
             ),
           ),
           Padding(
@@ -387,31 +369,48 @@ class _SearchResultItemState extends State<_SearchResultItem>
       children: [
         ListTile(
           title: Text(widget.source.name.tl),
+          trailing:
+              error != null &&
+                  !isLoading &&
+                  widget.source.searchPageData?.loadPage != null
+              ? TextButton(
+                  onPressed: () {
+                    setState(() {
+                      isLoading = true;
+                      error = null;
+                    });
+                    load();
+                  },
+                  child: const Text('重试'),
+                )
+              : null,
         ),
         if (isLoading)
           SizedBox(
             height: _kComicHeight,
             width: double.infinity,
             child: Shimmer(
-              child: LayoutBuilder(builder: (context, constrains) {
-                var itemWidth = _comicWidth + _kLeftPadding;
-                var items = (constrains.maxWidth / itemWidth).ceil();
-                return Stack(
-                  children: [
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      bottom: 0,
-                      child: Row(
-                        children: List.generate(
-                          items,
-                          (index) => buildPlaceHolder(),
+              child: LayoutBuilder(
+                builder: (context, constrains) {
+                  var itemWidth = _comicWidth + _kLeftPadding;
+                  var items = (constrains.maxWidth / itemWidth).ceil();
+                  return Stack(
+                    children: [
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        child: Row(
+                          children: List.generate(
+                            items,
+                            (index) => buildPlaceHolder(),
+                          ),
                         ),
                       ),
-                    )
-                  ],
-                );
-              }),
+                    ],
+                  );
+                },
+              ),
             ),
           )
         else if (error != null || comics == null || comics!.isEmpty)
@@ -429,7 +428,7 @@ class _SearchResultItemState extends State<_SearchResultItem>
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
-                  )
+                  ),
                 ],
               ),
             ),
@@ -439,9 +438,7 @@ class _SearchResultItemState extends State<_SearchResultItem>
             height: _kComicHeight,
             child: ListView(
               scrollDirection: Axis.horizontal,
-              children: [
-                for (var c in comics!) buildComic(c),
-              ],
+              children: [for (var c in comics!) buildComic(c)],
             ),
           ),
       ],

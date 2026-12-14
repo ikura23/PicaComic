@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'package:pica_comic/foundation/backup_manifest.dart';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
+
+import 'package:pica_comic/foundation/animated_image_accelerator.dart';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:file_selector/file_selector.dart';
@@ -166,7 +168,7 @@ Future<bool> exportPdf(String pdfPath) async {
       final FileSaveLocation? result = await getSaveLocation(
         suggestedName: File(pdfPath).name,
         acceptedTypeGroups: [
-          const XTypeGroup(label: 'pdf', extensions: ['pdf'])
+          const XTypeGroup(label: 'pdf', extensions: ['pdf']),
         ],
       );
 
@@ -358,14 +360,34 @@ Future<void> checkDownloadPath() async {
   }
 }
 
-Future<String?> _exportData(String path, String appdataString,
-    String? downloadPath, String outPath) async {
-  var encode = createPortableZipWriter(outPath);
+Future<String?> writeBackupArchive(
+  String path,
+  String appdataString,
+  String? downloadPath,
+  String outPath, {
+  bool portable = false,
+}) async {
+  final files = <String, File>{};
+  final stage = await Directory(path).createTemp('backup_export_');
+  void addEntry(String name, String source) {
+    final normalized = name.replaceAll('\\', '/');
+    if (files.containsKey(normalized)) throw const FormatException('备份条目重复');
+    final original = File(source);
+    if (original.absolute.path == File(outPath).absolute.path) return;
+    if (normalized.startsWith('download/')) {
+      files[normalized] = original;
+    } else {
+      final frozen = File('${stage.path}/payload/$normalized');
+      frozen.parent.createSync(recursive: true);
+      files[normalized] = original.copySync(frozen.path);
+    }
+  }
+
   try {
     void addDirectoryToZip(Directory directory, String zipPath) {
-      for (final entry in directory.listSync()) {
+      for (final entry in directory.listSync(followLinks: false)) {
         if (entry is File) {
-          encode.addFile('$zipPath/${entry.name}', entry.path);
+          addEntry('$zipPath/${entry.name}', entry.path);
         } else if (entry is Directory) {
           addDirectoryToZip(entry, '$zipPath/${entry.name}');
         }
@@ -374,22 +396,22 @@ Future<String?> _exportData(String path, String appdataString,
 
     void addOptionalDirectoryWithMarker(String name) {
       final directory = Directory("$path${pathSep}$name");
-      final marker = File("$path${pathSep}$name.marker");
+      final marker = File("${stage.path}/$name.marker");
       if (directory.existsSync()) {
         marker.writeAsStringSync("");
-        encode.addFile(marker.name, marker.path);
+        addEntry(marker.name, marker.path);
         addDirectoryToZip(directory, name);
       }
     }
 
-    var filePath = "$path${pathSep}appdata";
+    var filePath = "${stage.path}${pathSep}appdata";
     var file = File(filePath);
     if (file.existsSync()) {
       file.deleteSync();
     }
     file.createSync();
     file.writeAsStringSync(appdataString);
-    encode.addFile(file.uri.pathSegments.last, file.path);
+    addEntry(file.uri.pathSegments.last, file.path);
     var localFavorite = File("$path${pathSep}local_favorite.db");
     var history = File("$path${pathSep}history.db");
     var translationStore = File("$path${pathSep}image_translation.db");
@@ -397,7 +419,7 @@ Future<String?> _exportData(String path, String appdataString,
     var localComicFolders = File("$path${pathSep}local_comic_folders.json");
     var localAddComicUi = File("$path${pathSep}local_add_comic_ui.json");
     var localAddComic = Directory("$path${pathSep}local_add_comic");
-    var localAddComicMarker = File("$path${pathSep}local_add_comic.marker");
+    var localAddComicMarker = File("${stage.path}/local_add_comic.marker");
     if (!localFavorite.existsSync()) {
       localFavorite.createSync();
     }
@@ -412,82 +434,78 @@ Future<String?> _exportData(String path, String appdataString,
       localAddComicUi.createSync();
       localAddComicUi.writeAsStringSync("{}");
     }
-    encode.addFile(
-        localFavorite.name, localFavorite.path.replaceAll("\\", "/"));
-    encode.addFile(history.name, history.path);
+    addEntry(localFavorite.name, localFavorite.path.replaceAll("\\", "/"));
+    addEntry(history.name, history.path);
     if (translationStore.existsSync()) {
-      encode.addFile(translationStore.name, translationStore.path);
+      addEntry(translationStore.name, translationStore.path);
     }
     if (detailsCache.existsSync()) {
-      encode.addFile(detailsCache.name, detailsCache.path);
+      addEntry(detailsCache.name, detailsCache.path);
     }
-    encode.addFile(localComicFolders.name, localComicFolders.path);
-    encode.addFile(localAddComicUi.name, localAddComicUi.path);
+    addEntry(localComicFolders.name, localComicFolders.path);
+    addEntry(localAddComicUi.name, localAddComicUi.path);
     final cookiesDb = File("$path/cookies.db");
     if (cookiesDb.existsSync()) {
-      encode.addFile('cookies.db', cookiesDb.path);
+      addEntry('cookies.db', cookiesDb.path);
     }
     final comicSourceDir = Directory("$path/comic_source");
     if (comicSourceDir.existsSync()) {
-      await for (var entry in comicSourceDir.list()) {
+      await for (var entry in comicSourceDir.list(followLinks: false)) {
         if (entry is File) {
-          encode.addFile('comic_source/${entry.name}', entry.path);
+          addEntry('comic_source/${entry.name}', entry.path);
         }
       }
     }
     if (localAddComic.existsSync()) {
       localAddComicMarker.writeAsStringSync("");
-      encode.addFile(localAddComicMarker.name, localAddComicMarker.path);
+      addEntry(localAddComicMarker.name, localAddComicMarker.path);
       addDirectoryToZip(localAddComic, 'local_add_comic');
     }
     addOptionalDirectoryWithMarker('chapter_comments');
     addOptionalDirectoryWithMarker('comic_comments');
     if (downloadPath != null) {
-      downloadPath = downloadPath.replaceAll('\\', '/');
-      var sourceFolder =
-          downloadPath.substring(0, downloadPath.lastIndexOf('/'));
-      void walk(String path) {
-        for (var entry in Directory(path).listSync()) {
-          if (entry is Directory) {
-            walk(entry.path);
-          } else {
-            var filePathInZip = entry.path.replaceFirst(sourceFolder, "");
-            if (filePathInZip.startsWith('/') ||
-                filePathInZip.startsWith('\\')) {
-              filePathInZip = filePathInZip.substring(1);
-            }
-            encode.addFile(filePathInZip, entry.path);
-          }
-        }
+      addDirectoryToZip(Directory(downloadPath), 'download');
+    }
+    final manifest = File('${stage.path}/$backupManifestName');
+    await manifest.writeAsString(
+      jsonEncode(await buildBackupManifest(files)),
+      flush: true,
+    );
+    final encode = createPortableZipWriter(outPath, portable: portable);
+    try {
+      for (final entry in files.entries) {
+        encode.addFile(entry.key, entry.value.path);
       }
-
-      walk(downloadPath);
+      encode.addFile(backupManifestName, manifest.path);
+    } finally {
+      encode.close();
     }
     return null;
   } catch (e) {
     return e.toString();
   } finally {
-    final localAddComicMarker = File("$path${pathSep}local_add_comic.marker");
-    if (localAddComicMarker.existsSync()) {
-      localAddComicMarker.deleteSync();
-    }
-    for (final markerName in [
-      'chapter_comments.marker',
-      'comic_comments.marker'
-    ]) {
-      final marker = File("$path${pathSep}$markerName");
-      if (marker.existsSync()) {
-        marker.deleteSync();
-      }
-    }
-    encode.close();
+    await stage.delete(recursive: true);
   }
 }
 
-Future<String> exportDataToFile(bool includeDownload, String outPath) async {
+Future<String> exportDataToFile(
+  bool includeDownload,
+  String outPath, {
+  int? syncVersion,
+}) async {
   var path = App.dataPath;
   try {
-    var appdataString = const JsonEncoder().convert(appdata.toJson());
+    final payload = appdata.toJson();
+    payload['backupFormat'] = 1;
+    payload['animatedLoopMode'] =
+        AnimatedPlaybackSpeedController.instance.loopMode.name;
+    payload['animatedPlaybackSpeed'] =
+        AnimatedPlaybackSpeedController.instance.speed;
+    if (syncVersion != null) {
+      payload['settings'] = List<String>.of(appdata.settings)
+        ..[46] = '$syncVersion';
+    }
+    final appdataString = jsonEncode(payload);
     var downloadPath = includeDownload ? DownloadManager().path : null;
     // 导出前对全部核心 SQLite 数据库执行 WAL checkpoint，确保最新写入完整落入主 .db 文件。
     for (final dbName in const [
@@ -501,20 +519,33 @@ Future<String> exportDataToFile(bool includeDownload, String outPath) async {
       if (File(dbPath).existsSync()) {
         try {
           await DatabaseGateway.instance.isolateOp(dbPath, (db) {
-            db.execute('PRAGMA wal_checkpoint(TRUNCATE);');
+            final result = db.select('PRAGMA wal_checkpoint(TRUNCATE);');
+            if (result.first.values.first != 0) throw StateError('数据库忙，稍后重试');
           });
         } catch (e, s) {
           Log.warning('Export Data', 'Failed to checkpoint $dbName: $e\n$s');
+          if (dbName == 'history.db' || dbName == 'local_favorite.db') rethrow;
         }
       }
     }
-    var res = await compute<List<String?>, String?>(
-        (message) =>
-            _exportData(message[0]!, message[1]!, message[2], message[3]!),
-        [path, appdataString, downloadPath, outPath]);
-
-    if (res != null) {
-      throw Exception(res);
+    final destination = File(outPath);
+    await destination.parent.create(recursive: true);
+    final staging = await destination.parent.createTemp('picadata-');
+    try {
+      final output = File('${staging.path}/backup.picadata');
+      var res = await compute<List<String?>, String?>(
+        (message) => writeBackupArchive(
+          message[0]!,
+          message[1]!,
+          message[2],
+          message[3]!,
+        ),
+        [path, appdataString, downloadPath, output.path],
+      );
+      if (res != null) throw Exception(res);
+      await output.rename(outPath);
+    } finally {
+      await staging.delete(recursive: true);
     }
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
@@ -533,9 +564,6 @@ Future<bool> runExportData(bool includeDownload) async {
         return true;
       }
       outPath = result.path;
-    }
-    if (await File(outPath).exists()) {
-      await File(outPath).delete();
     }
     await exportDataToFile(includeDownload, outPath);
 
@@ -656,6 +684,7 @@ Future<MigrationImportResult> importBackupFileSafe(
   String filePath, {
   bool checkTimestamp = false,
   bool linkExternalDownloadPath = false,
+  bool keepSyncConfig = false,
 }) async {
   final path = (await getApplicationSupportDirectory()).path;
   final inspection = await inspectBackupFile(filePath);
@@ -700,6 +729,7 @@ Future<MigrationImportResult> importBackupFileSafe(
   ComicDetailsCache().close();
 
   MigrationRollbackSnapshot? snapshot;
+  var rollbackFailed = false;
   String? linkedExternalPath;
   String data = '';
   final tempDirPath = '$path${pathSep}dataTemp';
@@ -719,6 +749,7 @@ Future<MigrationImportResult> importBackupFileSafe(
 
       await extractZipFile(backupPath, extractRoot);
       _flattenExtractedRoot(extractRoot);
+      await verifyBackupDirectory(Directory(extractRoot));
 
       const knownDirectories = {
         "comic_source",
@@ -842,12 +873,15 @@ Future<MigrationImportResult> importBackupFileSafe(
     }
 
     final json = const JsonDecoder().convert(data) as Map<String, dynamic>;
-    final dataReadRes = appdata.readDataFromJson(json);
+    final dataReadRes = await appdata.readDataFromJson(
+      json,
+      keepSyncConfig: keepSyncConfig,
+    );
     if (!dataReadRes) {
       throw Exception('解析 appdata 设置数据失败，已自动回滚原数据。');
     }
 
-    await ComicSource.reload();
+    await ComicSource.reload(resetBuiltInData: true);
     SingleInstanceCookieJar.instance?.init();
     await DownloadManager().init();
     await LocalFavoritesManager().readData();
@@ -867,6 +901,15 @@ Future<MigrationImportResult> importBackupFileSafe(
       }
     }
 
+    final loop = AnimatedLoopMode.values
+        .where((mode) => mode.name == json['animatedLoopMode'])
+        .firstOrNull;
+    if (loop != null)
+      AnimatedPlaybackSpeedController.instance.setLoopMode(loop);
+    final savedSpeed = json['animatedPlaybackSpeed'];
+    if (savedSpeed is num && kAnimatedSpeedOptions.contains(savedSpeed)) {
+      AnimatedPlaybackSpeedController.instance.setSpeed(savedSpeed.toDouble());
+    }
     return MigrationImportResult(
       success: true,
       inspection: inspection,
@@ -874,22 +917,26 @@ Future<MigrationImportResult> importBackupFileSafe(
       needsOnlineSourceHint: inspection.needsOnlineSourceHint,
     );
   } catch (e, s) {
+    appdata.settings[46] = currentVersion.toString();
     Log.error("importData", "$e\n$s");
     try {
       snapshot?.restore();
     } catch (restoreErr, restoreStack) {
+      rollbackFailed = true;
       Log.error("importData.rollback", "$restoreErr\n$restoreStack");
     }
-    await ComicSource.reload();
+    await ComicSource.reload(resetBuiltInData: true);
     SingleInstanceCookieJar.instance?.init();
     await DownloadManager().init();
     return MigrationImportResult(
       success: false,
-      errorMessage: '导入失败（已自动还原原有数据）：$e',
+      errorMessage: rollbackFailed
+          ? '导入失败，自动还原未完成。请保留回滚快照并暂停同步。'
+          : '导入失败，请检查备份文件与剩余空间。',
       inspection: inspection,
     );
   } finally {
-    snapshot?.dispose();
+    if (!rollbackFailed) snapshot?.dispose();
     final tempDir = Directory(tempDirPath);
     if (tempDir.existsSync()) {
       try {
@@ -1006,12 +1053,10 @@ Future<String?> getDataFromUserSelectedFile(List<String> extensions) async {
     var params = const OpenFileDialogParams();
     filePath = await FlutterFileDialog.pickFile(params: params);
   } else {
-    XTypeGroup typeGroup = XTypeGroup(
-      label: 'data',
-      extensions: extensions,
+    XTypeGroup typeGroup = XTypeGroup(label: 'data', extensions: extensions);
+    final XFile? file = await openFile(
+      acceptedTypeGroups: <XTypeGroup>[typeGroup],
     );
-    final XFile? file =
-        await openFile(acceptedTypeGroups: <XTypeGroup>[typeGroup]);
     filePath = file?.path;
   }
   if (filePath == null) {

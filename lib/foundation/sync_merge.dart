@@ -616,6 +616,18 @@ bool shouldBlockEmptyUpload({
   return false;
 }
 
+int? backupVersion(String name) {
+  final match = RegExp(r'^(0|[1-9][0-9]*)\.picadata$').firstMatch(name);
+  return match == null ? null : int.tryParse(match[1]!);
+}
+
+/// 兼容秒级版本，避免同秒更新和时钟回拨覆盖已有文件。
+int nextBackupVersion(int now, int local, int? remote) {
+  final previous = max(local, remote ?? 0);
+  if (previous == 0x7fffffffffffffff) throw StateError('备份版本超出范围');
+  return max(now, previous + 1);
+}
+
 /// 挑选需要清理的过期 WebDAV 备份文件名（按版本号时间降序，仅保留最近 [keepCount] 份）。
 List<String> selectExpiredBackupsToRemove(
   Iterable<String> fileNames, {
@@ -623,9 +635,7 @@ List<String> selectExpiredBackupsToRemove(
 }) {
   final versioned = <({String name, int version})>[];
   for (final name in fileNames) {
-    if (!name.endsWith('.picadata')) continue;
-    final stem = name.substring(0, name.length - '.picadata'.length);
-    final parsed = int.tryParse(stem);
+    final parsed = backupVersion(name);
     if (parsed != null) {
       versioned.add((name: name, version: parsed));
     }
@@ -671,7 +681,7 @@ class SyncRateLimitBackoff {
     _consecutive429++;
     final seconds = min(
       maxCooldownSeconds,
-      baseCooldownSeconds * (1 << (_consecutive429 - 1)),
+      baseCooldownSeconds * (1 << min(20, _consecutive429 - 1)),
     );
     final duration = Duration(seconds: seconds);
     _cooldownUntil = now.add(duration);

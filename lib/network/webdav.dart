@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io' as io;
 import 'dart:math';
 
+import 'package:dio/dio.dart' show InterceptorsWrapper;
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/components/components.dart';
@@ -10,7 +11,6 @@ import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/sync_merge.dart';
-import 'package:pica_comic/utils/extensions.dart';
 import 'package:pica_comic/utils/io_tools.dart';
 import 'package:pica_comic/utils/translations.dart';
 import 'package:webdav_client/webdav_client.dart';
@@ -55,7 +55,7 @@ class Webdav {
 
   /// 后台自动同步入口：带 6 秒防抖与 429 冷却退避，避免频繁写入触发网盘限流。
   static void scheduleAutoUpload() {
-    if (suppressAutoUpload) return;
+    if (suppressAutoUpload || !appdata.autoSyncEnabled) return;
     final configs = appdata.settings[45].split(';');
     if (configs.length != 4 || configs.elementAtOrNull(0) == "") {
       return;
@@ -77,29 +77,31 @@ class Webdav {
   /// Sync current data to webdav server. Return true if success.
   static Future<bool> uploadData([String? config]) async {
     final isManual = config != null;
-    if (!isManual && suppressAutoUpload) {
+    if (!isManual && (suppressAutoUpload || !appdata.autoSyncEnabled)) {
       return true;
     }
     if (!isManual && _rateLimitBackoff.isCoolingDown(DateTime.now())) {
       return true;
     }
-    if (_haveWaitingTask) {
+    if (!isManual && _haveWaitingTask) {
       return true;
     }
     if (_isOperating) {
-      _haveWaitingTask = true;
+      if (!isManual) _haveWaitingTask = true;
       while (_isOperating) {
         await Future.delayed(const Duration(milliseconds: 100));
       }
     }
-    _haveWaitingTask = false;
+    if (!isManual) _haveWaitingTask = false;
     _isOperating = true;
+    io.File? uploadFile;
 
     try {
+      if (!isManual && !appdata.autoSyncEnabled) return true;
       final effectiveConfig = config ?? appdata.settings[45];
       var configs = effectiveConfig.split(';');
       if (configs.length != 4 || configs.elementAtOrNull(0) == "") {
-        return true;
+        return !isManual;
       }
       if (!configs[3].endsWith('/') && !configs[3].endsWith('\\')) {
         configs[3] += '/';
@@ -135,6 +137,7 @@ class Webdav {
       );
       client.setHeaders({'content-type': 'text/plain'});
 
+      client.setConnectTimeout(8000);
       final files = await client.readDir(configs[3]);
       final remoteFileNames = <String>[];
       int? maxRemoteVersion;
@@ -142,17 +145,20 @@ class Webdav {
         final name = file.name;
         if (name == null || name.isEmpty) continue;
         remoteFileNames.add(name);
-        final stem = name.split(".").first;
-        if (stem.isNum) {
-          maxRemoteVersion = max(maxRemoteVersion ?? 0, int.parse(stem));
+        final stem = backupVersion(name);
+        if (stem != null) {
+          maxRemoteVersion = max(maxRemoteVersion ?? 0, stem);
         }
       }
 
-      // 若远端存在比本机上次同步版本更新的备份，先增量拉取合并到本地，再上传合并后的并集，彻底消除多设备互相覆盖
+      // 云端有较新备份时先合并，失败时禁止继续上传。
       final localVersion = int.tryParse(appdata.settings[46]) ?? 0;
-      if (!isManual &&
-          maxRemoteVersion != null &&
-          maxRemoteVersion > localVersion) {
+      if (maxRemoteVersion != null && maxRemoteVersion > localVersion) {
+        if (isManual) {
+          // 手动上传不应悄悄导入云端设置。先请用户明确选择下载。
+          showToast(message: "云端有更新，请先下载合并，再上传");
+          return false;
+        }
         final cachePath = (await getApplicationCacheDirectory()).path;
         final mergeDownloadPath = "$cachePath/picadata_premerge";
         final prevSuppress = suppressAutoUpload;
@@ -162,7 +168,7 @@ class Webdav {
             "${configs[3]}$maxRemoteVersion.picadata",
             mergeDownloadPath,
           );
-          final mergeOk = await importData(mergeDownloadPath, false);
+          final mergeOk = (await importBackupFileSafe(mergeDownloadPath, keepSyncConfig: true)).success;
           if (!mergeOk) {
             LogManager.addLog(
               LogLevel.warning,
@@ -180,8 +186,9 @@ class Webdav {
           LogManager.addLog(
             LogLevel.warning,
             "Sync",
-            "Pre-upload merge skipped due to error: $e\n$s",
+            "Upload aborted after pre-merge error: $e\n$s",
           );
+          rethrow;
         } finally {
           suppressAutoUpload = prevSuppress;
           final tempMergeFile = io.File(mergeDownloadPath);
@@ -193,24 +200,33 @@ class Webdav {
         }
       }
 
-      final previousVersionStr = appdata.settings[46];
-      final newVersion = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      appdata.settings[46] = newVersion.toString();
-      appdata.updateSettings(false);
-
+      final newVersion = nextBackupVersion(
+        DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        localVersion,
+        maxRemoteVersion,
+      );
       final uploadName = "$newVersion.picadata";
-      try {
-        final localZip = await exportDataToFile(
-          false,
-          "${App.cachePath}/userdata.picadata",
-        );
-        await client.writeFromFile(localZip, "${configs[3]}$uploadName");
-      } catch (_) {
-        // 上传失败时回滚本地版本号，避免后续误跳过远端预合并
-        appdata.settings[46] = previousVersionStr;
-        appdata.updateSettings(false);
-        rethrow;
+      uploadFile = io.File("${App.cachePath}/webdav_upload.picadata");
+      final localZip = await exportDataToFile(
+        false,
+        uploadFile.path,
+        syncVersion: newVersion,
+      );
+      // 导出期间另一设备可能已上传。留到下次合并，不抢写新版本。
+      final latest = await client.readDir(configs[3]);
+      if (latest.any((f) => (backupVersion(f.name ?? '') ?? -1) >
+          (maxRemoteVersion ?? -1))) {
+        if (!isManual) scheduleAutoUpload();
+        return false;
       }
+      if (!isManual && (!appdata.autoSyncEnabled || appdata.settings[45] != effectiveConfig)) return false;
+      client.c.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+        if (options.method == 'PUT') options.headers['If-None-Match'] = '*';
+        handler.next(options);
+      }));
+      await client.writeFromFile(localZip, "${configs[3]}$uploadName");
+      appdata.settings[46] = newVersion.toString();
+      await appdata.updateSettings(false);
       _rateLimitBackoff.recordSuccess();
       _recordSyncedBaseline();
 
@@ -242,6 +258,11 @@ class Webdav {
       }
       return false;
     } finally {
+      try {
+        await uploadFile?.delete();
+      } on io.FileSystemException {
+        // Temporary file may already have been removed.
+      }
       _isOperating = false;
     }
   }
@@ -258,7 +279,7 @@ class Webdav {
       config ??= appdata.settings[45];
       var configs = config.split(';');
       if (configs.length != 4 || configs.elementAtOrNull(0) == "") {
-        return true;
+        return !force;
       }
       if (!configs[3].endsWith('/') && !configs[3].endsWith('\\')) {
         configs[3] += '/';
@@ -277,9 +298,9 @@ class Webdav {
         for (var file in files) {
           var name = file.name;
           if (name != null) {
-            var version = name.split(".").first;
-            if (version.isNum) {
-              maxVersion = max(maxVersion ?? 0, int.parse(version));
+            final version = backupVersion(name);
+            if (version != null) {
+              maxVersion = max(maxVersion ?? 0, version);
             }
           }
         }
@@ -296,7 +317,8 @@ class Webdav {
 
         var cachePath = (await getApplicationCacheDirectory()).path;
         await client.read2File("${configs[3]}$fileName", "$cachePath/picadata");
-        var res = await importData("$cachePath/picadata", !force);
+        final res = (await importBackupFileSafe("$cachePath/picadata",
+            checkTimestamp: !force, keepSyncConfig: true)).success;
         if (res) {
           _rateLimitBackoff.recordSuccess();
           _recordSyncedBaseline();
@@ -342,9 +364,9 @@ class Webdav {
     for (final file in files) {
       final name = file.name;
       if (name == null || name.isEmpty) continue;
-      final version = name.split('.').first;
-      if (version.isNum) {
-        maxVersion = max(maxVersion ?? 0, int.parse(version));
+      final version = backupVersion(name);
+      if (version != null) {
+        maxVersion = max(maxVersion ?? 0, version);
       } else if (name.endsWith('.picadata') || name == 'picadata') {
         fallbackPicadata = name;
       }
@@ -360,6 +382,7 @@ class Webdav {
   }
 
   static void syncData() async {
+    if (!appdata.autoSyncEnabled) return;
     var configs = appdata.settings[45].split(';');
     if (configs.length != 4 || configs.elementAtOrNull(0) == "") {
       return;
@@ -375,13 +398,14 @@ class Webdav {
     await Future.delayed(const Duration(milliseconds: 50));
     if (!res) {
       controller.close();
-      appdata.settings[45] = "${appdata.settings[45]};0";
-      appdata.updateSettings(false);
+      appdata.setAutoSync(false);
+      await appdata.writeImplicitData();
       showToast(
         message: "下载数据失败, 已禁用同步".tl,
         trailing: Button.icon(
           onPressed: () {
-            appdata.settings[45] = configs.join(';');
+            appdata.setAutoSync(true);
+            unawaited(appdata.writeImplicitData());
             syncData();
           },
           icon: const Icon(Icons.refresh),

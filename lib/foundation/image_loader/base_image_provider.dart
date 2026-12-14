@@ -53,9 +53,12 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
             data = _cache[key.key];
           } else {
             data = await load(chunkEvents);
-            _checkCacheSize();
-            _cache[key.key] = data;
-            _cacheSize += data.length;
+            if (data.isNotEmpty && data.length <= _cacheSizeLimit) {
+              _cacheSize -= _cache.remove(key.key)?.length ?? 0;
+              _cache[key.key] = data;
+              _cacheSize += data.length;
+              _checkCacheSize();
+            }
           }
         } catch (e) {
           if(e.toString().contains("Maximum image loading limit reached")) {
@@ -96,6 +99,7 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
           fallbackDecode: decode,
         );
       } catch (e) {
+        _cacheSize -= _cache.remove(key.key)?.length ?? 0;
         await CacheManager().delete(this.key);
         Object error = e;
         if (data.length < 2 * 1024) {
@@ -139,7 +143,7 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
   }
 
   static void setCacheSizeLimit(int size){
-    _cacheSizeLimit = size;
+    _cacheSizeLimit = size < 0 ? 0 : size;
     _checkCacheSize();
   }
 

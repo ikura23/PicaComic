@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'package:flutter/foundation.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/network/jm_network/jm_network.dart';
@@ -20,6 +19,12 @@ String get pathSep => Platform.pathSeparator;
 var downloadManager = DownloadManager();
 
 class Appdata {
+  static String normalizeDownloadSort(String value) {
+    final order = int.tryParse(value.isEmpty ? '' : value[0]) ?? 0;
+    final ascending = value.length > 1 && value[1] == '1';
+    return '${order <= 3 ? order : 0}${ascending ? 1 : 0}';
+  }
+
   ///搜索历史
   List<String> searchHistory = [];
   Set<String> favoriteTags = {};
@@ -165,7 +170,21 @@ class Appdata {
     "lastYear", // 最近一年
     "0", // 图片收藏数量筛选
     "1", //15 webdav autoSync
+    "", //16 收藏更新页数，空值兼容以前与自动同步共用的设置
   ];
+
+  bool get autoSyncEnabled => implicitData[15] == '1';
+
+  int get favoriteUpdatePages {
+    final saved = int.tryParse(implicitData[16]);
+    final legacy = int.tryParse(implicitData[15]) ?? 1;
+    return saved ?? (legacy > 0 ? legacy : 1);
+  }
+
+  void setAutoSync(bool enabled) {
+    implicitData[16] = favoriteUpdatePages.toString();
+    implicitData[15] = enabled ? '1' : '0';
+  }
 
   /// Dynamic image-translation settings. Kept separate from the legacy
   /// numeric lists so existing settings files remain backward compatible.
@@ -460,9 +479,7 @@ class Appdata {
               implicitData.add("");
             }
             for (int i = 0; i < data.length && i < implicitData.length; i++) {
-              if (data[i] != null) {
-                implicitData[i] = data[i];
-              }
+              implicitData[i] = data[i];
             }
           } else {
             writeImplicitData();
@@ -489,9 +506,7 @@ class Appdata {
 
         // 安全复制数据
         for (int i = 0; i < data.length && i < implicitData.length; i++) {
-          if (data[i] != null) {
-            implicitData[i] = data[i];
-          }
+          implicitData[i] = data[i];
         }
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readImplicitData",
@@ -723,9 +738,7 @@ class Appdata {
         settings.add("0");
       }
 
-      if (settings[26].length < 2) {
-        settings[26] += "0";
-      }
+      settings[26] = normalizeDownloadSort(settings[26]);
 
       if (settings[10].isEmpty) {
         settings[10] = "0";
@@ -754,7 +767,7 @@ class Appdata {
         'image_translation_settings.json', translationSettings);
 
     if (syncData) {
-      Webdav.uploadData();
+      Webdav.scheduleAutoUpload();
     }
   }
 
@@ -763,15 +776,10 @@ class Appdata {
     await s.setStringList("firstUse", firstUse);
   }
 
-  void writeHistory() async {
-    var s = await SharedPreferences.getInstance();
-  }
+  void writeHistory() {}
 
   Future<void> writeData([bool sync = true]) async {
     await writeImplicitData();
-    if (sync) {
-      Webdav.scheduleAutoUpload();
-    }
     await updateSettings(sync);
     if (!App.isAndroid) {
       var s = await SharedPreferences.getInstance();
@@ -875,22 +883,25 @@ class Appdata {
         "translationImplicitData": translationImplicitData,
       };
 
-  bool readDataFromJson(Map<String, dynamic> json) {
+  Future<bool> readDataFromJson(Map<String, dynamic> json, {bool keepSyncConfig = false}) async {
     try {
       var newSettings = List<String>.from(json["settings"]);
       var downloadPath = settings[22];
       var authRequired = settings[13];
+      final syncConfig = settings[45];
       for (var i = 0; i < settings.length && i < newSettings.length; i++) {
         settings[i] = newSettings[i];
       }
+      settings[26] = normalizeDownloadSort(settings[26]);
       settings[22] = downloadPath;
       settings[13] = authRequired;
+      if (keepSyncConfig) settings[45] = syncConfig;
       var newFirstUse = List<String>.from(json["firstUse"]);
       for (var i = 0; i < firstUse.length && i < newFirstUse.length; i++) {
         firstUse[i] = newFirstUse[i];
       }
       if (json["history"] != null) {
-        history.readDataFromJson(json["history"]);
+        await history.readDataFromJson(json["history"]);
       }
       // merge data
       blockingKeyword = Set<String>.from(
@@ -906,7 +917,7 @@ class Appdata {
         translationImplicitData =
             Map<String, dynamic>.from(json['translationImplicitData'] as Map);
       }
-      writeData(false);
+      await writeData(false);
       return true;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Appdata.readDataFromJson",

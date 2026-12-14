@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -22,17 +23,18 @@ const List<double> kAnimatedSpeedOptions = [
 /// 单帧推进允许的最大壁钟步长（毫秒），防止切后台恢复时单步巨幅跳变。
 const int kAnimatedMaxFrameStepMs = 100;
 
-/// 高倍速追帧时单次允许跳过的最大中间帧数。
-const int kAnimatedMaxSkipFramesCap = 8;
-
 /// 触发降采样的最小缩放阈值（移植自 EhViewer AnimatedWebPDrawable）。
 const double kAnimatedDownscaleThreshold = 0.85;
 
 /// 降采样后允许的最小边长（像素）。
 const int kAnimatedMinDownscaledDim = 16;
 
-/// 默认动图解码长边像素上限（兼顾手机清晰度与 GPU 纹理上传带宽）。
-const int kDefaultMaxAnimatedDecodeDim = 1440;
+/// Avoid starving display indefinitely when decoding cannot keep up.
+const int kAnimatedMaxConsecutiveSkippedFrames = 4;
+
+/// 动图解码长边像素上限。提高到 2048，减少高分屏和放大阅读时的模糊，
+/// 同时限制预解码纹理占用，避免直接解码超大原图导致内存峰值过高。
+const int kDefaultMaxAnimatedDecodeDim = 2048;
 
 /// 检测字节流头部是否为 GIF 或多帧 Animated WebP。
 ///
@@ -137,14 +139,6 @@ Future<bool> isAnimatedImageFile(File file) async {
   return (width: dstW, height: dstH, downscaled: true);
 }
 
-/// 移植自 EhViewer `computeMaxSkipFrames`：根据播放倍速计算单次追帧允许跳过的中间帧数。
-///
-/// `<= 1.25x` 返回 `0`，保证慢放和原速逐帧无损播放；高倍速允许适度跳帧防止卡顿堆积。
-int computeMaxSkipFrames(double speed) {
-  if (speed <= 1.25) return 0;
-  return (speed.floor() + 1).clamp(1, kAnimatedMaxSkipFramesCap);
-}
-
 /// 格式化动图倍速显示文本（如 `1x`、`1.5x`、`0.25x`、`2x`）。
 String formatAnimatedSpeedLabel(double speed) {
   final rounded = (speed * 100).round() / 100.0;
@@ -163,7 +157,7 @@ String formatAnimatedSpeedLabel(double speed) {
 /// 负责消除帧解码抖动导致的累积漂移、动态支持倍速切换，并在高倍速时返回需追跳的中间帧数。
 class AnimatedPlaybackClock {
   AnimatedPlaybackClock({double initialSpeed = 1.0})
-      : _speed = initialSpeed.clamp(0.1, 8.0);
+    : _speed = initialSpeed.clamp(0.1, 8.0);
 
   double _speed;
   double _accumulatedMs = 0.0;
@@ -180,62 +174,55 @@ class AnimatedPlaybackClock {
     _lastVsyncTimestamp = null;
   }
 
-  /// 清零累积媒体时间（例如重新开始或帧切换异常恢复）。
-  void resetAll() {
-    _lastVsyncTimestamp = null;
-    _accumulatedMs = 0.0;
-  }
-
-  /// 推进一个 VSync 节拍，返回本次应当推进的帧数（`0` 表示当前帧尚未到期，`1` 表示切下一帧，`>1` 表示含追帧跳帧）。
-  int advanceOnVsync({
-    required Duration timestamp,
-    required int currentFrameDurationMs,
-  }) {
-    if (_lastVsyncTimestamp == null) {
-      _lastVsyncTimestamp = timestamp;
-      return 0;
-    }
-    final rawDeltaMs =
-        (timestamp - _lastVsyncTimestamp!).inMicroseconds / 1000.0;
+  // 每次只扣掉实际显示过的帧时长，避免变长帧被当成等长帧快进。
+  void tick(Duration timestamp) {
+    final previous = _lastVsyncTimestamp;
     _lastVsyncTimestamp = timestamp;
-    return advanceByDeltaMs(
-      deltaMs: rawDeltaMs,
-      currentFrameDurationMs: currentFrameDurationMs,
-    );
+    if (previous != null) {
+      _accumulatedMs +=
+          ((timestamp - previous).inMicroseconds / 1000).clamp(
+            0,
+            kAnimatedMaxFrameStepMs,
+          ) *
+          speed;
+    }
   }
 
-  /// 纯函数时间步进（便于单元测试直接验证任意帧间隔与倍速组合）。
-  int advanceByDeltaMs({
-    required double deltaMs,
-    required int currentFrameDurationMs,
-  }) {
-    if (deltaMs <= 0) return 0;
-    final clampedDelta = math.min(deltaMs, kAnimatedMaxFrameStepMs.toDouble());
-    final safeFrameMs = normalizeFrameDurationMs(currentFrameDurationMs);
-
-    _accumulatedMs += clampedDelta * _speed;
-    if (_accumulatedMs < safeFrameMs) {
-      return 0;
-    }
-
-    final maxSteps = 1 + computeMaxSkipFrames(_speed);
-    int steps = 0;
-    while (_accumulatedMs >= safeFrameMs && steps < maxSteps) {
-      _accumulatedMs -= safeFrameMs;
-      steps++;
-    }
-    // 若单帧间隔极端卡顿导致剩余时间仍大于两帧，安全丢弃溢出避免死追
-    if (_accumulatedMs > safeFrameMs * 2) {
-      _accumulatedMs = _accumulatedMs % safeFrameMs;
-    }
-    return steps;
+  bool consume(int durationMs) {
+    if (_accumulatedMs < durationMs) return false;
+    _accumulatedMs -= durationMs;
+    return true;
   }
 
-  /// 规范化 GIF / WebP 帧持续时间（遵循浏览器与 EhViewer 惯例：`<= 10ms` 回退 100ms）。
+  // 保留当前帧的时长，只扣掉已经完全错过显示窗口的中间帧。
+  bool skipExpired(int currentMs, int nextMs) {
+    if (_accumulatedMs < currentMs + nextMs) return false;
+    _accumulatedMs -= nextMs;
+    return true;
+  }
+
+  void limitLag(int durationMs) {
+    _accumulatedMs = math.min(_accumulatedMs, durationMs.toDouble());
+  }
+
+  /// 规范化 GIF / WebP 帧时长。浏览器常见策略是将过短帧限为 10ms，
+  /// 不能把它们扩成 100ms，否则高帧率动图会被强行降到约 10 FPS。
   static int normalizeFrameDurationMs(int rawMs) {
-    if (rawMs <= 10) return 100;
-    return rawMs;
+    if (rawMs <= 0) return 100;
+    return math.max(rawMs, 10);
   }
+}
+
+enum AnimatedLoopMode {
+  infinite,
+  file,
+  once;
+
+  int? frameLimit(int frameCount, int repetitions) => switch (this) {
+    infinite => null,
+    once => frameCount,
+    file => repetitions < 0 ? null : frameCount * (repetitions + 1),
+  };
 }
 
 /// 全局动图播放倍速控制器（实时广播给所有正在播放的动图流，并持久化记住上次选择）。
@@ -245,7 +232,36 @@ class AnimatedPlaybackSpeedController {
   static final AnimatedPlaybackSpeedController instance =
       AnimatedPlaybackSpeedController._();
 
-  final ValueNotifier<double> speedNotifier = ValueNotifier<double>(1.0);
+  final _notifier = ValueNotifier<double>(1.0);
+  ValueNotifier<double> get speedNotifier {
+    _ensureLoadedSync();
+    return _notifier;
+  }
+
+  AnimatedLoopMode _loopMode = AnimatedLoopMode.infinite;
+  AnimatedLoopMode get loopMode {
+    _ensureLoadedSync();
+    return _loopMode;
+  }
+
+  void setLoopMode(AnimatedLoopMode mode) {
+    _ensureLoadedSync();
+    _loopMode = mode;
+    final directory = _resolveStoreFile()?.parent;
+    if (directory == null) return;
+    _saving = _saving.then((_) async {
+      try {
+        await directory.create(recursive: true);
+        await File(
+          '${directory.path}/animated_loop.txt',
+        ).writeAsString(mode.name);
+      } on FileSystemException {
+        debugPrint('动图循环方式保存失败');
+      }
+    });
+  }
+
+  Future<void> _saving = Future.value();
   bool _loaded = false;
 
   double get speed {
@@ -268,10 +284,19 @@ class AnimatedPlaybackSpeedController {
     _loaded = true;
     try {
       final file = _resolveStoreFile();
-      if (file != null && file.existsSync()) {
+      if (file == null) return;
+      final loop = File('${file.parent.path}/animated_loop.txt');
+      if (loop.existsSync()) {
+        final value = loop.readAsStringSync().trim();
+        _loopMode = AnimatedLoopMode.values.firstWhere(
+          (m) => m.name == value,
+          orElse: () => AnimatedLoopMode.infinite,
+        );
+      }
+      if (file.existsSync()) {
         final parsed = double.tryParse(file.readAsStringSync().trim());
-        if (parsed != null && parsed >= 0.25 && parsed <= 4.0) {
-          speedNotifier.value = parsed;
+        if (parsed != null && kAnimatedSpeedOptions.contains(parsed)) {
+          _notifier.value = parsed;
         }
       }
     } catch (_) {}
@@ -282,17 +307,21 @@ class AnimatedPlaybackSpeedController {
     final clamped = newSpeed.clamp(0.25, 3.0).toDouble();
     if ((speedNotifier.value - clamped).abs() < 0.001) return;
     speedNotifier.value = clamped;
-    try {
-      final file = _resolveStoreFile();
-      if (file != null) {
-        file.parent.createSync(recursive: true);
-        file.writeAsStringSync(clamped.toString());
-      }
-    } catch (_) {}
+    final file = _resolveStoreFile();
+    if (file != null) {
+      _saving = _saving.then((_) async {
+        try {
+          await file.parent.create(recursive: true);
+          await file.writeAsString(clamped.toString());
+        } on FileSystemException {
+          debugPrint('动图倍速保存失败');
+        }
+      });
+    }
   }
 }
 
-/// 解码图像缓冲区：若是动图且分辨率超过阈值，则自动在 C++ Skia/libwebp 层硬件降采样。
+/// 动图在解码时按目标尺寸缩放，静图保持原有解码流程。
 Future<ui.Codec> decodeCodecWithAnimatedAcceleration({
   required ui.ImmutableBuffer buffer,
   required bool maybeAnimated,
@@ -302,46 +331,40 @@ Future<ui.Codec> decodeCodecWithAnimatedAcceleration({
   if (!maybeAnimated) {
     return fallbackDecode(buffer);
   }
-  ui.ImageDescriptor? descriptor;
-  try {
-    descriptor = await ui.ImageDescriptor.encoded(buffer);
-    final dims = computeAnimatedDecodeDimensions(
-      srcWidth: descriptor.width,
-      srcHeight: descriptor.height,
-      maxDimension: maxAnimatedDimension,
-    );
-    if (dims.downscaled) {
-      return await descriptor.instantiateCodec(
-        targetWidth: dims.width,
-        targetHeight: dims.height,
+  // 单帧 GIF 的原生解码器会延迟到 getNextFrame 才读取描述对象。
+  // 交给引擎管理其生命周期，避免提前 dispose 清空像素数据。
+  return ui.instantiateImageCodecWithSize(
+    buffer,
+    getTargetSize: (w, h) {
+      final dims = computeAnimatedDecodeDimensions(
+        srcWidth: w,
+        srcHeight: h,
+        maxDimension: maxAnimatedDimension,
       );
-    }
-    return await descriptor.instantiateCodec();
-  } catch (_) {
-    return fallbackDecode(buffer);
-  } finally {
-    descriptor?.dispose();
-  }
+      return ui.TargetImageSize(width: dims.width, height: dims.height);
+    },
+  );
 }
+
+/// One lifecycle signal shared by live streams and image-cache keep-alives.
+final animatedPlaybackActive = ValueNotifier<bool>(true);
 
 /// 移植自 EhViewer 核心思想的高性能多帧流控器：
 /// - 静态图（`frameCount == 1`）零额外开销，解码完立刻释放 codec；
-/// - 动图（`frameCount > 1`）开启 **后台预解码双缓冲 + VSync 单调时间轴 + 实时倍速调节 + 高倍速跳帧追帧**；
+/// - 动图（`frameCount > 1`）开启 **按内存预算预解码 + VSync 单调时间轴 + 实时倍速调节 + 高倍速跳帧追帧**；
 /// - 不可见（无监听者）时自动停表零耗电，销毁时彻底释放所有 GPU 图像与解码器。
 class AcceleratedMultiFrameImageStreamCompleter extends ImageStreamCompleter {
   AcceleratedMultiFrameImageStreamCompleter({
     required Future<ui.Codec> codec,
     required this.scale,
+    AnimatedLoopMode? loopMode,
     String? debugLabel,
     Stream<ImageChunkEvent>? chunkEvents,
     InformationCollector? informationCollector,
   }) : _informationCollector = informationCollector {
     this.debugLabel = debugLabel;
-    _clock = AnimatedPlaybackClock(
-      initialSpeed: AnimatedPlaybackSpeedController.instance.speed,
-    );
-    AnimatedPlaybackSpeedController.instance.speedNotifier
-        .addListener(_onSpeedChanged);
+    _loopOverride = loopMode;
+    _clock = AnimatedPlaybackClock();
 
     codec.then<void>(
       _handleCodecReady,
@@ -379,13 +402,32 @@ class AcceleratedMultiFrameImageStreamCompleter extends ImageStreamCompleter {
   StreamSubscription<ImageChunkEvent>? _chunkSubscription;
 
   ui.Codec? _codec;
-  ui.FrameInfo? _prefetchedFrame;
+  final _ready = Queue<ui.FrameInfo>();
+  int _capacity = 1;
+  bool _failed = false;
+  bool _started = false;
   bool _isDecodingNext = false;
-  bool _vsyncScheduled = false;
+  int _consecutiveSkippedFrames = 0;
+  int? _vsyncId;
   int _currentFrameDurationMs = 100;
+  late final AnimatedLoopMode? _loopOverride;
+  int? _frameLimit;
   int _framesDecoded = 0;
-  int _completedCycles = 0;
   bool _disposed = false;
+
+  void _stopVsync() {
+    final id = _vsyncId;
+    _vsyncId = null;
+    if (id != null) SchedulerBinding.instance.cancelFrameCallbackWithId(id);
+    _clock.resetClockAnchor();
+  }
+
+  void _onPlaybackActivity() {
+    _stopVsync();
+    if (!animatedPlaybackActive.value || _disposed || !hasListeners) return;
+    _ensureVsyncRunning();
+    unawaited(_prefetchNextFrame());
+  }
 
   void _onSpeedChanged() {
     if (_disposed) return;
@@ -405,8 +447,12 @@ class AcceleratedMultiFrameImageStreamCompleter extends ImageStreamCompleter {
         firstFrame.image.dispose();
         return;
       }
-      _advanceCycleCounter();
+      _framesDecoded = 1;
+      // 预解码预算每张约 12 MiB，超大帧只留一张，最多提前四帧。
+      final bytes = firstFrame.image.width * firstFrame.image.height * 4;
+      _capacity = ((12 * 1024 * 1024) ~/ bytes).clamp(1, 4);
       _emitFrame(firstFrame);
+      if (_disposed) return;
 
       // 静态图：仅 1 帧，立刻释放 codec，零额外开销
       if (codec.frameCount <= 1) {
@@ -415,11 +461,17 @@ class AcceleratedMultiFrameImageStreamCompleter extends ImageStreamCompleter {
         return;
       }
 
-      // 动图：立刻后台预解码第 2 帧，并若当前有监听者则启动 VSync 播放
+      _frameLimit =
+          (_loopOverride ?? AnimatedPlaybackSpeedController.instance.loopMode)
+              .frameLimit(codec.frameCount, codec.repetitionCount);
+      _started = true;
+      animatedPlaybackActive.addListener(_onPlaybackActivity);
+      _onSpeedChanged();
+      AnimatedPlaybackSpeedController.instance.speedNotifier.addListener(
+        _onSpeedChanged,
+      );
+      _ensureVsyncRunning();
       unawaited(_prefetchNextFrame());
-      if (hasListeners) {
-        _ensureVsyncRunning();
-      }
     } catch (error, stack) {
       reportError(
         context: ErrorDescription('decoding first image frame'),
@@ -436,115 +488,109 @@ class AcceleratedMultiFrameImageStreamCompleter extends ImageStreamCompleter {
       frame.duration.inMilliseconds,
     );
     setImage(
-      ImageInfo(
-        image: frame.image,
-        scale: scale,
-        debugLabel: debugLabel,
-      ),
+      ImageInfo(image: frame.image, scale: scale, debugLabel: debugLabel),
     );
   }
 
-  bool get _hasFinishedAllRepeats {
+  bool get _canDecode {
     final codec = _codec;
-    if (codec == null) return true;
-    if (codec.repetitionCount == -1) return false;
-    return _completedCycles > codec.repetitionCount;
+    return !_failed &&
+        codec != null &&
+        codec.frameCount > 1 &&
+        (_frameLimit == null || _framesDecoded < _frameLimit!);
   }
 
-  Future<void> _prefetchNextFrame({int skipCount = 0}) async {
-    final codec = _codec;
-    if (_disposed || codec == null || _isDecodingNext || _hasFinishedAllRepeats) {
-      return;
-    }
-    if (_prefetchedFrame != null && skipCount == 0) {
-      return;
-    }
-
+  Future<void> _prefetchNextFrame() async {
+    if (!_started || _isDecodingNext || !_canDecode) return;
     _isDecodingNext = true;
     try {
-      // 高倍速追帧时按需跳过中间帧并立即释放中间帧显存
-      int remainingSkips = skipCount;
-      while (remainingSkips > 0 && !_disposed && _codec != null) {
-        final skipped = await _codec!.getNextFrame();
-        skipped.image.dispose();
-        _advanceCycleCounter();
-        remainingSkips--;
+      while (!_disposed &&
+          animatedPlaybackActive.value &&
+          hasListeners &&
+          _canDecode &&
+          _ready.length < _capacity) {
+        final next = await _codec!.getNextFrame();
+        if (_disposed) {
+          next.image.dispose();
+          return;
+        }
+        _framesDecoded++;
+        // 单帧缓冲也能在两次刷新之间追帧。依次解码以保留透明合成，
+        // 只省略过期画面的展示，有限循环的最后一帧必须保留。
+        if (_ready.isEmpty &&
+            _consecutiveSkippedFrames < kAnimatedMaxConsecutiveSkippedFrames &&
+            hasListeners &&
+            _canDecode &&
+            _clock.skipExpired(
+              _currentFrameDurationMs,
+              AnimatedPlaybackClock.normalizeFrameDurationMs(
+                next.duration.inMilliseconds,
+              ),
+            )) {
+          next.image.dispose();
+          _consecutiveSkippedFrames++;
+          continue;
+        }
+        _consecutiveSkippedFrames = 0;
+        _ready.addLast(next);
+        _ensureVsyncRunning();
       }
-      if (_disposed || _codec == null || _hasFinishedAllRepeats) return;
-
-      final next = await _codec!.getNextFrame();
-      if (_disposed) {
-        next.image.dispose();
-        return;
-      }
-      _advanceCycleCounter();
-      _prefetchedFrame?.image.dispose();
-      _prefetchedFrame = next;
-    } catch (_) {
-      // 单帧解码偶发错误时静默跳过，避免整图变红
+    } catch (error) {
+      _failed = true;
+      if (!_disposed) debugPrint('动图解码中止: $error');
     } finally {
       _isDecodingNext = false;
     }
   }
 
-  void _advanceCycleCounter() {
-    final codec = _codec;
-    if (codec == null || codec.frameCount <= 1) return;
-    _framesDecoded++;
-    if (_framesDecoded % codec.frameCount == 0) {
-      _completedCycles++;
-    }
-  }
-
   void _ensureVsyncRunning() {
     if (_disposed ||
-        _vsyncScheduled ||
+        !animatedPlaybackActive.value ||
+        !_started ||
+        _vsyncId != null ||
         !hasListeners ||
-        _codec == null ||
-        _codec!.frameCount <= 1 ||
-        _hasFinishedAllRepeats) {
+        (_ready.isEmpty && !_canDecode)) {
       return;
     }
-    _vsyncScheduled = true;
-    SchedulerBinding.instance.scheduleFrameCallback(_onVsync);
+    _vsyncId = SchedulerBinding.instance.scheduleFrameCallback(_onVsync);
   }
 
   void _onVsync(Duration timestamp) {
-    _vsyncScheduled = false;
-    if (_disposed || !hasListeners || _codec == null || _hasFinishedAllRepeats) {
+    _vsyncId = null;
+    if (_disposed || !animatedPlaybackActive.value || !hasListeners) {
       _clock.resetClockAnchor();
       return;
     }
-
-    final steps = _clock.advanceOnVsync(
-      timestamp: timestamp,
-      currentFrameDurationMs: _currentFrameDurationMs,
-    );
-
-    if (steps > 0) {
-      final ready = _prefetchedFrame;
-      if (ready != null) {
-        _prefetchedFrame = null;
-        _emitFrame(ready);
-        // 如果高倍速下需要追帧（steps > 1），把多出来的步数折算为跳过中间帧
-        unawaited(_prefetchNextFrame(skipCount: math.max(0, steps - 1)));
-      } else if (!_isDecodingNext) {
-        unawaited(_prefetchNextFrame(skipCount: math.max(0, steps - 1)));
-      }
+    _clock.tick(timestamp);
+    ui.FrameInfo? selected;
+    var duration = _currentFrameDurationMs;
+    while (_ready.isNotEmpty && _clock.consume(duration)) {
+      selected?.image.dispose();
+      selected = _ready.removeFirst();
+      duration = AnimatedPlaybackClock.normalizeFrameDurationMs(
+        selected.duration.inMilliseconds,
+      );
     }
-
-    if (!_disposed && hasListeners && !_hasFinishedAllRepeats) {
-      _ensureVsyncRunning();
+    // 限制持续过载时的追帧工作量，短暂缺帧保留媒体时间。
+    if (_ready.isEmpty) _clock.limitLag(duration + 250);
+    if (selected != null) _emitFrame(selected);
+    if (_disposed || !hasListeners) return;
+    if (_ready.length < _capacity && _canDecode) {
+      unawaited(_prefetchNextFrame());
     }
+    _ensureVsyncRunning();
   }
 
   @override
   void addListener(ImageStreamListener listener) {
     final hadListeners = hasListeners;
     super.addListener(listener);
-    if (!hadListeners && hasListeners && _codec != null && _codec!.frameCount > 1) {
+    if (!hadListeners &&
+        hasListeners &&
+        _codec != null &&
+        _codec!.frameCount > 1) {
       _clock.resetClockAnchor();
-      if (_prefetchedFrame == null && !_isDecodingNext) {
+      if (_ready.length < _capacity && !_isDecodingNext) {
         unawaited(_prefetchNextFrame());
       }
       _ensureVsyncRunning();
@@ -555,7 +601,7 @@ class AcceleratedMultiFrameImageStreamCompleter extends ImageStreamCompleter {
   void removeListener(ImageStreamListener listener) {
     super.removeListener(listener);
     if (!hasListeners) {
-      _clock.resetClockAnchor();
+      _stopVsync();
     }
   }
 
@@ -568,18 +614,51 @@ class AcceleratedMultiFrameImageStreamCompleter extends ImageStreamCompleter {
   void _disposeResources() {
     if (_disposed) return;
     _disposed = true;
-    AnimatedPlaybackSpeedController.instance.speedNotifier
-        .removeListener(_onSpeedChanged);
+    _stopVsync();
+    if (_started) {
+      animatedPlaybackActive.removeListener(_onPlaybackActivity);
+      AnimatedPlaybackSpeedController.instance.speedNotifier.removeListener(
+        _onSpeedChanged,
+      );
+    }
     _chunkSubscription?.cancel();
     _chunkSubscription = null;
-    _prefetchedFrame?.image.dispose();
-    _prefetchedFrame = null;
+    for (final frame in _ready) {
+      frame.image.dispose();
+    }
+    _ready.clear();
     _codec?.dispose();
     _codec = null;
   }
 }
 
-/// 支持动图硬件降采样、预解码双缓冲与实时倍速调节的本地文件 ImageProvider。
+/// 本地漫画与下载漫画共用解码和空文件缓存清理逻辑。
+Future<ui.Codec> decodeReaderFile(
+  File file,
+  Object key,
+  ImageDecoderCallback decode,
+) async {
+  final lengthInBytes = await file.length();
+  if (lengthInBytes == 0) {
+    PaintingBinding.instance.imageCache.evict(key);
+    throw StateError('$file is empty and cannot be loaded as an image.');
+  }
+  final animated = await isAnimatedImageFile(file);
+  final ui.ImmutableBuffer buffer;
+  if (Platform.isWindows) {
+    final bytes = await file.readAsBytes();
+    buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+  } else {
+    buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
+  }
+  return decodeCodecWithAnimatedAcceleration(
+    buffer: buffer,
+    maybeAnimated: animated,
+    fallbackDecode: decode,
+  );
+}
+
+/// 支持动图降采样、预解码与实时倍速调节的本地文件 ImageProvider。
 class AcceleratedFileImage extends ImageProvider<AcceleratedFileImage> {
   const AcceleratedFileImage(this.file, {this.scale = 1.0});
 
@@ -607,24 +686,7 @@ class AcceleratedFileImage extends ImageProvider<AcceleratedFileImage> {
     AcceleratedFileImage key, {
     required ImageDecoderCallback decode,
   }) async {
-    final lengthInBytes = await file.length();
-    if (lengthInBytes == 0) {
-      PaintingBinding.instance.imageCache.evict(key);
-      throw StateError('$file is empty and cannot be loaded as an image.');
-    }
-    final animated = await isAnimatedImageFile(file);
-    final ui.ImmutableBuffer buffer;
-    if (Platform.isWindows) {
-      final bytes = await file.readAsBytes();
-      buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-    } else {
-      buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
-    }
-    return decodeCodecWithAnimatedAcceleration(
-      buffer: buffer,
-      maybeAnimated: animated,
-      fallbackDecode: decode,
-    );
+    return decodeReaderFile(file, key, decode);
   }
 
   @override
@@ -641,4 +703,3 @@ class AcceleratedFileImage extends ImageProvider<AcceleratedFileImage> {
   @override
   String toString() => 'AcceleratedFileImage("${file.path}", scale: $scale)';
 }
-

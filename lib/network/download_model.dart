@@ -14,6 +14,22 @@ import '../base.dart';
 import 'app_dio.dart';
 import 'download.dart';
 
+/// 仅在写完后将文件放到阅读器可见的页码路径。
+Future<void> writeDownloadedImage(File file, List<int> data) async {
+  if (data.isEmpty) throw const FormatException('下载图片为空');
+  if (!detectFileType(data).mime.startsWith('image/')) {
+    throw const FormatException('下载内容不是可识别的图片');
+  }
+  await file.parent.create(recursive: true);
+  final temp = File('${file.parent.path}/.page-${DateTime.now().microsecondsSinceEpoch}-${file.uri.pathSegments.last}.part');
+  try {
+    await temp.writeAsBytes(data, flush: true);
+    await temp.rename(file.path);
+  } finally {
+    if (await temp.exists()) await temp.delete();
+  }
+}
+
 abstract class DownloadedItem {
   ///漫画源
   DownloadType get type;
@@ -129,17 +145,11 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
   Future<void> downloadCover() async {
     var file = File("$path/cover.jpg");
-    if (file.existsSync()) {
-      return;
-    }
+    if (await file.exists() && await file.length() > 0) return;
     var dio = logDio();
     var res = await dio.get<Uint8List>(cover,
         options: Options(responseType: ResponseType.bytes, headers: headers));
-    if (file.existsSync()) {
-      file.deleteSync();
-    }
-    file.createSync(recursive: true);
-    file.writeAsBytesSync(res.data!);
+    await writeDownloadedImage(file, res.data!);
   }
 
   /// retry when error
@@ -149,8 +159,9 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       onError?.call();
       _retryTimes = 0;
     } else {
+      final key = _runtimeKey;
       await Future.delayed(Duration(seconds: 2 << _retryTimes));
-      start();
+      if (key == _runtimeKey) start();
     }
   }
 
@@ -169,6 +180,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   final _downloading = <String, _ImageDownloadWrapper>{};
 
   Future<void> _addDownloading(String link, int ep, int index) async {
+    final run = _runtimeKey;
     var downloadTo = '';
     var basename = '';
     if (haveEps) {
@@ -178,28 +190,35 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       downloadTo = path;
       basename = index.toString();
     }
-    if (_downloading["$ep$index"] == null ||
-        _downloading["$ep$index"]!.error != null) {
-      _downloading["$ep$index"] = _ImageDownloadWrapper(
-        await downloadImage(link),
+    if (_downloading["$ep:$index"] == null ||
+        _downloading["$ep:$index"]!.error != null) {
+      final stream = await downloadImage(link);
+      if (run != _runtimeKey) return;
+      final existing = _downloading["$ep:$index"];
+      if (existing != null && existing.error == null) return;
+      _downloading["$ep:$index"] = _ImageDownloadWrapper(
+        stream,
         downloadTo,
         basename,
         onData,
         () {
+          if (run != _runtimeKey || links!.keys.elementAtOrNull(_downloadingEp) != ep) return;
           updateInfo?.call();
-          _scheduleTasks(ep, this.index);
+          if (_downloading["$ep:$index"]?.error == null) _scheduleTasks(ep, this.index);
         },
       );
     }
   }
 
   Future<void> _scheduleTasks(int ep, int index) async {
+    final run = _runtimeKey;
     var urls = links![ep]!;
     int downloading = 0;
     for (int i = index; i < urls.length; i++) {
-      var task = _downloading["$ep$i"];
+      var task = _downloading["$ep:$i"];
       if (task == null || task.error != null) {
         await _addDownloading(urls[i], ep, i);
+        if (run != _runtimeKey) return;
         downloading++;
       } else if (!task.isFinished) {
         downloading++;
@@ -222,7 +241,9 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
       // get image links and cover
       links ??= await getLinks();
+      if (currentKey != _runtimeKey) return;
       await downloadCover();
+      if (currentKey != _runtimeKey) return;
       runRecorder();
 
       // download images
@@ -234,18 +255,19 @@ abstract class DownloadingItem with _TransferSpeedMixin {
               "下载中".tl, "${downloadManager.downloading.length} Tasks");
           await _scheduleTasks(ep, index);
           if (currentKey != _runtimeKey) return;
-          var task = _downloading["$ep$index"];
+          var task = _downloading["$ep:$index"];
           if (task == null) {
             throw Exception("Task not started");
           }
           await task.wait();
+          if (currentKey != _runtimeKey) return;
           if (task.error != null) {
             throw task.error!;
           }
           if (!task.isFinished) {
             throw Exception("Task not finished");
           }
-          _downloading.remove("$ep$index");
+          _downloading.remove("$ep:$index");
           index++;
           _downloadedNum++;
           await updateInfo?.call();
@@ -357,7 +379,8 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     if(map["finishedTasks"] != null) {
       var finishedTasks = List<String>.from(map["finishedTasks"]);
       for (var task in finishedTasks) {
-        _downloading[task] = _ImageDownloadWrapper.finished();
+        // 旧版拼接键无法区分 1:23 和 12:3，未确认的预取页重新下载。
+        if (task.contains(':')) _downloading[task] = _ImageDownloadWrapper.finished();
       }
     }
   }
@@ -431,6 +454,10 @@ class _ImageDownloadWrapper {
 
   void cancel() {
     _canceled = true;
+    for (final c in completers) {
+      c.complete(this);
+    }
+    completers.clear();
   }
 
   _ImageDownloadWrapper(
@@ -455,24 +482,15 @@ class _ImageDownloadWrapper {
     try {
       var last = 0;
       await for (var progress in stream) {
-        if(_canceled) {
-          for (var c in completers) {
-            c.complete(this);
-          }
-          return;
-        }
+        if (_canceled) return;
         onReceiveData?.call(progress.currentBytes - last);
         last = progress.currentBytes;
         if (progress.finished) {
           var data = progress.data ?? await progress.getFile().readAsBytes();
-          if (data.isNotEmpty){
-            var type = detectFileType(data);
-            var file = File("$path/$fileBaseName${type.ext}");
-            if (!await file.exists()) {
-              await file.create(recursive: true);
-            }
-            await file.writeAsBytes(data);
-          }
+          if (_canceled) return;
+          final type = detectFileType(data);
+          final file = File("$path/$fileBaseName${type.ext}");
+          await writeDownloadedImage(file, data);
           isFinished = true;
         }
       }
@@ -482,16 +500,18 @@ class _ImageDownloadWrapper {
     if (!isFinished && error == null) {
       error = Exception("Failed to download image");
     }
+    if (_canceled) return;
     onFinished?.call();
     for (var c in completers) {
       c.complete(this);
     }
+    completers.clear();
   }
 
   var completers = <Completer<_ImageDownloadWrapper>>[];
 
   Future<_ImageDownloadWrapper> wait() {
-    if (isFinished) {
+    if (isFinished || error != null || _canceled) {
       return Future.value(this);
     }
     var completer = Completer<_ImageDownloadWrapper>();

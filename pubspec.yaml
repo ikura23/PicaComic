@@ -18,7 +18,8 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # of the product and file versions while build-number is used as the build suffix.
 version: 5.1.3+46208
 environment:
-  sdk: '>=3.3.0'
+  sdk: '>=3.12.0 <4.0.0'
+  flutter: '>=3.44.0'
 
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
@@ -29,6 +30,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  archive: ^3.6.1
   dio: ^5.9.2
   shared_preferences: ^2.0.16
   flutter_saf:
@@ -104,9 +106,7 @@ dependencies:
   liquid_glass_widgets: ^0.17.1
   open_filex: ^4.7.0
   logger: ^2.7.0
-  synchronized: ^3.4.1
   mobx: ^2.6.0
-  provider: ^6.1.5+1
   cached_network_image: ^3.3.1
   flutter_mobx: ^2.3.0
   sqflite_common_ffi: ^2.3.0+4
@@ -135,7 +135,7 @@ flutter_to_arch:
   icon: debian/gui/pica-comic.png
   categories: Utility
   keywords: Flutter;comic;images;
-  url: https://github.com/Pacalini/PicaComic
+  url: https://github.com/ikura23/PicaComic
   depends:
     - gtk3
     - webkit2gtk-4.1

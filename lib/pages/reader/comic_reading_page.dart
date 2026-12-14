@@ -1,6 +1,7 @@
 library pica_reader;
 
 import 'dart:async';
+import 'package:pica_comic/foundation/reader_prefetch.dart';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:battery_plus/battery_plus.dart';

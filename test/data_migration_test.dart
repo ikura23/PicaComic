@@ -94,6 +94,8 @@ void main() {
       'history.db': buildHistoryDbBytes(includeImageFavorites: true),
       'cookies.db': [1, 2, 3, 4],
       'image_translation.db': [5, 6, 7, 8],
+      'comic_source/jm.data': utf8.encode('{}'),
+      'comic_source/jm.js.bak': utf8.encode('backup'),
       'comic_source/jm.js': utf8.encode('class JM {}'),
       'comic_source/eh.js': utf8.encode('class EH {}'),
       'download/1001/1.jpg': List<int>.filled(2048, 0xFF),
@@ -108,6 +110,7 @@ void main() {
     expect(info.historyCount, 2);
     expect(info.imageFavoriteCount, 1);
     expect(info.comicSourceCount, 2);
+    expect(info.sourceDataKeys, {'jm'});
     expect(info.hasCookies, isTrue);
     expect(info.hasTranslationStore, isTrue);
     expect(info.hasDownloadData, isTrue);
@@ -194,6 +197,22 @@ void main() {
       snapshot.dispose();
     }
     expect(snapshot.snapshotDir.existsSync(), isFalse);
+  });
+
+  test('回滚删除导入新增的文件和暂存库，保留无关原件', () {
+    final root = Directory(p.join(workDir.path, 'rollback'))..createSync();
+    final original = File(p.join(root.path, 'original.cbz'))..writeAsStringSync('original');
+    final snapshot = MigrationRollbackSnapshot.create(root.path);
+    addTearDown(snapshot.dispose);
+    final added = File(p.join(root.path, 'comic_source', 'test.data'))..createSync(recursive:true);
+    final staging = File(p.join(root.path, 'history_temp.db'))..writeAsStringSync('pending');
+    snapshot.restore();
+    snapshot.restore();
+    expect(added.existsSync(),isFalse);
+    expect(staging.existsSync(),isFalse);
+    expect(original.readAsStringSync(),'original');
+    snapshot.dispose();
+    expect(snapshot.restore, throwsStateError);
   });
 
   test('safeMoveDirectory 完整迁移嵌套目录并清理源目录', () async {

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart' as archive;
@@ -9,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/image_translation/rate_limiter.dart';
 import 'package:pica_comic/foundation/platform_utils.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
@@ -838,8 +840,32 @@ List<ProbedArchiveChapter> _groupArchiveEntriesIntoChapters(
   ];
 }
 
+final _archiveGate = ConcurrencyGate((_) => 2);
+
 /// 按需从 `.cbz`/`.zip` 提取单个条目到指定目标文件（先写临时 `.part` 再原子重命名，防并发读到半截文件）。
 Future<File> extractSingleArchiveEntry({
+  required String archivePath,
+  required String entryName,
+  required String destinationFilePath,
+  bool usePortableDecoder = false,
+}) async {
+  final dest = File(destinationFilePath);
+  if (await dest.exists() && await dest.length() > 0) return dest;
+  final portable = usePortableDecoder || PlatformUtils.isOhos;
+  await _archiveGate.acquire('pages');
+  try {
+    return await Isolate.run(() => _extractEntry(
+      archivePath: archivePath,
+      entryName: entryName,
+      destinationFilePath: destinationFilePath,
+      usePortableDecoder: portable,
+    ));
+  } finally {
+    _archiveGate.release('pages');
+  }
+}
+
+Future<File> _extractEntry({
   required String archivePath,
   required String entryName,
   required String destinationFilePath,
@@ -895,14 +921,8 @@ Future<File> extractSingleArchiveEntry({
       }
       return destFile;
     }
-    try {
-      partFile.renameSync(destFile.path);
-    } on FileSystemException {
-      partFile.copySync(destFile.path);
-      if (partFile.existsSync()) {
-        partFile.deleteSync();
-      }
-    }
+    if (partFile.lengthSync() == 0) throw const FormatException('压缩包内图片为空');
+    partFile.renameSync(destFile.path);
     return destFile;
   } catch (_) {
     if (partFile.existsSync()) {
@@ -968,8 +988,9 @@ class LocalComicMetadataStore {
     required String archivePath,
     required String entryName,
   }) {
+    final stat = File(archivePath).statSync();
     final hash = md5
-        .convert(utf8.encode('$archivePath::$entryName'))
+        .convert(utf8.encode('$archivePath::${stat.modified.microsecondsSinceEpoch}::${stat.size}::$entryName'))
         .toString();
     final ext = p.extension(entryName).toLowerCase();
     final safeExt = kLocalArchiveImageExtensions.contains(ext) ? ext : '.jpg';

@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/foundation/account_restore.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/data_migration.dart';
+import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/utils/io_tools.dart';
 import 'package:pica_comic/utils/translations.dart';
@@ -72,9 +74,61 @@ Future<MigrationImportResult?> runGuidedBackupMigration(
   if (!context.mounted) return result;
 
   if (result.success) {
+    final progress = showLoadingDialog(
+      context,
+      barrierDismissible: false,
+      allowCancel: false,
+      message: '正在恢复已导入账号…'.tl,
+    );
+    final loginResults = await restoreAccounts([
+      for (final source in ComicSource.sources)
+        if (result.inspection?.sourceDataKeys.contains(source.key) == true)
+          AccountRestoreTarget(
+            name: source.name,
+            account: source.data['account'],
+            login: source.account?.allowReLogin == true
+                ? source.account?.login
+                : null,
+            save: source.saveData,
+          ),
+    ]).whenComplete(() => progress.close());
     if (webDavConfigToSave != null && webDavConfigToSave.isNotEmpty) {
       appdata.settings[45] = webDavConfigToSave;
-      await appdata.updateSettings();
+      await appdata.updateSettings(false);
+    }
+    if (!context.mounted) return result;
+    if (loginResults.attempted > 0 || loginResults.manualLogin.isNotEmpty) {
+      final failedNames = loginResults.failed.join('、');
+      final manualNames = loginResults.manualLogin.join('、');
+      final messages = <String>[];
+      if (loginResults.attempted > 0) {
+        messages.add(
+          loginResults.failed.isEmpty
+              ? '已成功登录 ${loginResults.succeeded} 个已导入账号。'.tl
+              : '自动登录成功 ${loginResults.succeeded} 个，失败 ${loginResults.failed.length} 个：$failedNames。'
+                    .tl,
+        );
+      }
+      if (loginResults.manualLogin.isNotEmpty) {
+        messages.add('以下来源需要在账号管理中手动登录：$manualNames。'.tl);
+      }
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(
+            loginResults.failed.isEmpty && loginResults.manualLogin.isEmpty
+                ? '账号已恢复登录'.tl
+                : '账号恢复结果'.tl,
+          ),
+          content: Text(messages.join('\n')),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text('好的'.tl),
+            ),
+          ],
+        ),
+      );
     }
     if (!context.mounted) return result;
     if (result.needsOnlineSourceHint) {
@@ -269,12 +323,11 @@ Future<_ConfirmChoice?> _showInspectionConfirmDialog(
     builder: (dialogContext) {
       return StatefulBuilder(
         builder: (ctx, setState) {
-          final tsText = info.backupTimestamp != null &&
-                  info.backupTimestamp! > 1000000000
-              ? DateTime.fromMillisecondsSinceEpoch(info.backupTimestamp! * 1000)
-                  .toLocal()
-                  .toString()
-                  .substring(0, 16)
+          final tsText =
+              info.backupTimestamp != null && info.backupTimestamp! > 1000000000
+              ? DateTime.fromMillisecondsSinceEpoch(
+                  info.backupTimestamp! * 1000,
+                ).toLocal().toString().substring(0, 16)
               : '未记录';
           return AlertDialog(
             title: Text('备份体检报告'.tl),
@@ -322,7 +375,7 @@ Future<_ConfirmChoice?> _showInspectionConfirmDialog(
                       ctx,
                       Icons.cookie_outlined,
                       '账号登录态',
-                      info.hasCookies ? '已包含 (cookies.db)' : '未包含',
+                      '${info.sourceDataKeys.length} 份来源数据，${info.hasCookies ? '含 Cookie' : '不含 Cookie'}',
                     ),
                     if (info.hasTranslationStore)
                       _summaryRow(
@@ -359,8 +412,8 @@ Future<_ConfirmChoice?> _showInspectionConfirmDialog(
                     Text(
                       '安全保障：导入前会自动创建本机快照，若过程中出现异常将自动还原原有数据。',
                       style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
-                            color: Theme.of(ctx).colorScheme.outline,
-                          ),
+                        color: Theme.of(ctx).colorScheme.outline,
+                      ),
                     ),
                   ],
                 ),
@@ -372,9 +425,9 @@ Future<_ConfirmChoice?> _showInspectionConfirmDialog(
                 child: Text('取消'.tl),
               ),
               FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(
-                  _ConfirmChoice(linkExternalDownload: linkExternal),
-                ),
+                onPressed: () => Navigator.of(
+                  dialogContext,
+                ).pop(_ConfirmChoice(linkExternalDownload: linkExternal)),
                 child: Text('确认无损导入'.tl),
               ),
             ],
@@ -402,17 +455,13 @@ Widget _summaryRow(
           width: 108,
           child: Text(
             label,
-            style: Theme.of(context)
-                .textTheme
-                .bodySmall
-                ?.copyWith(color: Theme.of(context).colorScheme.outline),
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.outline,
+            ),
           ),
         ),
         Expanded(
-          child: Text(
-            value,
-            style: Theme.of(context).textTheme.bodyMedium,
-          ),
+          child: Text(value, style: Theme.of(context).textTheme.bodyMedium),
         ),
       ],
     ),

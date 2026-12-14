@@ -824,21 +824,26 @@ void importDataSetting(BuildContext context) {
 void syncDataSettings(BuildContext context) {
   var configs = ["", "", "", ""];
   if (appdata.settings[45] != "") {
-    configs = appdata.settings[45].split(';');
+    final parts = appdata.settings[45].split(';');
+    if (parts.length >= 4) configs = parts;
   }
   String url = configs[0];
   String username = configs[1];
   String pwd = configs[2];
   String path = configs[3];
   String disableSync = appdata.settings[100];
-  bool autoSync = appdata.implicitData[15] == '1';
+  bool autoSync = appdata.autoSyncEnabled;
   bool upload = true;
   bool isTesting = false;
 
-  void saveConfig() {
-    appdata.settings[45] = "$url;$username;$pwd;$path";
+  Future<void> saveConfig() async {
+    final config = "$url;$username;$pwd;$path";
+    if (appdata.settings[45] != config) appdata.settings[46] = '0';
+    appdata.settings[45] = config;
     appdata.settings[100] = disableSync;
-    appdata.updateSettings();
+    appdata.setAutoSync(false);
+    await appdata.updateSettings(false);
+    await appdata.writeImplicitData();
   }
 
   if (App.isFluent) {
@@ -852,7 +857,7 @@ void syncDataSettings(BuildContext context) {
               mainAxisSize: MainAxisSize.min,
               children: [
                 fluent.TextBox(
-                    onChanged: (s) { url = s; saveConfig(); },
+                    onChanged: (s) => url = s,
                     controller: TextEditingController(text: url),
                     placeholder: "A valid WebDav directory URL",
                     prefix: const Padding(
@@ -861,7 +866,7 @@ void syncDataSettings(BuildContext context) {
                     )),
                 const SizedBox(height: 8),
                 fluent.TextBox(
-                    onChanged: (s) { username = s; saveConfig(); },
+                    onChanged: (s) => username = s,
                     controller: TextEditingController(text: username),
                     prefix: Padding(
                       padding: const EdgeInsets.only(left: 8.0),
@@ -869,7 +874,7 @@ void syncDataSettings(BuildContext context) {
                     )),
                 const SizedBox(height: 8),
                 fluent.TextBox(
-                    onChanged: (s) { pwd = s; saveConfig(); },
+                    onChanged: (s) => pwd = s,
                     controller: TextEditingController(text: pwd),
                     obscureText: true,
                     prefix: Padding(
@@ -878,7 +883,7 @@ void syncDataSettings(BuildContext context) {
                     )),
                 const SizedBox(height: 8),
                 fluent.TextBox(
-                    onChanged: (s) { path = s; saveConfig(); },
+                    onChanged: (s) => path = s,
                     controller: TextEditingController(text: path),
                     prefix: Padding(
                       padding: const EdgeInsets.only(left: 8.0),
@@ -887,7 +892,7 @@ void syncDataSettings(BuildContext context) {
                     placeholder: "请确保路径存在".tl),
                 const SizedBox(height: 8),
                 fluent.TextBox(
-                    onChanged: (s) { disableSync = s; saveConfig(); },
+                    onChanged: (s) => disableSync = s,
                     controller: TextEditingController(text: disableSync),
                     prefix: Padding(
                       padding: const EdgeInsets.only(left: 8.0),
@@ -925,8 +930,6 @@ void syncDataSettings(BuildContext context) {
                         setState(() {
                           autoSync = v;
                         });
-                        appdata.implicitData[15] = v ? '1' : '0';
-                        appdata.writeImplicitData();
                       },
                     ),
                   ],
@@ -1007,18 +1010,10 @@ void syncDataSettings(BuildContext context) {
                           username.trim().isEmpty &&
                           pwd.trim().isEmpty) {
                         appdata.settings[45] = ";;;";
-                        appdata.implicitData[15] = '0';
+                        appdata.setAutoSync(false);
+                        appdata.settings[46] = '0';
                         appdata.writeImplicitData();
                         appdata.updateSettings();
-                        App.globalBack();
-                        return;
-                      }
-
-                      saveConfig();
-                      appdata.implicitData[15] = autoSync ? '1' : '0';
-                      appdata.writeImplicitData();
-
-                      if (!autoSync) {
                         App.globalBack();
                         return;
                       }
@@ -1026,15 +1021,28 @@ void syncDataSettings(BuildContext context) {
                       setState(() {
                         isTesting = true;
                       });
+                      await saveConfig();
+                      if (!context.mounted) return;
+
+                      if (!autoSync) {
+                        App.globalBack();
+                        return;
+                      }
+
                       var configStr = "$url;$username;$pwd;$path";
                       var res = upload
                           ? await Webdav.uploadData(configStr)
                           : await Webdav.downloadData(configStr);
+                      if (res) {
+                        appdata.setAutoSync(true);
+                        await appdata.writeImplicitData();
+                      }
+                      if (!context.mounted) return;
                       if (!res) {
                         setState(() {
                           isTesting = false;
                         });
-                        showToast(message: "Failed to sync data");
+                        showToast(message: '同步失败，请检查网络和云端备份后重试');
                       } else {
                         App.globalBack();
                       }
@@ -1061,7 +1069,7 @@ void syncDataSettings(BuildContext context) {
           child: Column(
             children: [
               TextField(
-                  onChanged: (s) { url = s; saveConfig(); },
+                  onChanged: (s) => url = s,
                   controller: TextEditingController(text: url),
                   decoration: InputDecoration(
                       border: const OutlineInputBorder(),
@@ -1069,7 +1077,7 @@ void syncDataSettings(BuildContext context) {
                       hintText: "A valid WebDav directory URL".tl)),
               const SizedBox(height: 8),
               TextField(
-                  onChanged: (s) { username = s; saveConfig(); },
+                  onChanged: (s) => username = s,
                   controller: TextEditingController(text: username),
                   decoration: InputDecoration(
                     border: const OutlineInputBorder(),
@@ -1077,7 +1085,7 @@ void syncDataSettings(BuildContext context) {
                   )),
               const SizedBox(height: 8),
               TextField(
-                  onChanged: (s) { pwd = s; saveConfig(); },
+                  onChanged: (s) => pwd = s,
                   controller: TextEditingController(text: pwd),
                   obscureText: true,
                   decoration: InputDecoration(
@@ -1086,7 +1094,7 @@ void syncDataSettings(BuildContext context) {
                   )),
               const SizedBox(height: 8),
               TextField(
-                  onChanged: (s) { path = s; saveConfig(); },
+                  onChanged: (s) => path = s,
                   controller: TextEditingController(text: path),
                   decoration: InputDecoration(
                       border: const OutlineInputBorder(),
@@ -1094,7 +1102,7 @@ void syncDataSettings(BuildContext context) {
                       hintText: "请确保路径存在".tl)),
               const SizedBox(height: 8),
               TextField(
-                  onChanged: (s) { disableSync = s; saveConfig(); },
+                  onChanged: (s) => disableSync = s,
                   controller: TextEditingController(text: disableSync),
                   decoration: InputDecoration(
                     border: const OutlineInputBorder(),
@@ -1130,8 +1138,6 @@ void syncDataSettings(BuildContext context) {
                     setState(() {
                       autoSync = v;
                     });
-                    appdata.implicitData[15] = v ? '1' : '0';
-                    appdata.writeImplicitData();
                   },
                 ),
               ),
@@ -1194,18 +1200,10 @@ void syncDataSettings(BuildContext context) {
                               username.trim().isEmpty &&
                               pwd.trim().isEmpty) {
                             appdata.settings[45] = ";;;";
-                            appdata.implicitData[15] = '0';
+                            appdata.setAutoSync(false);
+                            appdata.settings[46] = '0';
                             appdata.writeImplicitData();
                             appdata.updateSettings();
-                            App.globalBack();
-                            return;
-                          }
-
-                          saveConfig();
-                          appdata.implicitData[15] = autoSync ? '1' : '0';
-                          appdata.writeImplicitData();
-
-                          if (!autoSync) {
                             App.globalBack();
                             return;
                           }
@@ -1213,15 +1211,28 @@ void syncDataSettings(BuildContext context) {
                           setState(() {
                             isTesting = true;
                           });
+                          await saveConfig();
+                          if (!context.mounted) return;
+
+                          if (!autoSync) {
+                            App.globalBack();
+                            return;
+                          }
+
                           var configStr = "$url;$username;$pwd;$path";
                           var res = upload
                               ? await Webdav.uploadData(configStr)
                               : await Webdav.downloadData(configStr);
+                          if (res) {
+                            appdata.setAutoSync(true);
+                            await appdata.writeImplicitData();
+                          }
+                          if (!context.mounted) return;
                           if (!res) {
                             setState(() {
                               isTesting = false;
                             });
-                            showToast(message: "Failed to sync data");
+                            showToast(message: '同步失败，请检查网络和云端备份后重试');
                           } else {
                             App.globalBack();
                           }

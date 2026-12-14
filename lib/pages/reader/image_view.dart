@@ -18,7 +18,7 @@ const Set<PointerDeviceKind> _kTouchLikeDeviceTypes = <PointerDeviceKind>{
   PointerDeviceKind.mouse,
   PointerDeviceKind.stylus,
   PointerDeviceKind.invertedStylus,
-  PointerDeviceKind.unknown
+  PointerDeviceKind.unknown,
 };
 
 extension ImageExt on ComicReadingPage {
@@ -201,43 +201,40 @@ extension ImageExt on ComicReadingPage {
                               style: TextStyle(
                                   color: appdata.appSettings.useDarkBackground
                                       ? Colors.white
-                                      : null),
-                              maxLines: 3,
+                                      : null,
+                                ),
+                                maxLines: 3,
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(
-                          height: 4,
-                        ),
-                        MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: Listener(
-                            onPointerDown: (details) {
-                              TapController.ignoreNextTap = true;
-                              retry();
-                            },
-                            child: const SizedBox(
-                              width: 84,
-                              height: 36,
-                              child: Center(
-                                child: Text(
-                                  "Retry",
-                                  style: TextStyle(color: Colors.blue),
+                          const SizedBox(height: 4),
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: Listener(
+                              onPointerDown: (details) {
+                                TapController.ignoreNextTap = true;
+                                retry();
+                              },
+                              child: const SizedBox(
+                                width: 84,
+                                height: 36,
+                                child: Center(
+                                  child: Text(
+                                    "Retry",
+                                    style: TextStyle(color: Colors.blue),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                        const SizedBox(
-                          height: 16,
-                        ),
-                      ],
+                          const SizedBox(height: 16),
+                        ],
+                      ),
                     ),
-                  ),
-                );
-              },
-              onInit: (state) => logic.imageStates.add(state),
-              onDispose: (state) => logic.imageStates.remove(state),
+                  );
+                },
+                onInit: (state) => logic.imageStates.add(state),
+                onDispose: (state) => logic.imageStates.remove(state),
               ),
             ),
           );
@@ -350,25 +347,26 @@ extension ImageExt on ComicReadingPage {
           };
 
           return PhotoViewGalleryPageOptions.customChild(
-              controller: logic.photoViewControllers[index],
-              child: Row(
-                children: [
-                  Expanded(
-                    child: buildComicImageOrEmpty(
-                      imageIndex: images[0],
-                      fit: BoxFit.contain,
-                      alignment: leftPageAlignment,
-                    ),
+            controller: logic.photoViewControllers[index],
+            child: Row(
+              children: [
+                Expanded(
+                  child: buildComicImageOrEmpty(
+                    imageIndex: images[0],
+                    fit: BoxFit.contain,
+                    alignment: leftPageAlignment,
                   ),
-                  Expanded(
-                    child: buildComicImageOrEmpty(
-                      imageIndex: images[1],
-                      fit: BoxFit.contain,
-                      alignment: rightPageAlignment,
-                    ),
+                ),
+                Expanded(
+                  child: buildComicImageOrEmpty(
+                    imageIndex: images[1],
+                    fit: BoxFit.contain,
+                    alignment: rightPageAlignment,
                   ),
-                ],
-              ));
+                ),
+              ],
+            ),
+          );
         },
         pageController: logic.pageController,
         onPageChanged: (i) {
@@ -542,35 +540,37 @@ extension ImageExt on ComicReadingPage {
   }
 
   /// preload image
-  void precacheComicImage(ComicReadingPageLogic logic, BuildContext context,
-      int index, String target) {
-    if (logic.requestedLoadingItems.length != logic.length) {
-      logic.requestedLoadingItems = List.filled(logic.length + 1, false);
+  void precacheComicImage(
+    ComicReadingPageLogic logic,
+    BuildContext context,
+    int index,
+    String target,
+  ) {
+    if (logic.requestedLoadingItems.length != logic.urls.length) {
+      logic.requestedLoadingItems = List.filled(logic.urls.length, false);
     }
-    int ahead = int.parse(appdata.settings[28]);
-    if (App.isIOS) {
-      ahead = ahead.clamp(0, 2);
-    }
-    int precacheNum = ahead + index;
-    for (; index < precacheNum; index++) {
-      if (index >= logic.urls.length || logic.requestedLoadingItems[index]) {
-        return;
-      }
-      // Each page is preloaded once; it was requested again on every build.
-     logic.requestedLoadingItems[index] = true;
-      precacheImage(createImageProvider(type, logic, index, target), context);
-    }
-    if (!ImageManager.haveTask) {
-      if (!App.isIOS) {
-        precacheNum += 3;
-      }
-      for (; index < precacheNum; index++) {
-        if (index >= logic.urls.length || logic.requestedLoadingItems[index]) {
-          return;
-        }
-        logic.requestedLoadingItems[index] = true;
-        precacheImage(createImageProvider(type, logic, index, target), context);
-      }
+    final configured = int.tryParse(appdata.settings[28]) ?? 0;
+    if (configured <= 0) return;
+    final cache = PaintingBinding.instance.imageCache;
+    final ahead = readerPrefetchCount(
+      configured: configured,
+      ios: App.isIOS,
+      busy: ImageManager.haveTask,
+      usedBytes: cache.currentSizeBytes,
+      maximumBytes: cache.maximumSizeBytes,
+      pending: cache.pendingImageCount,
+    );
+    final requested = logic.requestedLoadingItems;
+    final end = index + ahead;
+    for (; index < end && index < requested.length; index++) {
+      if (requested[index]) continue;
+      final page = index;
+      requested[page] = true;
+      precacheImage(
+        createImageProvider(type, logic, page, target),
+        context,
+        onError: (_, __) => requested[page] = false,
+      );
     }
   }
 

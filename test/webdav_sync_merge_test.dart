@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/base.dart' show Appdata;
 import 'package:pica_comic/foundation/sync_merge.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -79,6 +80,34 @@ Database _createHistoryDb() {
 }
 
 void main() {
+  test('下载排序兼容缺失或异常的旧版设置', () {
+    expect(Appdata.normalizeDownloadSort(''), '00');
+    expect(Appdata.normalizeDownloadSort('2'), '20');
+    expect(Appdata.normalizeDownloadSort('99'), '00');
+    expect(Appdata.normalizeDownloadSort('x1'), '01');
+    expect(Appdata.normalizeDownloadSort('31'), '31');
+  });
+  test('旧收藏更新页数与自动同步开关独立保存', () {
+    final data = Appdata();
+    data.implicitData[15] = '50';
+    expect(data.favoriteUpdatePages, 50);
+    data.setAutoSync(true);
+    expect(data.favoriteUpdatePages, 50);
+    data.implicitData[16] = '10';
+    expect(data.autoSyncEnabled, isTrue);
+    data.setAutoSync(false);
+    expect(data.autoSyncEnabled, isFalse);
+    expect(data.favoriteUpdatePages, 10);
+  });
+  test('同步版本排除无关文件，同秒上传和时钟回拨均递增', () {
+    expect(backupVersion('42.picadata'), 42);
+    for (final name in ['42.txt', '42.picadata.part', '01.picadata', '-1.picadata', 'picadata']) {
+      expect(backupVersion(name), isNull);
+    }
+    expect(nextBackupVersion(42, 42, 42), 43);
+    expect(nextBackupVersion(40, 42, 48), 49);
+    expect(nextBackupVersion(99, 42, null), 99);
+  });
   group('WebDAV 增量合并同步测试', () {
     test('双端离线各新增收藏，合并后双方均保留且不覆盖', () {
       final local = _createFavoriteDb();

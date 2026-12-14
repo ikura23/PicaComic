@@ -73,7 +73,12 @@ class ComicSourceParser {
     }
   }
 
-  Future<ComicSource> parse(String js, String filePath) async {
+  Future<ComicSource> parse(
+    String js,
+    String filePath, {
+    String? expectedKey,
+    String? expectedVersion,
+  }) async {
     js = js.replaceAll("\r\n", "\n");
     var line1 = js.split('\n')
         .firstWhereOrNull((element) => element.trim().startsWith("class "));
@@ -88,12 +93,19 @@ class ComicSourceParser {
         this['temp'] = new $className()
       }).call()
     """);
-    _name = JsEngine().runCode("this['temp'].name")
-        ?? (throw ComicSourceParseException('name is required'));
-    var key = JsEngine().runCode("this['temp'].key")
-        ?? (throw ComicSourceParseException('key is required'));
-    var version = JsEngine().runCode("this['temp'].version")
-        ?? (throw ComicSourceParseException('version is required'));
+    _name =
+        JsEngine().runCode("this['temp'].name") ??
+        (throw ComicSourceParseException('name is required'));
+    var key =
+        JsEngine().runCode("this['temp'].key") ??
+        (throw ComicSourceParseException('key is required'));
+    var version =
+        JsEngine().runCode("this['temp'].version") ??
+        (throw ComicSourceParseException('version is required'));
+    if ((expectedKey != null && expectedKey != key) ||
+        (expectedVersion != null && expectedVersion != version)) {
+      throw ComicSourceParseException('漫画源标识或版本与更新清单不符');
+    }
     var minAppVersion = JsEngine().runCode("this['temp'].minAppVersion");
     var url = JsEngine().runCode("this['temp'].url");
     var matchBriefIdRegex = JsEngine().runCode("this['temp'].comic.matchBriefIdRegex");
@@ -184,6 +196,7 @@ class ComicSourceParser {
     }
 
     Future.delayed(const Duration(milliseconds: 50), () {
+      if (!identical(ComicSource.find(key), source)) return;
       // Initialize apiDomains for JM source if not defined (Venera compatibility)
       JsEngine().runCode("""
         (function() {
@@ -225,12 +238,15 @@ class ComicSourceParser {
       final key = _key!;
       return AccountConfig.named(
         onLogin: (context) async {
-          final success = await App.to<bool>(context, () => ScriptLoginPage(
-            call: (method, arguments) async => await JsEngine().runCode(
-              "ComicSource.sources[${jsonEncode(key)}].account[${jsonEncode(method)}]"
-              "(${arguments.map(jsonEncode).join(',')})",
+          final success = await App.to<bool>(
+            context,
+            () => ScriptLoginPage(
+              call: (method, arguments) async => await JsEngine().runCode(
+                "ComicSource.sources[${jsonEncode(key)}].account[${jsonEncode(method)}]"
+                "(${arguments.map(jsonEncode).join(',')})",
+              ),
             ),
-          ));
+          );
           if (success != true) return;
           final source = ComicSource.find(key)!;
           source.data["account"] = 'ok';
@@ -345,21 +361,24 @@ class ComicSourceParser {
           if (item is! Map) continue;
           var title = item["title"]?.toString() ?? "";
           if (title.isEmpty) continue;
-          infoItems.add(AccountInfoItem(
-            title: title,
-            data: item["data"] != null
-                ? () {
-                    try {
-                      var res = JsEngine().runCode(
-                          "ComicSource.sources.$_key.account.infoItems[$i].data()");
-                      return res?.toString() ?? "";
-                    } catch (e) {
-                      return "";
+          infoItems.add(
+            AccountInfoItem(
+              title: title,
+              data: item["data"] != null
+                  ? () {
+                      try {
+                        var res = JsEngine().runCode(
+                          "ComicSource.sources.$_key.account.infoItems[$i].data()",
+                        );
+                        return res?.toString() ?? "";
+                      } catch (e) {
+                        return "";
+                      }
                     }
-                  }
-                : null,
-            onTap: _parseAccountInfoAction(item["action"]?.toString()),
-          ));
+                  : null,
+              onTap: _parseAccountInfoAction(item["action"]?.toString()),
+            ),
+          );
         }
       }
     } catch (e) {
@@ -430,23 +449,27 @@ class ComicSourceParser {
               try {
                 final res = await JsEngine().runCode(
                     "ComicSource.sources.$sourceKey.explore[$exploreIndex].load("
-                    "${jsonEncode(page)}, ${jsonEncode(sort)}, ${jsonEncode(language)})");
-                if (res is! Map || res["comics"] is! List) {
-                  return const Res.error("Invalid response from hitomi explore");
+                    "${jsonEncode(page)}, ${jsonEncode(sort)}, ${jsonEncode(language)})",
+                  );
+                  if (res is! Map || res["comics"] is! List) {
+                    return const Res.error(
+                      "Invalid response from hitomi explore",
+                    );
+                  }
+                  return Res<List<BaseComic>>(
+                    (res["comics"] as List)
+                        .map((e) => CustomComic.fromJson(e, sourceKey))
+                        .toList(),
+                    subData: res["maxPage"],
+                  );
+                } catch (e, s) {
+                  log("$e\n$s", "Network", LogLevel.error);
+                  return Res.error(e.toString());
                 }
-                return Res<List<BaseComic>>(
-                  (res["comics"] as List)
-                      .map((e) => CustomComic.fromJson(e, sourceKey))
-                      .toList(),
-                  subData: res["maxPage"],
-                );
-              } catch (e, s) {
-                log("$e\n$s", "Network", LogLevel.error);
-                return Res.error(e.toString());
-              }
-            },
+              },
+            ),
           ),
-        ));
+        );
         continue;
       }
       Future<Res<List<ExplorePagePart>>> Function()? loadMultiPart;
@@ -599,8 +622,9 @@ class ComicSourceParser {
             "multiPageComicList" => ExplorePageType.multiPageComicList,
             "multiPartPage" => ExplorePageType.singlePageWithMultiPart,
             "mixed" => ExplorePageType.mixed,
-            _ =>
-              throw ComicSourceParseException("Unknown explore page type $type")
+            _ => throw ComicSourceParseException(
+              "Unknown explore page type $type",
+            ),
           },
           loadPage: loadPage,
           loadMultiPart: loadMultiPart,
@@ -851,48 +875,50 @@ class ComicSourceParser {
         _ => _key == "ehentai" || _key == "nhentai",
       },
       loadPage: (keyword, page, searchOption) async {
-      try {
-        // Check if search.load exists, otherwise use search.loadNext (Venera compatibility)
-        var hasLoad = _checkExists("search.load");
-        if (_key == "ehentai" && !hasLoad) {
-          if (page < 1) return const Res.error("Invalid page");
-          final query = jsonEncode([keyword, searchOption]);
-          if (page == 1 || !ehPages.containsKey(query)) {
-            if (ehPages.length >= 8 && !ehPages.containsKey(query)) {
-              final oldest = ehPages.keys.first;
-              ehPages.remove(oldest);
-              ehTokens.remove(oldest);
+        try {
+          // Check if search.load exists, otherwise use search.loadNext (Venera compatibility)
+          var hasLoad = _checkExists("search.load");
+          if (_key == "ehentai" && !hasLoad) {
+            if (page < 1) return const Res.error("Invalid page");
+            final query = jsonEncode([keyword, searchOption]);
+            if (page == 1 || !ehPages.containsKey(query)) {
+              if (ehPages.length >= 8 && !ehPages.containsKey(query)) {
+                final oldest = ehPages.keys.first;
+                ehPages.remove(oldest);
+                ehTokens.remove(oldest);
+              }
+              ehPages[query] = <List<BaseComic>>[];
+              ehTokens[query] = <String?>[null];
             }
-            ehPages[query] = <List<BaseComic>>[];
-            ehTokens[query] = <String?>[null];
-          }
-          final loaded = ehPages[query]!;
-          final tokens = ehTokens[query]!;
-          while (loaded.length < page && loaded.length < tokens.length) {
-            final result = await JsEngine().runCode(
+            final loaded = ehPages[query]!;
+            final tokens = ehTokens[query]!;
+            while (loaded.length < page && loaded.length < tokens.length) {
+              final result = await JsEngine().runCode(
                 "ComicSource.sources.$_key.search.loadNext("
                 "${jsonEncode(keyword)}, ${jsonEncode(searchOption)}, "
-                "${jsonEncode(tokens[loaded.length])})");
-            if (result is! Map || result["comics"] is! List) {
-              return const Res.error("Invalid response from search.loadNext");
+                "${jsonEncode(tokens[loaded.length])})",
+              );
+              if (result is! Map || result["comics"] is! List) {
+                return const Res.error("Invalid response from search.loadNext");
+              }
+              final comics = (result["comics"] as List)
+                  .map<BaseComic>((e) => CustomComic.fromJson(e, _key!))
+                  .toList();
+              final next = result["next"] as String?;
+              loaded.add(comics);
+              if (next != null && !tokens.contains(next)) tokens.add(next);
             }
-            final comics = (result["comics"] as List)
-                .map<BaseComic>((e) => CustomComic.fromJson(e, _key!))
-                .toList();
-            final next = result["next"] as String?;
-            loaded.add(comics);
-            if (next != null && !tokens.contains(next)) tokens.add(next);
+            return Res<List<BaseComic>>(
+              page <= loaded.length
+                  ? List<BaseComic>.of(loaded[page - 1])
+                  : <BaseComic>[],
+              subData: loaded.length == tokens.length ? loaded.length : null,
+            );
           }
-          return Res<List<BaseComic>>(
-            page <= loaded.length
-                ? List<BaseComic>.of(loaded[page - 1])
-                : <BaseComic>[],
-            subData: loaded.length == tokens.length ? loaded.length : null,
-          );
-        }
-        String jsCode;
-        if (hasLoad) {
-          jsCode = """
+          String jsCode;
+          if (hasLoad) {
+            jsCode =
+                """
             ComicSource.sources.$_key.search.load(
               ${jsonEncode(keyword)}, ${jsonEncode(searchOption)}, ${jsonEncode(page)})
           """;
@@ -902,17 +928,21 @@ class ComicSourceParser {
             ComicSource.sources.$_key.search.loadNext(
               ${jsonEncode(keyword)}, ${jsonEncode(searchOption)}, ${jsonEncode(page == 1 ? null : page.toString())})
           """;
+          }
+          var res = await JsEngine().runCode(jsCode);
+          return Res(
+            List.generate(
+              res["comics"].length,
+              (index) => CustomComic.fromJson(res["comics"][index], _key!),
+            ),
+            subData: res["maxPage"],
+          );
+        } catch (e, s) {
+          log("$e\n$s", "Network", LogLevel.error);
+          return Res.error(e.toString());
         }
-        var res = await JsEngine().runCode(jsCode);
-        return Res(
-            List.generate(res["comics"].length,
-                (index) => CustomComic.fromJson(res["comics"][index], _key!)),
-            subData: res["maxPage"]);
-      } catch (e, s) {
-        log("$e\n$s", "Network", LogLevel.error);
-        return Res.error(e.toString());
-      }
-    });
+      },
+    );
   }
 
   LoadComicFunc? _parseLoadComicFunc() {
@@ -1274,29 +1304,44 @@ class ComicSourceParser {
           return Res([]);
         }
         return Res(
-            comments.map((e) {
-              String content = e["content"] ?? "";
-              if (_key == "ehentai") {
-                // Prime returns HTML; PicaComic's comment widget is plain text.
-                content = html.parseFragment(content
-                    .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
-                    .replaceAll(
-                        RegExp(r'</(?:p|div)>', caseSensitive: false), '\n'))
-                    .text ?? '';
-              }
-              var avatar = e["avatar"];
-              if (avatar is String && avatar.isEmpty) {
-                avatar = null;
-              }
-              return Comment(
-                  e["userName"] ?? "", avatar, content,
-                  e["time"] ?? "", e["replyCount"],
-                  e["id"]?.toString() ?? "",
-                  score: e["score"],
-                  isLiked: e["isLiked"],
-                  voteStatus: e["voteStatus"]);
-            }).toList(),
-            subData: res["maxPage"]);
+          comments.map((e) {
+            String content = e["content"] ?? "";
+            if (_key == "ehentai") {
+              // Prime returns HTML; PicaComic's comment widget is plain text.
+              content =
+                  html
+                      .parseFragment(
+                        content
+                            .replaceAll(
+                              RegExp(r'<br\s*/?>', caseSensitive: false),
+                              '\n',
+                            )
+                            .replaceAll(
+                              RegExp(r'</(?:p|div)>', caseSensitive: false),
+                              '\n',
+                            ),
+                      )
+                      .text ??
+                  '';
+            }
+            var avatar = e["avatar"];
+            if (avatar is String && avatar.isEmpty) {
+              avatar = null;
+            }
+            return Comment(
+              e["userName"] ?? "",
+              avatar,
+              content,
+              e["time"] ?? "",
+              e["replyCount"],
+              e["id"]?.toString() ?? "",
+              score: e["score"],
+              isLiked: e["isLiked"],
+              voteStatus: e["voteStatus"],
+            );
+          }).toList(),
+          subData: res["maxPage"],
+        );
       } catch (e, s) {
         log("$e\n$s", "Network", LogLevel.error);
         return Res.error(e.toString());

@@ -1586,11 +1586,7 @@ class _SelectUpdatePageNumState extends State<_SelectUpdatePageNum> {
 
   @override
   void initState() {
-    if (appdata.implicitData.length > 15) {
-      updatePageNum = int.parse(appdata.implicitData[15]);
-    } else {
-      updatePageNum = 9999999;
-    }
+    updatePageNum = appdata.favoriteUpdatePages;
     super.initState();
   }
 
@@ -1625,11 +1621,7 @@ class _SelectUpdatePageNumState extends State<_SelectUpdatePageNum> {
                   updatePageNum = int.parse(pageNumList[index] == _allPageText
                       ? '9999999'
                       : pageNumList[index]);
-                  if (appdata.implicitData.length > 15) {
-                    appdata.implicitData[15] = updatePageNum.toString();
-                  } else {
-                    appdata.implicitData.add(updatePageNum.toString());
-                  }
+                  appdata.implicitData[16] = updatePageNum.toString();
                   appdata.writeImplicitData();
                 });
               },

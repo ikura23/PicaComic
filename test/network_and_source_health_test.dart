@@ -1,8 +1,26 @@
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/foundation/source_health_manager.dart';
 import 'package:pica_comic/network/http_client.dart';
 
 void main() {
+  test('规则更新失败保留原文件，成功后替换并清理暂存目录', () async {
+    final dir = await Directory.systemTemp.createTemp('source-update-test');
+    addTearDown(() => dir.delete(recursive: true));
+    final source = File('${dir.path}/source.js');
+    await source.writeAsString('previous');
+    await expectLater(replaceSourceScript(source, 'broken', (_) async {
+      throw const FormatException();
+    }), throwsFormatException);
+    expect(await source.readAsString(), 'previous');
+    await replaceSourceScript(source, 'updated', (text) async {
+      expect(text, 'updated');
+      expect(await source.readAsString(), 'previous');
+    });
+    expect(await source.readAsString(), 'updated');
+    expect(await dir.list().length, 1);
+  });
+
   group('手动代理配置解析 (parseManualProxyConfig)', () {
     test('解析常规 host:port 与自动剥离 http:// 前缀', () {
       final p1 = parseManualProxyConfig('127.0.0.1:7897');
