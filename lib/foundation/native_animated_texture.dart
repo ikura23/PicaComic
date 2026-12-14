@@ -308,13 +308,18 @@ class _NativeAnimatedImageWidgetState extends State<NativeAnimatedImageWidget> {
     super.didChangeDependencies();
     final tickerEnabled = TickerMode.of(context);
     final mediaSize = MediaQuery.sizeOf(context);
-    final refSide = (widget.width != null && widget.height != null)
-        ? (widget.width! > widget.height! ? widget.width! : widget.height!)
-        : (mediaSize.width > mediaSize.height
-            ? mediaSize.width
-            : mediaSize.height);
     final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
-    _maxDimension = (refSide * devicePixelRatio).round().clamp(1024, 2048);
+
+    // 按「屏幕显示宽度」与「屏幕短边」的较小值智能降采样：
+    // 手机端上限收紧到 1440（与 EhViewer 保持一致），像素面积相比 2048
+    // 减少约 2.5 倍，解码耗时与零拷贝带宽压力随之骤降，画面依然清晰锐利。
+    final screenWidthPx = mediaSize.width * devicePixelRatio;
+    final screenShortSidePx =
+        (mediaSize.width < mediaSize.height ? mediaSize.width : mediaSize.height) *
+            devicePixelRatio;
+    final referencePx =
+        screenWidthPx < screenShortSidePx ? screenWidthPx : screenShortSidePx;
+    _maxDimension = referencePx.round().clamp(1080, 1440);
 
     if (!_dependenciesReady) {
       _dependenciesReady = true;

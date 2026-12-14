@@ -1,5 +1,9 @@
 package com.github.pacalini.pica_comic.animated
 
+import android.graphics.PixelFormat
+import android.hardware.HardwareBuffer
+import android.media.ImageReader
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Choreographer
@@ -17,9 +21,12 @@ import java.util.concurrent.Executors
 /**
  * 动图纹理解码器的 JNI 入口。
  *
- * 与 `animated_decoder_jni.cpp` 中的 6 个导出符号一一对应，
+ * 与 `animated_decoder_jni.cpp` 中的 7 个导出符号一一对应，
  * 所有方法均为静态 native 方法，符号形如
  * `Java_com_github_pacalini_pica_1comic_animated_NativeAnimatedDecoder_nativeXxx`。
+ *
+ * 底层为 libwebp v1.6.0 多线程解码 + 3 槽位后台异步预解码环形缓冲，
+ * 因此 Kotlin 侧只需按 VSync 节奏「消费已解好的槽位」，绝不阻塞主线程。
  */
 object NativeAnimatedDecoder {
 
@@ -35,7 +42,7 @@ object NativeAnimatedDecoder {
         }
     }
 
-    /** 当前系统是否支持 AImageDecoder 动图解码。 */
+    /** 当前系统是否支持原生 GIF / 动图 WebP 解码。 */
     @JvmStatic
     external fun nativeIsSupported(): Boolean
 
@@ -58,17 +65,22 @@ object NativeAnimatedDecoder {
     external fun nativePresentCurrentFrame(handle: Long): Boolean
 
     /**
-     * 推进并解码下一帧。
+     * 同步播放控制：暂停时 C++ 后台预解码线程立刻休眠，恢复时瞬间唤醒。
      *
-     * @param outResult 长度 4 的输出数组：`[currentMs, skippedMs, wrapped, finished]`
+     * @param allowLoop 下一次推进是否允许绕回第一帧（`file` 模式最后一圈必须传 false）
      */
     @JvmStatic
-    external fun nativeAdvanceAndDecode(
-        handle: Long,
-        skipFrames: Int,
-        allowLoop: Boolean,
-        outResult: IntArray,
-    ): Boolean
+    external fun nativeSetPlaybackControl(handle: Long, playing: Boolean, allowLoop: Boolean)
+
+    /**
+     * 弹出并呈现已预解码的帧，绝不阻塞。
+     *
+     * @param outResult 长度 5 的输出数组：
+     * `[currentMs, skippedMs, wrapped, finished, hasFrame]`；
+     * `hasFrame == 0` 表示后台仍在补解，本次没有现成帧可消费。
+     */
+    @JvmStatic
+    external fun nativePopAndPresent(handle: Long, maxDropReady: Int, outResult: IntArray): Boolean
 
     /** 销毁原生会话并释放所有资源。 */
     @JvmStatic
@@ -175,7 +187,7 @@ internal class AnimatedTextureClock(
     }
 
     /**
-     * 仅推进 VSync 时间余额，不扣减当前帧时长（用于后台仍在解码时的保真计时）。
+     * 仅推进 VSync 时间余额，不扣减当前帧时长（用于后台仍在补解时的保真计时）。
      */
     fun accumulateOnly(frameTimeNanos: Long) {
         if (finished) return
@@ -189,9 +201,14 @@ internal class AnimatedTextureClock(
     }
 
     /**
-     * 处理一次 VSync。
+     * 处理一次 VSync，只计算本次允许丢弃的「已解好」过期帧数量。
      *
-     * @return null 表示本次不需要解码；0 表示正常解码下一帧；>0 表示额外跳过的帧数。
+     * 关键：**绝不在这里提前扣减 `currentFrameMs`**。
+     * 只有 native 真正返回 `hasFrame == 1`（确实消费掉一帧）后，
+     * 才由 [consumeCurrentFrame] 扣除，避免队列偶发为空时把时间误扣掉、
+     * 造成画面卡住却仍在飞跑的死亡螺旋。
+     *
+     * @return null 表示时间余额不足，本次不需要消费；否则为允许额外丢弃的现成帧数 0..3
      */
     fun onVsync(frameTimeNanos: Long): Int? {
         if (finished) return null
@@ -199,14 +216,14 @@ internal class AnimatedTextureClock(
 
         if (accumulatedMs < currentFrameMs) return null
 
-        accumulatedMs -= currentFrameMs
-
-        // 只有明显快进时才估算跳帧，避免正常倍速下误跳
-        if (speed <= 1.25) return 0
-
         val frameMs = currentFrameMs.coerceAtLeast(10)
-        val maxSkip = (speed.toInt() + 1).coerceIn(1, 6)
-        return ((accumulatedMs / frameMs).toInt()).coerceIn(0, maxSkip)
+        // 仅丢弃队列里已经解好的过期现成帧，绝不请求解码器现场补解
+        return ((accumulatedMs - frameMs) / frameMs).toInt().coerceIn(0, 3)
+    }
+
+    /** 确实拿到新帧后，才扣掉这一帧占用的显示时长。 */
+    fun consumeCurrentFrame() {
+        accumulatedMs = (accumulatedMs - currentFrameMs).coerceAtLeast(0.0)
     }
 
     /** 接收原生解码结果，更新当前帧时长、时间余额与结束状态。 */
@@ -218,7 +235,7 @@ internal class AnimatedTextureClock(
     ) {
         currentFrameMs = currentMs.coerceAtLeast(10)
 
-        // 跳过的帧时间已由 native 侧消费，从余额中扣除后夹紧积压上限
+        // 被丢弃的现成帧时间已由 native 侧消费，从余额中扣除后夹紧积压上限
         accumulatedMs -= skippedMs
         accumulatedMs = accumulatedMs.coerceIn(0.0, (currentFrameMs + 250).toDouble())
 
@@ -242,13 +259,156 @@ internal class AnimatedTextureClock(
 }
 
 /**
- * 单个动图纹理会话：持有原生句柄与 SurfaceProducer，并用 Choreographer 驱动逐帧解码。
+ * 统一的帧输出目标抽象。
+ *
+ * - API >= 29：零拷贝 `ImageTextureEntry` + 线性共享显存 `ImageReader`（RGBA_8888）；
+ * - API < 29：退回 `SurfaceProducer`（老设备驱动才需要的兼容路径）。
+ *
+ * 彻底不再让 3D 渲染用的 `ImageFormat.PRIVATE` 与解码器抢同一块显存布局，
+ * 消除格式撞车导致的绿屏、花屏与掉帧。
+ */
+internal interface FrameTarget {
+    /** Flutter TextureRegistry 分配的真实纹理 ID，必须透传给 Dart Texture Widget。 */
+    val textureId: Long
+
+    /** 交给 native 侧 `nativeAttachSurface` 的输出 Surface。 */
+    val surface: Surface
+
+    /** 有新帧写入 Surface 后调用；零拷贝目标在此把 Image 推给 Flutter 触发渲染。 */
+    fun onFramePosted()
+
+    /** 释放底层资源，必须在 native 线程完全停止后调用。 */
+    fun release()
+}
+
+/**
+ * API >= 29 的零拷贝目标：`TextureRegistry.ImageTextureEntry` + `ImageReader`。
+ *
+ * 解码器把 RGBA_8888 像素直接写进 `ImageReader` 的线性共享显存，
+ * `pushImage` 把同一个 `Image` 零拷贝交给 Impeller，并自动 `scheduleEngineFrame()`，
+ * 完全不经过 `ImageFormat.PRIVATE` 的驱动重映射路径。
+ */
+internal class ImageTextureFrameTarget(
+    private val imageTextureEntry: TextureRegistry.ImageTextureEntry,
+    targetW: Int,
+    targetH: Int,
+) : FrameTarget {
+
+    override val textureId: Long = imageTextureEntry.id()
+
+    private val width: Int = targetW.coerceAtLeast(1)
+    private val height: Int = targetH.coerceAtLeast(1)
+
+    private val imageReader: ImageReader = createImageReader(width, height)
+
+    override val surface: Surface get() = imageReader.surface
+
+    /**
+     * 取最新一帧并零拷贝推入 Flutter。
+     *
+     * 注意：Impeller 消费完会自动 close 旧的 `Image`，
+     * 这里只负责把新帧交出去，绝不再手动复用或重映射。
+     */
+    override fun onFramePosted() {
+        val img = try {
+            imageReader.acquireLatestImage()
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        try {
+            imageTextureEntry.pushImage(img)
+        } catch (_: Throwable) {
+            // 推送失败时自行回收，避免 Image 泄漏
+            try {
+                img.close()
+            } catch (_: Throwable) {
+                // 忽略重复关闭
+            }
+        }
+    }
+
+    override fun release() {
+        try {
+            imageReader.close()
+        } catch (_: Throwable) {
+            // 已关闭时忽略
+        }
+        try {
+            imageTextureEntry.release()
+        } catch (_: Throwable) {
+            // 已释放时忽略
+        }
+    }
+
+    private companion object {
+        /** 使用 CPU 写入 + GPU 采样的线性共享显存，最多缓存 4 帧供 Impeller 追帧。 */
+        const val MAX_IMAGES = 4
+
+        @Suppress("NewApi")
+        fun createImageReader(width: Int, height: Int): ImageReader {
+            val usage = HardwareBuffer.USAGE_CPU_WRITE_OFTEN or
+                HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ImageReader.Builder(width, height)
+                    .setImageFormat(PixelFormat.RGBA_8888)
+                    .setMaxImages(MAX_IMAGES)
+                    .setUsage(usage)
+                    .build()
+            } else {
+                ImageReader.newInstance(
+                    width,
+                    height,
+                    PixelFormat.RGBA_8888,
+                    MAX_IMAGES,
+                    usage,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * API < 29 的兼容目标：沿用 `SurfaceProducer`，仅作为老系统兜底。
+ */
+internal class SurfaceProducerFrameTarget(
+    private val producer: TextureRegistry.SurfaceProducer,
+    targetW: Int,
+    targetH: Int,
+) : FrameTarget {
+
+    override val textureId: Long = producer.id()
+
+    init {
+        producer.setSize(targetW.coerceAtLeast(1), targetH.coerceAtLeast(1))
+    }
+
+    override val surface: Surface get() = producer.surface
+
+    /** 老路径由引擎自己消费 Surface，无需额外推送。 */
+    override fun onFramePosted() {
+        // 空实现：SurfaceProducer 由 Flutter 引擎直接持有并渲染
+    }
+
+    override fun release() {
+        try {
+            producer.release()
+        } catch (_: Throwable) {
+            // 忽略重复释放
+        }
+    }
+}
+
+/**
+ * 单个动图纹理会话：持有原生句柄与帧输出目标，并用 Choreographer 驱动逐帧消费。
+ *
+ * 核心思路：C++ 后台 3 槽位环形缓冲负责预解码，Kotlin 侧每次 VSync
+ * 只做一次 0ms 的「弹出并呈现」，因此永远不会阻塞主线程、也不会跳帧死亡螺旋。
  */
 internal class AnimatedTextureSession(
     flutterEngine: FlutterEngine,
     private val handle: Long,
-    private val targetW: Int,
-    private val targetH: Int,
+    targetW: Int,
+    targetH: Int,
     speed: Double,
     loopMode: String,
     repeatCount: Int,
@@ -259,20 +419,32 @@ internal class AnimatedTextureSession(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val clock = AnimatedTextureClock(speed, loopMode, repeatCount, firstFrameMs)
-    private val surfaceProducer: TextureRegistry.SurfaceProducer =
-        flutterEngine.renderer.createSurfaceProducer()
+
+    /** 帧输出目标：API 29+ 走零拷贝 ImageTextureEntry，老系统才回退 SurfaceProducer。 */
+    private val frameTarget: FrameTarget = createFrameTarget(
+        flutterEngine = flutterEngine,
+        targetW = targetW,
+        targetH = targetH,
+    )
 
     /** Flutter TextureRegistry 分配的真实纹理 ID，必须透传给 Dart Texture Widget。 */
-    val textureId: Long get() = surfaceProducer.id()
+    val textureId: Long get() = frameTarget.textureId
 
+    @Volatile
     private var playing: Boolean = playing
+
+    @Volatile
     private var surfaceReady: Boolean = false
 
     @Volatile
     private var disposed: Boolean = false
 
-    /** 上一帧是否仍在后台解码；为 true 时本轮 VSync 只推进时间不派发。 */
-    private var decodingInFlight: Boolean = false
+    /** 是否有一帧仍在串行队列里处理；为 true 时本轮 VSync 只推进时间不派发。 */
+    @Volatile
+    private var presentInFlight: Boolean = false
+
+    /** 缓存最近一次同步给 C++ 的 allowLoop，仅变化时才派发，避免每帧多余线程调度。 */
+    private var lastSyncedAllowLoop: Boolean = clock.allowLoopNext()
 
     private var choreographer: Choreographer? = null
 
@@ -281,54 +453,37 @@ internal class AnimatedTextureSession(
     }
 
     init {
-        surfaceProducer.setSize(targetW, targetH)
-        surfaceProducer.setCallback(object : TextureRegistry.SurfaceProducer.Callback {
-            override fun onSurfaceCleanup() {
-                runOnMain {
-                    surfaceReady = false
-                    stopVsync()
-                    clock.resetAnchor()
-                }
-                serialQueue.post {
-                    NativeAnimatedDecoder.nativeAttachSurface(handle, null)
-                }
-            }
-
-            override fun onSurfaceAvailable() {
-                serialQueue.post {
-                    val surface = surfaceProducer.surface
-                    val attached = NativeAnimatedDecoder.nativeAttachSurface(handle, surface)
-                    val presented = attached &&
-                        NativeAnimatedDecoder.nativePresentCurrentFrame(handle)
-                    runOnMain {
-                        if (disposed) return@runOnMain
-                        if (attached) {
-                            surfaceReady = true
-                            if (playing && !clock.finished) {
-                                clock.resetAnchor()
-                                startVsync()
-                            }
-                        }
-                        // presented 仅表示当前帧是否成功推送，失败时等待下一次 VSync 重试
-                        if (!presented) {
-                            decodingInFlight = false
-                        }
-                    }
-                }
-            }
-        })
-
-        // 初始挂载统一排入会话串行队列，杜绝主线程与 Surface 回调线程并发访问同一原生句柄
-        val initialSurface = surfaceProducer.surface
+        // 初始挂载统一排入会话串行队列，杜绝主线程与解码线程并发访问同一原生句柄
         serialQueue.post {
             if (disposed) return@post
-            val attached = NativeAnimatedDecoder.nativeAttachSurface(handle, initialSurface)
-            val presented = attached &&
+            val attached = try {
+                NativeAnimatedDecoder.nativeAttachSurface(handle, frameTarget.surface)
+            } catch (_: Throwable) {
+                false
+            }
+            val presented = attached && try {
                 NativeAnimatedDecoder.nativePresentCurrentFrame(handle)
+            } catch (_: Throwable) {
+                false
+            }
+            if (presented) {
+                // 首帧立刻零拷贝推给 Flutter，避免开场白屏
+                frameTarget.onFramePosted()
+            }
+            // 同步初始播放状态与循环许可：暂停时 C++ 预解码线程直接休眠省电
+            try {
+                NativeAnimatedDecoder.nativeSetPlaybackControl(
+                    handle,
+                    playing,
+                    clock.allowLoopNext(),
+                )
+            } catch (_: Throwable) {
+                // 句柄异常时忽略，等待上层销毁
+            }
             runOnMain {
                 if (disposed) return@runOnMain
-                surfaceReady = presented
-                if (playing && surfaceReady && !clock.finished) {
+                surfaceReady = attached
+                if (playing && attached && !clock.finished) {
                     clock.resetAnchor()
                     startVsync()
                 }
@@ -358,46 +513,75 @@ internal class AnimatedTextureSession(
         choreographer = null
     }
 
-    /** 每次 VSync 的回调：推进时钟并按需派发一次后台解码。 */
+    /** 每次 VSync 的回调：消费一个已预解码槽位，全程 0ms 不阻塞。 */
     private fun doFrame(frameTimeNanos: Long) {
-        if (!playing || disposed || !surfaceReady || clock.finished) return
+        if (disposed || !playing || !surfaceReady || clock.finished) return
 
         // 先续订下一帧，保证任何分支都不会中断播放链
         choreographer?.postFrameCallback(frameCallback)
 
-        if (decodingInFlight) {
-            // 上一帧仍在解码：仅累计媒体时间，绝不扣除当前帧时长
+        if (presentInFlight) {
+            // 上一次弹帧仍在队列里：仅累计媒体时间，绝不扣减当前帧时长
             clock.accumulateOnly(frameTimeNanos)
             return
         }
 
-        val skipFrames = clock.onVsync(frameTimeNanos) ?: return
+        val maxDrop = clock.onVsync(frameTimeNanos) ?: return
 
-        decodingInFlight = true
-        val allowLoop = clock.allowLoopNext()
+        presentInFlight = true
         serialQueue.post {
-            val outResult = IntArray(4)
+            val outResult = IntArray(5)
             val ok = try {
-                NativeAnimatedDecoder.nativeAdvanceAndDecode(
-                    handle,
-                    skipFrames,
-                    allowLoop,
-                    outResult,
-                )
+                NativeAnimatedDecoder.nativePopAndPresent(handle, maxDrop, outResult)
             } catch (_: Throwable) {
                 false
             }
+            val hasFrame = ok && outResult[4] != 0
+            val nativeFinished = outResult[3] != 0
+
+            // 有新帧且未结束：立刻零拷贝推进 Flutter ImageTextureEntry 并触发渲染
+            if (hasFrame && !nativeFinished) {
+                try {
+                    frameTarget.onFramePosted()
+                } catch (_: Throwable) {
+                    // 推送失败不影响后续帧
+                }
+            }
+
             runOnMain {
-                if (disposed) return@runOnMain
-                if (ok) {
+                if (disposed) {
+                    presentInFlight = false
+                    return@runOnMain
+                }
+                if (hasFrame) {
+                    // 只有真正拿到新帧，才扣除当前帧时长并结算跳过的现成帧
+                    clock.consumeCurrentFrame()
                     clock.onAdvanceResult(
                         currentMs = outResult[0],
                         skippedMs = outResult[1],
                         wrapped = outResult[2] != 0,
-                        nativeFinished = outResult[3] != 0,
+                        nativeFinished = nativeFinished,
                     )
+                    // 仅当 allowLoop 实际变化（如 file 模式进入最后一圈）时才同步给 C++，减少每帧调度开销
+                    val allowLoop = clock.allowLoopNext()
+                    if (allowLoop != lastSyncedAllowLoop) {
+                        lastSyncedAllowLoop = allowLoop
+                        serialQueue.post {
+                            if (!disposed) {
+                                try {
+                                    NativeAnimatedDecoder.nativeSetPlaybackControl(
+                                        handle,
+                                        playing,
+                                        allowLoop,
+                                    )
+                                } catch (_: Throwable) {
+                                    // 句柄可能已失效，忽略
+                                }
+                            }
+                        }
+                    }
                 }
-                decodingInFlight = false
+                presentInFlight = false
                 if (playing && clock.finished) {
                     stopVsync()
                 }
@@ -423,10 +607,32 @@ internal class AnimatedTextureSession(
                     clock.resetAnchor()
                 }
             }
+
+            // 立刻同步到 C++：暂停时后台预解码线程休眠省电，恢复时瞬间唤醒
+            val currentPlaying = this.playing
+            val allowLoop = clock.allowLoopNext()
+            lastSyncedAllowLoop = allowLoop
+            serialQueue.post {
+                if (!disposed) {
+                    try {
+                        NativeAnimatedDecoder.nativeSetPlaybackControl(
+                            handle,
+                            currentPlaying,
+                            allowLoop,
+                        )
+                    } catch (_: Throwable) {
+                        // 句柄可能已失效，忽略
+                    }
+                }
+            }
         }
     }
 
-    /** 幂等销毁：先取消 VSync，再在串行队列尾部销毁 native 会话，最后释放 SurfaceProducer。 */
+    /**
+     * 幂等销毁：先取消 VSync，再在串行队列尾部销毁 native 会话，
+     * 最后切回主线程释放 ImageReader 与 ImageTextureEntry。
+     * 顺序保证 `ANativeWindow` 先断开，再关资源，绝不崩溃。
+     */
     fun dispose() {
         if (disposed) return
         disposed = true
@@ -442,11 +648,43 @@ internal class AnimatedTextureSession(
             }
             runOnMain {
                 try {
-                    surfaceProducer.release()
+                    frameTarget.release()
                 } catch (_: Throwable) {
                     // 忽略重复释放
                 }
             }
+        }
+    }
+
+    private companion object {
+        /**
+         * 按系统版本选择帧输出目标。
+         *
+         * API >= 29 必须走 `ImageTextureEntry` 零拷贝路径；
+         * 只有 API < 29 才退回 `SurfaceProducer`。
+         */
+        @Suppress("NewApi")
+        fun createFrameTarget(
+            flutterEngine: FlutterEngine,
+            targetW: Int,
+            targetH: Int,
+        ): FrameTarget {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                try {
+                    return ImageTextureFrameTarget(
+                        imageTextureEntry = flutterEngine.renderer.createImageTexture(),
+                        targetW = targetW,
+                        targetH = targetH,
+                    )
+                } catch (_: Throwable) {
+                    // 创建失败则继续尝试老路径兜底
+                }
+            }
+            return SurfaceProducerFrameTarget(
+                producer = flutterEngine.renderer.createSurfaceProducer(),
+                targetW = targetW,
+                targetH = targetH,
+            )
         }
     }
 }
