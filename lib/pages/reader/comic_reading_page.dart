@@ -6,6 +6,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:battery_plus/battery_plus.dart';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -21,7 +22,9 @@ import 'package:pica_comic/components/scrollable_list/src/scrollable_positioned_
 import 'package:window_manager/window_manager.dart';
 import 'package:pica_comic/components/window_frame.dart';
 import 'package:pica_comic/foundation/animated_image_accelerator.dart';
+import 'package:pica_comic/foundation/local_archive_service.dart';
 import 'package:pica_comic/foundation/native_animated_texture.dart';
+import 'package:pica_comic/pages/local_add_comic.dart';
 import 'package:pica_comic/foundation/image_loader/base_image_provider.dart';
 import 'package:pica_comic/foundation/image_loader/file_image_loader.dart';
 import 'package:pica_comic/foundation/image_loader/stream_image_provider.dart';
@@ -657,6 +660,7 @@ class ComicReadingPage extends StatelessWidget {
       logic.errorMessage = res.errorMessage;
     } else {
       logic.urls = res.data;
+      logic.syncAnimatedViewport();
     }
     logic.isLoading = false;
     logic.update();

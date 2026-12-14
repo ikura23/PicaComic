@@ -88,6 +88,8 @@ extension ImageExt on ComicReadingPage {
               height: imageWidth * 1.2,
               fit: BoxFit.cover,
               alignment: Alignment.center,
+              viewportWindow: logic.animatedViewportNotifier,
+              pageIndex: index,
               onInit: (state) => logic.imageStates.add(state),
               onDispose: (state) => logic.imageStates.remove(state),
             ),
@@ -184,6 +186,8 @@ extension ImageExt on ComicReadingPage {
                 image: imageProvider,
                 fit: getFit(),
                 alignment: singlePageAlignment,
+                viewportWindow: logic.animatedViewportNotifier,
+                pageIndex: index - 1,
                 height: verticalAlignMode == "0"
                     ? null
                     : (screenSize.height - topSafePad),
@@ -288,6 +292,8 @@ extension ImageExt on ComicReadingPage {
         image: createImageProvider(type, logic, imageIndex, target),
         fit: fit,
         alignment: alignment,
+        viewportWindow: logic.animatedViewportNotifier,
+        pageIndex: imageIndex,
         onInit: (state) => logic.imageStates.add(state),
         onDispose: (state) => logic.imageStates.remove(state),
       );
@@ -551,6 +557,44 @@ extension ImageExt on ComicReadingPage {
     }
     final configured = int.tryParse(appdata.settings[28]) ?? 0;
     if (configured <= 0) return;
+
+    // CBZ/ZIP 压缩包直读：只在后台静默解压紧邻的后面 1 页并登记落盘路径，
+    // 绝不走 Flutter precacheImage 硬解码抢 CPU，滑到眼前时直接命中原生动图引擎。
+    final data = logic.data;
+    if (data is LocalArchiveReadingData) {
+      final requested = logic.requestedLoadingItems;
+      final end = (index + 1).clamp(0, requested.length);
+      for (var page = index; page < end; page++) {
+        if (page < 0 || page >= requested.length || requested[page]) continue;
+        requested[page] = true;
+        final url = logic.urls[page];
+        final imageKey = data.buildImageKey(logic.order, page, url);
+        unawaited(
+          Future<void>(() async {
+            try {
+              final destPath = LocalComicMetadataStore.buildArchiveCachePath(
+                bucket: 'local_archive_pages',
+                archivePath: data.comic.path,
+                entryName: url,
+              );
+              final extracted = await extractSingleArchiveEntry(
+                archivePath: data.comic.path,
+                entryName: url,
+                destinationFilePath: destPath,
+              );
+              StreamImageProvider.recordResolvedFilePath(
+                imageKey,
+                extracted.path,
+              );
+            } catch (_) {
+              requested[page] = false;
+            }
+          }),
+        );
+      }
+      return;
+    }
+
     final cache = PaintingBinding.instance.imageCache;
     final ahead = readerPrefetchCount(
       configured: configured,
@@ -565,9 +609,15 @@ extension ImageExt on ComicReadingPage {
     for (; index < end && index < requested.length; index++) {
       if (requested[index]) continue;
       final page = index;
+      final provider = createImageProvider(type, logic, page, target);
+      // 本地文件夹与已下载文件已在磁盘，跳过 Flutter precacheImage 防止把后方动图全塞进引擎硬解。
+      if (provider is AcceleratedFileImage || provider is FileImageProvider) {
+        requested[page] = true;
+        continue;
+      }
       requested[page] = true;
       precacheImage(
-        createImageProvider(type, logic, page, target),
+        provider,
         context,
         onError: (_, __) => requested[page] = false,
       );

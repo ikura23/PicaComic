@@ -29,6 +29,16 @@ class ComicReadingPageLogic extends StateController {
   ///用于从上至下(连续)阅读方式, 获取当前滚动到的元素的序号
   var itemScrollListener = ItemPositionsListener.create();
 
+  /// 阅读器动图实时视口窗口：
+  /// 屏幕上可见的所有页全速播放，上下紧邻各 1 页保持首帧待命（0% 后台解码），远页立即释放。
+  final ValueNotifier<AnimatedViewportWindow> animatedViewportNotifier =
+      ValueNotifier<AnimatedViewportWindow>(
+    const AnimatedViewportWindow(
+      playingPages: <int>{},
+      residentPages: <int>{},
+    ),
+  );
+
   ///用于从上至下(连续)阅读方式, 控制滚动
   var scrollController = ScrollController(keepScrollOffset: true);
 
@@ -124,6 +134,10 @@ class ComicReadingPageLogic extends StateController {
     pageController = _createPageController(_getPage(initialPage));
     _index = _getIndex(initialPage);
     order <= 0 ? order = 1 : order;
+    _bindItemScrollListener();
+  }
+
+  void _bindItemScrollListener() {
     itemScrollListener.itemPositions.addListener(() {
       if (itemScrollListener.itemPositions.value.isEmpty) {
         return;
@@ -134,7 +148,52 @@ class ComicReadingPageLogic extends StateController {
         index = newIndex;
         update(["ToolBar"]);
       }
+      syncAnimatedViewport();
     });
+  }
+
+  /// 根据当前阅读模式同步屏幕上真正可见的动图页码与紧邻待命窗口。
+  void syncAnimatedViewport() {
+    if (urls.isEmpty) {
+      animatedViewportNotifier.value = const AnimatedViewportWindow(
+        playingPages: <int>{},
+        residentPages: <int>{},
+      );
+      return;
+    }
+    Iterable<int> visible;
+    if (readingMethod == ReadingMethod.topToBottomContinuously) {
+      final positions = itemScrollListener.itemPositions.value;
+      final onScreen = positions
+          .where((p) =>
+              p.index >= 0 &&
+              p.index < urls.length &&
+              p.itemTrailingEdge > 0.0 &&
+              p.itemLeadingEdge < 1.0)
+          .map((p) => p.index)
+          .toList();
+      visible = onScreen.isNotEmpty
+          ? onScreen
+          : <int>[(index - 1).clamp(0, urls.length - 1)];
+    } else if (readingMethod.isTwoPage) {
+      final first = (index - 1).clamp(0, urls.length - 1);
+      if (singlePageForFirstScreen && first == 0) {
+        visible = <int>[0];
+      } else if (first + 1 < urls.length) {
+        visible = <int>[first, first + 1];
+      } else {
+        visible = <int>[first];
+      }
+    } else {
+      visible = <int>[(index - 1).clamp(0, urls.length - 1)];
+    }
+    final nextWindow = AnimatedViewportWindow.fromVisible(
+      visible,
+      totalPages: urls.length,
+    );
+    if (animatedViewportNotifier.value != nextWindow) {
+      animatedViewportNotifier.value = nextWindow;
+    }
   }
 
   PageController _createPageController(int initialPage) {
@@ -195,6 +254,7 @@ class ComicReadingPageLogic extends StateController {
       return;
     }
     _index = value;
+    syncAnimatedViewport();
     for (var element in _indexChangeCallbacks) {
       element(value);
     }
@@ -588,6 +648,7 @@ class ComicReadingPageLogic extends StateController {
     _replacePageController(1);
     itemScrollController = ItemScrollController();
     itemScrollListener = ItemPositionsListener.create();
+    _bindItemScrollListener();
     _replaceScrollController();
     clearPhotoViewControllers();
     noScroll = false;

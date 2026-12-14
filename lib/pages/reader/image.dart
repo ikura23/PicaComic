@@ -24,6 +24,8 @@ class ComicImage extends StatefulWidget {
         this.errorBuilder,
         this.onInit,
         this.onDispose,
+        this.viewportWindow,
+        this.pageIndex,
         Map<String, String>? headers,
         int? cacheWidth,
         int? cacheHeight,
@@ -75,6 +77,12 @@ class ComicImage extends StatefulWidget {
 
   final void Function(State<ComicImage> state)? onDispose;
 
+  /// 阅读器实时视口窗口：控制屏幕内全播、紧邻待命停播与远页释放。
+  final ValueListenable<AnimatedViewportWindow>? viewportWindow;
+
+  /// 当前页码（0-based），配合 [viewportWindow] 使用。
+  final int? pageIndex;
+
   static void clear() => _ComicImageState.clear();
 
   @override
@@ -106,6 +114,9 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
   /// 是否已在首帧回调后尝试过一次原生探测。
   bool _probedAfterFirstFrame = false;
+
+  /// 正在等待 <0.5ms 的本地动图头探测结果，期间暂不启动 Flutter 流以避免双解码。
+  bool _awaitingNativeProbe = false;
 
   static final Map<int, Size> _cache = {};
 
@@ -156,6 +167,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       _nativeAnimatedPath = null;
       _nativeFallback = false;
       _probedAfterFirstFrame = false;
+      _awaitingNativeProbe = false;
       _nativeProbeToken++;
       _resolveImage();
     }
@@ -203,27 +215,47 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
   /// 异步探测当前图片是否可交给原生纹理播放。
   ///
-  /// 命中后立刻卸载 Flutter 侧的动图解码器，避免与原生双解码。
-  Future<void> _probeNativeAnimatedPath() async {
+  /// - [deferFlutterStream] 为 true 时，在探测完成前暂不启动 Flutter ImageStream，
+  ///   命中动图则 0 次触发 Flutter 解码（彻底消灭首开双解码）；未命中再立即启动 Flutter 流。
+  Future<void> _probeNativeAnimatedPath({bool deferFlutterStream = false}) async {
     if (_nativeFallback || _nativeAnimatedPath != null) {
       return;
     }
 
+    final token = ++_nativeProbeToken;
     final supported = NativeAnimatedTextureBridge.isSupportedSync ||
         await NativeAnimatedTextureBridge.isSupported();
+    if (!mounted || token != _nativeProbeToken) {
+      return;
+    }
     if (!supported) {
+      if (deferFlutterStream && _awaitingNativeProbe) {
+        _awaitingNativeProbe = false;
+        _resolveFlutterImageStream();
+        if (TickerMode.of(context)) {
+          _listenToStream();
+        }
+      }
       return;
     }
 
-    final token = ++_nativeProbeToken;
     final path = await resolveLocalAnimatedFilePath(widget.image);
-    if (!mounted ||
-        token != _nativeProbeToken ||
-        _nativeFallback ||
-        path == null) {
+    if (!mounted || token != _nativeProbeToken || _nativeFallback) {
       return;
     }
 
+    if (path == null) {
+      if (deferFlutterStream && _awaitingNativeProbe) {
+        _awaitingNativeProbe = false;
+        _resolveFlutterImageStream();
+        if (TickerMode.of(context)) {
+          _listenToStream();
+        }
+      }
+      return;
+    }
+
+    _awaitingNativeProbe = false;
     setState(() {
       _nativeAnimatedPath = path;
       _isAnimated = true;
@@ -238,17 +270,27 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   void _resolveImage() {
-    if (!_nativeFallback && _nativeAnimatedPath == null) {
-      if (_mayHaveLocalAnimatedFile(widget.image)) {
-        unawaited(_probeNativeAnimatedPath());
-      }
-    }
-
     // 已命中本地动图文件：完全走原生纹理，不再创建 Flutter ImageStream。
     if (_nativeAnimatedPath != null) {
       return;
     }
 
+    if (!_nativeFallback && _mayHaveLocalAnimatedFile(widget.image)) {
+      // 先花 <0.5ms 探测文件头，确认不是动图再启动 Flutter 解码，彻底杜绝首开双解码。
+      if (!_awaitingNativeProbe) {
+        _awaitingNativeProbe = true;
+        unawaited(_probeNativeAnimatedPath(deferFlutterStream: true));
+      }
+      return;
+    }
+
+    _resolveFlutterImageStream();
+  }
+
+  void _resolveFlutterImageStream() {
+    if (!mounted || _nativeAnimatedPath != null) {
+      return;
+    }
     final ScrollAwareImageProvider provider = ScrollAwareImageProvider<Object>(
       context: _scrollAwareContext,
       imageProvider: widget.image,
@@ -389,6 +431,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       _nativeAnimatedPath = null;
       _nativeFallback = false;
       _probedAfterFirstFrame = false;
+      _awaitingNativeProbe = false;
       _nativeProbeToken++;
     });
     _resolveImage();
@@ -469,6 +512,8 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         filterQuality: widget.filterQuality,
         semanticLabel: widget.semanticLabel,
         excludeFromSemantics: widget.excludeFromSemantics,
+        viewportWindow: widget.viewportWindow,
+        pageIndex: widget.pageIndex,
         onSizeResolved: (size) {
           _cache[widget.image.hashCode] = size;
         },

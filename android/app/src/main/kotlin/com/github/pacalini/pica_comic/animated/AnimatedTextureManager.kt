@@ -49,12 +49,18 @@ object NativeAnimatedDecoder {
     /**
      * 打开文件并创建原生会话。
      *
+     * @param initialPlaying 为 false 时仅解码首帧，后台预解码线程立刻休眠（0% CPU）
      * @param outMeta 长度 6 的输出数组：
      * `[srcW, srcH, targetW, targetH, repeatCount, firstFrameMs]`
      * @return 非 0 的会话句柄；失败返回 0
      */
     @JvmStatic
-    external fun nativeCreate(filePath: String, maxDimension: Int, outMeta: IntArray): Long
+    external fun nativeCreate(
+        filePath: String,
+        maxDimension: Int,
+        initialPlaying: Boolean,
+        outMeta: IntArray,
+    ): Long
 
     /** 绑定（或解绑，surface 传 null）输出 Surface。 */
     @JvmStatic
@@ -90,10 +96,16 @@ object NativeAnimatedDecoder {
     fun isSupported(): Boolean = loaded && nativeIsSupported()
 }
 
-/** 全局共享的解码线程池：固定 2 个守护线程，避免阻塞主线程与 Flutter UI 线程。 */
-private val ANIMATED_DECODE_EXECUTOR: ExecutorService =
+/** 专用建/毁会话线程池：与主图推帧隔离，翻页建新图绝不堵死正在播的动图。 */
+private val ANIMATED_CREATE_EXECUTOR: ExecutorService =
     Executors.newFixedThreadPool(2) { runnable ->
-        Thread(runnable, "pica-animated-decode").apply { isDaemon = true }
+        Thread(runnable, "pica-anim-create").apply { isDaemon = true }
+    }
+
+/** 专用推帧线程池：4 线程支撑同屏 1~3 张动图并行推帧，互不排队。 */
+private val ANIMATED_PRESENT_EXECUTOR: ExecutorService =
+    Executors.newFixedThreadPool(4) { runnable ->
+        Thread(runnable, "pica-anim-present").apply { isDaemon = true }
     }
 
 /**
@@ -299,7 +311,11 @@ internal class ImageTextureFrameTarget(
     private val width: Int = targetW.coerceAtLeast(1)
     private val height: Int = targetH.coerceAtLeast(1)
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val imageReader: ImageReader = createImageReader(width, height)
+
+    @Volatile
+    private var released: Boolean = false
 
     override val surface: Surface get() = imageReader.surface
 
@@ -310,11 +326,19 @@ internal class ImageTextureFrameTarget(
      * 这里只负责把新帧交出去，绝不再手动复用或重映射。
      */
     override fun onFramePosted() {
+        if (released) return
         val img = try {
             imageReader.acquireLatestImage()
         } catch (_: Throwable) {
             null
         } ?: return
+        if (released) {
+            try {
+                img.close()
+            } catch (_: Throwable) {
+            }
+            return
+        }
         try {
             imageTextureEntry.pushImage(img)
         } catch (_: Throwable) {
@@ -327,17 +351,25 @@ internal class ImageTextureFrameTarget(
         }
     }
 
+    /**
+     * 严格按先注销 Flutter ImageTextureEntry、延迟关闭 ImageReader 的顺序释放，
+     * 防止 1.raster 线程在当前帧尚未消费完 Image 时遇到 IllegalStateException 触发 SIGABRT。
+     */
     override fun release() {
-        try {
-            imageReader.close()
-        } catch (_: Throwable) {
-            // 已关闭时忽略
-        }
+        if (released) return
+        released = true
         try {
             imageTextureEntry.release()
         } catch (_: Throwable) {
             // 已释放时忽略
         }
+        mainHandler.postDelayed({
+            try {
+                imageReader.close()
+            } catch (_: Throwable) {
+                // 已关闭时忽略
+            }
+        }, 150L)
     }
 
     private companion object {
@@ -762,10 +794,10 @@ class AnimatedTextureManager(private val flutterEngine: FlutterEngine) {
             return
         }
 
-        ANIMATED_DECODE_EXECUTOR.execute {
+        ANIMATED_CREATE_EXECUTOR.execute {
             val meta = IntArray(6)
             val handle = try {
-                NativeAnimatedDecoder.nativeCreate(filePath, maxDimension, meta)
+                NativeAnimatedDecoder.nativeCreate(filePath, maxDimension, playing, meta)
             } catch (_: Throwable) {
                 0L
             }
@@ -778,7 +810,7 @@ class AnimatedTextureManager(private val flutterEngine: FlutterEngine) {
                 }
                 if (managerDisposed) {
                     // 管理器已销毁：立刻在后台释放句柄，不创建会话
-                    ANIMATED_DECODE_EXECUTOR.execute {
+                    ANIMATED_CREATE_EXECUTOR.execute {
                         try {
                             NativeAnimatedDecoder.nativeDestroy(handle)
                         } catch (_: Throwable) {
@@ -799,7 +831,7 @@ class AnimatedTextureManager(private val flutterEngine: FlutterEngine) {
                     repeatCount = meta[4],
                     firstFrameMs = meta[5],
                     playing = playing,
-                    serialQueue = SerialTaskQueue(ANIMATED_DECODE_EXECUTOR),
+                    serialQueue = SerialTaskQueue(ANIMATED_PRESENT_EXECUTOR),
                 )
                 val textureId = session.textureId
                 sessions[textureId] = session

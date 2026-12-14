@@ -343,5 +343,51 @@ void main() {
         updateCountAfterUnmount,
       );
     });
+
+    testWidgets('视口窗口精确控制：可见页全播、紧邻待命页暂停、远页立即释放', (tester) async {
+      final window = ValueNotifier<AnimatedViewportWindow>(
+        AnimatedViewportWindow.fromVisible([2, 3, 4], totalPages: 10),
+      );
+      addTearDown(window.dispose);
+
+      // 屏幕同时可见 2/3/4，上下各预留 1 页 -> resident 为 1..5
+      expect(window.value.playingPages, {2, 3, 4});
+      expect(window.value.residentPages, {1, 2, 3, 4, 5});
+
+      final calls = _installHandler((call) async {
+        if (call.method == 'create') {
+          return _textureResult(textureId: 55);
+        }
+        return null;
+      });
+
+      // 挂载处于紧邻待命位置（第 5 页）：应创建纹理但 playing 为 false
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: NativeAnimatedImageWidget(
+              filePath: '/tmp/comic/page5.webp',
+              width: 200,
+              height: 200,
+              viewportWindow: window,
+              pageIndex: 5,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'create').last.args['playing'], isFalse);
+
+      // 滑动进入屏幕可见区（第 5 页可见）：应立刻切为 playing: true
+      window.value = AnimatedViewportWindow.fromVisible([4, 5], totalPages: 10);
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'update').last.args['playing'], isTrue);
+
+      // 继续滑远（屏幕可见 8/9，第 5 页滑出驻留窗 7..9）：应立刻 dispose 释放纹理
+      window.value = AnimatedViewportWindow.fromVisible([8, 9], totalPages: 10);
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'dispose').last.args['textureId'], 55);
+      expect(find.byType(Texture), findsNothing);
+    });
   });
 }

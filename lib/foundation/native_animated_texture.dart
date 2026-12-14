@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pica_comic/foundation/animated_image_accelerator.dart';
@@ -8,6 +9,80 @@ import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/image_loader/file_image_loader.dart';
 import 'package:pica_comic/foundation/image_loader/stream_image_provider.dart';
 import 'package:pica_comic/network/download.dart';
+
+/// 阅读器动图视口窗口状态：
+///
+/// - [playingPages]：当前屏幕内实际可见的全部页码（支持同屏 1~3 张全部流畅播放）；
+/// - [residentPages]：保留原生纹理驻留的页码（可见页 + 上一张 + 紧邻后一张，
+///   非可见驻留页保持首帧静止、0% 后台解码占用，窗口外的远页立即释放）。
+@immutable
+class AnimatedViewportWindow {
+  const AnimatedViewportWindow({
+    required this.playingPages,
+    required this.residentPages,
+  });
+
+  /// 根据当前屏幕上可见的页码集合构造窗口（向上保留 1 页，向下预留 1 页）。
+  factory AnimatedViewportWindow.fromVisible(
+    Iterable<int> visiblePages, {
+    required int totalPages,
+    int preloadBefore = 1,
+    int preloadAfter = 1,
+  }) {
+    if (totalPages <= 0) {
+      return const AnimatedViewportWindow(
+        playingPages: <int>{},
+        residentPages: <int>{},
+      );
+    }
+    final playing = <int>{};
+    int? minPage;
+    int? maxPage;
+    for (final p in visiblePages) {
+      if (p < 0 || p >= totalPages) continue;
+      playing.add(p);
+      if (minPage == null || p < minPage) minPage = p;
+      if (maxPage == null || p > maxPage) maxPage = p;
+    }
+    if (minPage == null || maxPage == null) {
+      return const AnimatedViewportWindow(
+        playingPages: <int>{},
+        residentPages: <int>{},
+      );
+    }
+    final resident = <int>{};
+    final start = (minPage - preloadBefore).clamp(0, totalPages - 1);
+    final end = (maxPage + preloadAfter).clamp(0, totalPages - 1);
+    for (int i = start; i <= end; i++) {
+      resident.add(i);
+    }
+    return AnimatedViewportWindow(
+      playingPages: Set<int>.unmodifiable(playing),
+      residentPages: Set<int>.unmodifiable(resident),
+    );
+  }
+
+  final Set<int> playingPages;
+  final Set<int> residentPages;
+
+  bool isPlaying(int pageIndex) => playingPages.contains(pageIndex);
+
+  bool isResident(int pageIndex) => residentPages.contains(pageIndex);
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is AnimatedViewportWindow &&
+        setEquals(other.playingPages, playingPages) &&
+        setEquals(other.residentPages, residentPages);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        Object.hashAllUnordered(playingPages),
+        Object.hashAllUnordered(residentPages),
+      );
+}
 
 /// 原生动图纹理句柄：描述一个由 Android 原生层创建的纹理及其尺寸信息。
 @immutable
@@ -257,6 +332,8 @@ class NativeAnimatedImageWidget extends StatefulWidget {
     this.onSizeResolved,
     this.onFallback,
     this.placeholder,
+    this.viewportWindow,
+    this.pageIndex,
   });
 
   /// 本地动图文件路径。
@@ -279,6 +356,12 @@ class NativeAnimatedImageWidget extends StatefulWidget {
   /// 纹理创建期间的占位组件。
   final Widget? placeholder;
 
+  /// 阅读器实时视口窗口：离屏时自动停播，滑出驻留窗口立即释放原生内存。
+  final ValueListenable<AnimatedViewportWindow>? viewportWindow;
+
+  /// 当前页码（0-based），配合 [viewportWindow] 精确控制播放与驻留。
+  final int? pageIndex;
+
   @override
   State<NativeAnimatedImageWidget> createState() =>
       _NativeAnimatedImageWidgetState();
@@ -289,18 +372,38 @@ class _NativeAnimatedImageWidgetState extends State<NativeAnimatedImageWidget> {
   int _requestToken = 0;
   bool _tickerEnabled = true;
   bool _dependenciesReady = false;
-  int _maxDimension = 1024;
+  int _maxDimension = 1080;
 
   ValueNotifier<double> get _speedNotifier =>
       AnimatedPlaybackSpeedController.instance.speedNotifier;
 
-  bool get _effectivePlaying => _tickerEnabled && animatedPlaybackActive.value;
+  bool get _isResidentInViewport {
+    final notifier = widget.viewportWindow;
+    final idx = widget.pageIndex;
+    if (notifier == null || idx == null) return true;
+    final window = notifier.value;
+    if (window.residentPages.isEmpty) return true;
+    return window.isResident(idx);
+  }
+
+  bool get _isPlayingInViewport {
+    final notifier = widget.viewportWindow;
+    final idx = widget.pageIndex;
+    if (notifier == null || idx == null) return true;
+    final window = notifier.value;
+    if (window.playingPages.isEmpty) return true;
+    return window.isPlaying(idx);
+  }
+
+  bool get _effectivePlaying =>
+      _tickerEnabled && animatedPlaybackActive.value && _isPlayingInViewport;
 
   @override
   void initState() {
     super.initState();
     _speedNotifier.addListener(_onSpeedChanged);
     animatedPlaybackActive.addListener(_onPlaybackActiveChanged);
+    widget.viewportWindow?.addListener(_onViewportChanged);
   }
 
   @override
@@ -324,7 +427,9 @@ class _NativeAnimatedImageWidgetState extends State<NativeAnimatedImageWidget> {
     if (!_dependenciesReady) {
       _dependenciesReady = true;
       _tickerEnabled = tickerEnabled;
-      unawaited(_createTexture());
+      if (_isResidentInViewport) {
+        unawaited(_createTexture());
+      }
       return;
     }
 
@@ -337,16 +442,48 @@ class _NativeAnimatedImageWidgetState extends State<NativeAnimatedImageWidget> {
   @override
   void didUpdateWidget(covariant NativeAnimatedImageWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.viewportWindow != widget.viewportWindow) {
+      oldWidget.viewportWindow?.removeListener(_onViewportChanged);
+      widget.viewportWindow?.addListener(_onViewportChanged);
+    }
     if (oldWidget.filePath != widget.filePath) {
-      final oldHandle = _handle;
-      _requestToken++;
-      if (oldHandle != null) {
-        unawaited(NativeAnimatedTextureBridge.dispose(oldHandle.textureId));
+      _releaseHandle(rebuild: true);
+      if (_isResidentInViewport) {
+        unawaited(_createTexture());
       }
-      setState(() {
-        _handle = null;
-      });
+    } else if (oldWidget.pageIndex != widget.pageIndex ||
+        oldWidget.viewportWindow != widget.viewportWindow) {
+      _onViewportChanged();
+    }
+  }
+
+  void _releaseHandle({required bool rebuild}) {
+    final oldHandle = _handle;
+    _requestToken++;
+    _handle = null;
+    if (oldHandle != null) {
+      unawaited(NativeAnimatedTextureBridge.dispose(oldHandle.textureId));
+    }
+    if (rebuild && mounted) {
+      setState(() {});
+    }
+  }
+
+  void _onViewportChanged() {
+    if (!mounted || !_dependenciesReady) return;
+    if (!_isResidentInViewport) {
+      // 已滑出驻留窗口：立刻释放原生纹理与后台解码线程，压低内存和线程数
+      if (_handle != null) {
+        _releaseHandle(rebuild: true);
+      } else {
+        _requestToken++;
+      }
+      return;
+    }
+    if (_handle == null) {
       unawaited(_createTexture());
+    } else {
+      _syncPlaying();
     }
   }
 
@@ -384,7 +521,7 @@ class _NativeAnimatedImageWidgetState extends State<NativeAnimatedImageWidget> {
       playing: _effectivePlaying,
     );
 
-    if (!mounted || token != _requestToken) {
+    if (!mounted || token != _requestToken || !_isResidentInViewport) {
       if (handle != null) {
         unawaited(NativeAnimatedTextureBridge.dispose(handle.textureId));
       }
@@ -402,12 +539,15 @@ class _NativeAnimatedImageWidgetState extends State<NativeAnimatedImageWidget> {
     setState(() {
       _handle = handle;
     });
+    // 创建期间视口可见态或倍速可能已变化，创建完立即补同步一次
+    _syncPlaying();
   }
 
   @override
   void dispose() {
     _speedNotifier.removeListener(_onSpeedChanged);
     animatedPlaybackActive.removeListener(_onPlaybackActiveChanged);
+    widget.viewportWindow?.removeListener(_onViewportChanged);
     _requestToken++;
     final handle = _handle;
     _handle = null;

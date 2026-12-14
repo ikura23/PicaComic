@@ -726,7 +726,8 @@ void startProducer(Session* session) {
 // WebP 会话创建：mmap 零拷贝 + WebPAnimDecoder（内部多线程 / NEON）。
 // 静态 WebP 返回 0，交回 Flutter 静图管线。
 // ---------------------------------------------------------------------------
-jlong createWebpSession(int fd, int32_t maxDimension, jintArray outMeta, JNIEnv* env) {
+jlong createWebpSession(int fd, int32_t maxDimension, bool initialPlaying, jintArray outMeta,
+                        JNIEnv* env) {
     struct stat fileStat;
     if (fstat(fd, &fileStat) != 0 || fileStat.st_size <= 0) {
         close(fd);
@@ -825,10 +826,13 @@ jlong createWebpSession(int fd, int32_t maxDimension, jintArray outMeta, JNIEnv*
                                session->currentFrame.data(), session->targetW, session->targetH);
     }
 
+    // 按初始播放状态设置后台预解码休眠标志：待命预加载页只保首帧，0% CPU 占用。
+    session->paused.store(!initialPlaying);
+
     // WebPAnimDecoderGetNext 返回的 timestamp 即为当前帧的结束时刻，故第 0 帧时长就是 firstTs。
     int64_t firstFrameMs = firstTs >= kMinFrameMs ? static_cast<int64_t>(firstTs) : kMinFrameMs;
-    // 同步预解第 1 帧进队列头，让播放首帧切第二帧时立刻有货零等待。
-    {
+    // 仅初始即播放的页同步预解第 1 帧进队列头；待命页留给真正上屏后由后台线程补满。
+    if (initialPlaying) {
         int64_t duration = 0;
         bool wrapped = false;
         DecodedFrameSlot& firstSlot = session->slots[0];
@@ -859,7 +863,8 @@ jlong createWebpSession(int fd, int32_t maxDimension, jintArray outMeta, JNIEnv*
 // ---------------------------------------------------------------------------
 // GIF 会话创建：AImageDecoder（仅 API 31+，符号由 dlsym 动态解析）。
 // ---------------------------------------------------------------------------
-jlong createGifSession(int fd, int32_t maxDimension, jintArray outMeta, JNIEnv* env) {
+jlong createGifSession(int fd, int32_t maxDimension, bool initialPlaying, jintArray outMeta,
+                       JNIEnv* env) {
     if (!ensureDecoderApi()) {
         close(fd);
         return 0;
@@ -968,7 +973,9 @@ jlong createGifSession(int fd, int32_t maxDimension, jintArray outMeta, JNIEnv* 
                           static_cast<jint>(firstFrameMs)};
     env->SetIntArrayRegion(outMeta, 0, 6, meta);
 
-    // 立刻启动后台预解码线程，提前解出第 1、2、3 帧。
+    // 按初始播放状态设置休眠标志，待命页不跑后台解码。
+    session->paused.store(!initialPlaying);
+    // 立刻启动后台预解码线程（若 paused=true 会立即挂起等待唤醒）。
     startProducer(session);
     return reinterpret_cast<jlong>(session);
 }
@@ -987,7 +994,8 @@ Java_com_github_pacalini_pica_1comic_animated_NativeAnimatedDecoder_nativeIsSupp
 
 JNIEXPORT jlong JNICALL
 Java_com_github_pacalini_pica_1comic_animated_NativeAnimatedDecoder_nativeCreate(
-    JNIEnv* env, jclass /*clazz*/, jstring filePath, jint maxDimension, jintArray outMeta) {
+    JNIEnv* env, jclass /*clazz*/, jstring filePath, jint maxDimension, jboolean initialPlaying,
+    jintArray outMeta) {
     if (env == nullptr || filePath == nullptr || outMeta == nullptr) {
         return 0;
     }
@@ -1015,13 +1023,14 @@ Java_com_github_pacalini_pica_1comic_animated_NativeAnimatedDecoder_nativeCreate
                         std::memcmp(header + 8, "WEBP", 4) == 0;
 
     // 释放所有权明确交由 createWebpSession / createGifSession 内部负责，避免双重 close(fd)。
+    const bool playNow = (initialPlaying == JNI_TRUE);
     jlong handle = 0;
     if (isWebp) {
         // 动态 WebP：libwebp 路径，与系统版本无关。
-        handle = createWebpSession(fd, maxDimension, outMeta, env);
+        handle = createWebpSession(fd, maxDimension, playNow, outMeta, env);
     } else {
         // GIF 等其它格式：AImageDecoder 动态路径；API < 31 或符号缺失直接返回 0。
-        handle = createGifSession(fd, maxDimension, outMeta, env);
+        handle = createGifSession(fd, maxDimension, playNow, outMeta, env);
     }
     return handle;
 }
