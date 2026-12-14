@@ -12,6 +12,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugins.GeneratedPluginRegistrant
+import com.github.pacalini.pica_comic.animated.AnimatedTextureManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -34,6 +35,7 @@ class MainActivity: FlutterFragmentActivity() {
     private var pendingWidgetAction: String? = null
     private var migrationChannel: MethodChannel? = null
     private var pendingIncomingBackupPath: String? = null
+    private var animatedTextureManager: AnimatedTextureManager? = null
 
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -215,6 +217,16 @@ class MainActivity: FlutterFragmentActivity() {
                 }
             }
         }
+
+        //动图纹理管理器：先清理旧实例，再为新引擎注册通道
+        animatedTextureManager?.disposeAll()
+        animatedTextureManager = AnimatedTextureManager(flutterEngine)
+    }
+
+    override fun onDestroy() {
+        animatedTextureManager?.disposeAll()
+        animatedTextureManager = null
+        super.onDestroy()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

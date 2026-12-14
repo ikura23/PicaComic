@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:pica_comic/foundation/animated_image_accelerator.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
+import 'stream_image_provider.dart';
 
 abstract class BaseImageProvider<T extends BaseImageProvider<T>>
     extends ImageProvider<T> {
@@ -140,6 +141,8 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
   static void clearCache(){
     _cache.clear();
     _cacheSize = 0;
+    // 只清理内存中的落盘路径索引，不删除磁盘缓存文件。
+    StreamImageProvider.clearResolvedFilePaths();
   }
 
   static void setCacheSizeLimit(int size){

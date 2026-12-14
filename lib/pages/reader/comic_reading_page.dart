@@ -21,6 +21,7 @@ import 'package:pica_comic/components/scrollable_list/src/scrollable_positioned_
 import 'package:window_manager/window_manager.dart';
 import 'package:pica_comic/components/window_frame.dart';
 import 'package:pica_comic/foundation/animated_image_accelerator.dart';
+import 'package:pica_comic/foundation/native_animated_texture.dart';
 import 'package:pica_comic/foundation/image_loader/base_image_provider.dart';
 import 'package:pica_comic/foundation/image_loader/file_image_loader.dart';
 import 'package:pica_comic/foundation/image_loader/stream_image_provider.dart';
@@ -54,9 +55,7 @@ import 'package:pica_comic/utils/time.dart';
 import 'package:pica_comic/network/jm_network/jm_network.dart';
 import '../../foundation/app.dart';
 import '../../foundation/platform_utils.dart';
-import '../../foundation/ui_mode.dart';
 import '../../network/hitomi_network/hitomi_models.dart';
-import '../../utils/extensions.dart';
 import '../../utils/key_down_event.dart';
 import '../../utils/ohos_continuation.dart';
 import '../../utils/ohos_battery.dart';
@@ -65,7 +64,6 @@ import '../../utils/ohos_device_info.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart' as picacg;
 import 'package:pica_comic/utils/translations.dart';
 
-import '../jm/jm_comments_page.dart';
 import 'package:pica_comic/network/cloudflare.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 

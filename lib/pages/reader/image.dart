@@ -95,6 +95,18 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   Object? _lastException;
   ImageStreamCompleterHandle? _completerHandle;
 
+  /// 已命中的本地动图文件路径；非空时完全走原生纹理，不再创建 Flutter ImageStream。
+  String? _nativeAnimatedPath;
+
+  /// 原生纹理创建失败后标记回退，避免反复探测。
+  bool _nativeFallback = false;
+
+  /// 探测代际令牌，用于丢弃过期的异步探测结果。
+  int _nativeProbeToken = 0;
+
+  /// 是否已在首帧回调后尝试过一次原生探测。
+  bool _probedAfterFirstFrame = false;
+
   static final Map<int, Size> _cache = {};
 
   static clear() => _cache.clear();
@@ -109,9 +121,12 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
-    assert(_imageStream != null);
+    // 原生直通模式下可能从未创建过 ImageStream，因此不能断言其非空。
+    _nativeProbeToken++;
     WidgetsBinding.instance.removeObserver(this);
-    _stopListeningToStream();
+    if (_imageStream != null) {
+      _stopListeningToStream();
+    }
     _completerHandle?.dispose();
     _scrollAwareContext.dispose();
     _replaceImage(info: null);
@@ -138,6 +153,10 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   void didUpdateWidget(ComicImage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.image != oldWidget.image) {
+      _nativeAnimatedPath = null;
+      _nativeFallback = false;
+      _probedAfterFirstFrame = false;
+      _nativeProbeToken++;
       _resolveImage();
     }
   }
@@ -161,7 +180,75 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
         ?? SemanticsBinding.instance.accessibilityFeatures.invertColors;
   }
 
+  /// 判断图片提供者是否可能已经落盘为本地文件（用于提前启动原生探测）。
+  bool _mayHaveLocalAnimatedFile(ImageProvider provider) {
+    ImageProvider current = provider;
+    while (current is ResizeImage) {
+      current = current.imageProvider;
+    }
+    if (current is AcceleratedFileImage ||
+        current is FileImage ||
+        current is FileImageProvider) {
+      return true;
+    }
+    if (current is StreamImageProvider) {
+      try {
+        return StreamImageProvider.lookupResolvedFilePath(current.key) != null;
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  /// 异步探测当前图片是否可交给原生纹理播放。
+  ///
+  /// 命中后立刻卸载 Flutter 侧的动图解码器，避免与原生双解码。
+  Future<void> _probeNativeAnimatedPath() async {
+    if (_nativeFallback || _nativeAnimatedPath != null) {
+      return;
+    }
+
+    final supported = NativeAnimatedTextureBridge.isSupportedSync ||
+        await NativeAnimatedTextureBridge.isSupported();
+    if (!supported) {
+      return;
+    }
+
+    final token = ++_nativeProbeToken;
+    final path = await resolveLocalAnimatedFilePath(widget.image);
+    if (!mounted ||
+        token != _nativeProbeToken ||
+        _nativeFallback ||
+        path == null) {
+      return;
+    }
+
+    setState(() {
+      _nativeAnimatedPath = path;
+      _isAnimated = true;
+      _loadingProgress = null;
+      _lastException = null;
+    });
+
+    // 彻底释放 Flutter 动图 ui.Codec，停止双解码。
+    _stopListeningToStream();
+    _completerHandle?.dispose();
+    _completerHandle = null;
+  }
+
   void _resolveImage() {
+    if (!_nativeFallback && _nativeAnimatedPath == null) {
+      if (_mayHaveLocalAnimatedFile(widget.image)) {
+        unawaited(_probeNativeAnimatedPath());
+      }
+    }
+
+    // 已命中本地动图文件：完全走原生纹理，不再创建 Flutter ImageStream。
+    if (_nativeAnimatedPath != null) {
+      return;
+    }
+
     final ScrollAwareImageProvider provider = ScrollAwareImageProvider<Object>(
       context: _scrollAwareContext,
       imageProvider: widget.image,
@@ -206,6 +293,13 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     // 首帧显示或首次确认为动图（需要绕过画质增强 Shader）时刷新结构，其余动图帧仅局部刷新 RawImage
     if (isFirstFrame || becameAnimated) {
       setState(() {});
+    }
+
+    // 在线首次下载或未解压 CBZ 落盘后，首帧之后立刻再探测一次，
+    // 命中则无缝切入原生纹理并卸载 Flutter 解码器。
+    if (_nativeAnimatedPath == null && !_nativeFallback && !_probedAfterFirstFrame) {
+      _probedAfterFirstFrame = true;
+      unawaited(_probeNativeAnimatedPath());
     }
   }
 
@@ -253,6 +347,10 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   void _listenToStream() {
+    if (_imageStream == null || _nativeAnimatedPath != null) {
+      return;
+    }
+
     if (_isListeningToStream) {
       return;
     }
@@ -288,8 +386,13 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     setState(() {
       _loadingProgress = null;
       _lastException = null;
+      _nativeAnimatedPath = null;
+      _nativeFallback = false;
+      _probedAfterFirstFrame = false;
+      _nativeProbeToken++;
     });
     _resolveImage();
+    _listenToStream();
   }
 
   @override
@@ -353,6 +456,44 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     var brightness = Theme.of(context).brightness;
     if(appdata.appSettings.useDarkBackground) {
       brightness = Brightness.dark;
+    }
+
+    // 本地动图直通原生纹理：不经过 Flutter 动图解码，零双解码开销。
+    if (_nativeAnimatedPath != null) {
+      return NativeAnimatedImageWidget(
+        filePath: _nativeAnimatedPath!,
+        width: width,
+        height: height,
+        fit: widget.fit,
+        alignment: widget.alignment,
+        filterQuality: widget.filterQuality,
+        semanticLabel: widget.semanticLabel,
+        excludeFromSemantics: widget.excludeFromSemantics,
+        onSizeResolved: (size) {
+          _cache[widget.image.hashCode] = size;
+        },
+        onFallback: () {
+          if (!mounted) return;
+          setState(() {
+            _nativeFallback = true;
+            _nativeAnimatedPath = null;
+            _isAnimated = false;
+          });
+          _resolveImage();
+          if (TickerMode.of(context)) {
+            _listenToStream();
+          }
+        },
+        placeholder: _imageInfo != null
+            ? RawImage(
+                image: _imageInfo!.image,
+                width: width,
+                height: height,
+                fit: widget.fit,
+                alignment: widget.alignment,
+              )
+            : null,
+      );
     }
 
     if (_imageInfo != null) {
