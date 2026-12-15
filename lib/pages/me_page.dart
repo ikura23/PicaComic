@@ -289,7 +289,9 @@ class MePage extends StatelessWidget {
                                             MainAxisAlignment.spaceBetween,
                                         children: [
                                           Text(
-                                            item.title,
+                                            appdata.history
+                                                .formatHistoryDisplayTitle(
+                                                    item),
                                             maxLines: 2,
                                             overflow: TextOverflow.ellipsis,
                                           ),
@@ -334,7 +336,8 @@ class MePage extends StatelessWidget {
                                       ),
                                       const SizedBox(height: 4),
                                       Text(
-                                        item.title,
+                                        appdata.history
+                                            .formatHistoryDisplayTitle(item),
                                         style: const TextStyle(fontSize: 12),
                                         maxLines: 2,
                                         overflow: TextOverflow.ellipsis,
@@ -455,7 +458,8 @@ class MePage extends StatelessWidget {
                                     MainAxisAlignment.spaceBetween,
                                 children: [
                                   Text(
-                                    item.title,
+                                    appdata.history
+                                        .formatHistoryDisplayTitle(item),
                                     maxLines: 2,
                                     overflow: TextOverflow.ellipsis,
                                   ),
@@ -506,7 +510,8 @@ class MePage extends StatelessWidget {
                                   ),
                                   const SizedBox(height: 5),
                                   Text(
-                                    item.title,
+                                    appdata.history
+                                        .formatHistoryDisplayTitle(item),
                                     style: const TextStyle(
                                       fontSize: 12,
                                       height: 1.2,

@@ -9,6 +9,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_loader/base_image_provider.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
+import 'package:pica_comic/foundation/local_archive_service.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/utils/translations.dart';
 import 'package:pica_comic/base.dart';
@@ -67,6 +68,27 @@ String _resolveImageFavoriteTarget(ImageFavorite image, [String? sourceKey]) {
     return image.id.substring(prefix.length);
   }
   return image.id;
+}
+
+/// 判断图片收藏是否属于本地来源（本地文件夹 / 本地压缩包）。
+bool _isLocalImageFavoriteSource(ImageFavorite image) {
+  if (image.otherInfo['type'] == 'local-folder') {
+    return true;
+  }
+  return _resolveImageFavoriteSourceKey(image) == 'local-folder';
+}
+
+/// 图片收藏单张图片的展示标题：本地来源清洗残留的前导数字编号，其他来源原样返回。
+String _resolveImageFavoriteDisplayTitle(ImageFavorite image) {
+  return _isLocalImageFavoriteSource(image)
+      ? stripLeadingNumericId(image.title)
+      : image.title;
+}
+
+/// 图片收藏漫画分组的展示标题：本地来源清洗残留的前导数字编号，其他来源原样返回。
+String _resolveImageFavoritesComicDisplayTitle(ImageFavoritesComic comic) {
+  final isLocal = comic.images.any(_isLocalImageFavoriteSource);
+  return isLocal ? stripLeadingNumericId(comic.title) : comic.title;
 }
 
 class ImageFavoritesPage extends StatefulWidget {
@@ -758,7 +780,8 @@ class _ImageFavoritesComicTileState extends State<_ImageFavoritesComicTile> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              widget.comic.title,
+                              _resolveImageFavoritesComicDisplayTitle(
+                                  widget.comic),
                               style: const TextStyle(
                                 fontWeight: FontWeight.bold,
                                 fontSize: 16,
@@ -986,7 +1009,7 @@ class _ImageFavoritesComicTileState extends State<_ImageFavoritesComicTile> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          widget.comic.title,
+                          _resolveImageFavoritesComicDisplayTitle(widget.comic),
                           style:
                               Theme.of(context).textTheme.titleMedium?.copyWith(
                                     fontWeight: FontWeight.bold,
@@ -1245,7 +1268,7 @@ class _ImageFavoritesComicTileState extends State<_ImageFavoritesComicTile> {
         ),
       ],
       title: NonScrollableSelectableText(
-        image.title.replaceAll("\n", ""),
+        _resolveImageFavoriteDisplayTitle(image).replaceAll("\n", ""),
         style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
       ),
     );
@@ -1394,7 +1417,7 @@ class FavoriteImageTile extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 2, 8, 0),
               child: Text(
-                image.title,
+                _resolveImageFavoriteDisplayTitle(image),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
@@ -1407,7 +1430,7 @@ class FavoriteImageTile extends StatelessWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(8, 2, 8, 0),
               child: Text(
-                image.title.replaceAll("\n", ""),
+                _resolveImageFavoriteDisplayTitle(image).replaceAll("\n", ""),
                 style: const TextStyle(
                   fontWeight: FontWeight.w500,
                   fontSize: 14.0,

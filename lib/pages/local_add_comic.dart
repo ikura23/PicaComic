@@ -3185,7 +3185,11 @@ class LocalLibraryController extends ChangeNotifier {
           rawTitle: probed.displayTitle,
           comicInfo: probed.comicInfo,
           ehViewerHint: probed.ehViewerHint,
-        ),
+        ).then((enriched) {
+          if (enriched != null && enriched.hasRichDetails) {
+            notifyListeners();
+          }
+        }),
       );
     } else if (meta == null) {
       final hint = detectComicSourceFromHints(
@@ -3196,7 +3200,11 @@ class LocalLibraryController extends ChangeNotifier {
           LocalComicSourceEnricher.tryAutoEnrich(
             comicPath: archiveFile.path,
             rawTitle: probed.displayTitle,
-          ),
+          ).then((enriched) {
+            if (enriched != null && enriched.hasRichDetails) {
+              notifyListeners();
+            }
+          }),
         );
       }
     }

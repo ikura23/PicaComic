@@ -193,25 +193,34 @@ bool _isArchiveImageName(String entryName) {
 
 /// 去除 EhViewer 下载文件夹/文件常见的前导数字编号前缀（如 `3456789-漫画标题` → `漫画标题`）。
 ///
-/// 覆盖 `gid-token`、括号编号、`#` 编号、数字 + 分隔符、5 位及以上数字 + 空格等格式，
-/// 并通过循环剥离支持多层组合（最多 4 层）。纯数字名称原样返回，避免把纯数字文件夹裁空；
-/// 同时要求 >=5 位纯数字 + 纯空格才剥离，防止误伤 `1984 George Orwell` 这类年份标题。
+/// 覆盖 `gid-token`、括号编号、`#` 编号、数字 + 分隔符、4 位及以上数字接左括号、
+/// 5 位及以上数字 + 空白/直接接非数字等格式，并通过循环剥离支持多层组合（最多 4 层）。
+/// 纯数字名称原样返回，避免把纯数字文件夹裁空；4 位数字仅在明确分隔符或左括号前才剥离，
+/// 防止误伤 `1984 George Orwell`、`2024年度精选`、`12 标题`、`2.5次元的诱惑` 这类正常标题。
 String stripLeadingNumericId(String rawName) {
   final trimmed = rawName.trim();
   if (trimmed.isEmpty) return trimmed;
 
   // 各格式的前导编号模式，顺序由具体到宽松，逐轮循环剥离
   final patterns = <RegExp>[
-    // EhViewer gid-token 前缀：`1234567-abcdef0123-标题`
-    RegExp(r'^\s*\d{4,}\s*[-_]\s*[0-9a-fA-F]{6,12}\s*[-_\s]+\s*'),
-    // 括号/方括号包裹 4 位及以上纯数字：`[12345] 标题`、`（12345）标题`
-    RegExp(r'^\s*[\[\(【（]\s*#?\d{4,}\s*[\]\)】）]\s*[-_.:：—–、\s]*'),
-    // `#` 编号前缀：`#123456 标题`
-    RegExp(r'^\s*#\d{4,}\s*[-_.:：—–、\s]+'),
-    // 4 位及以上纯数字 + 明确分隔符：`1234567-标题`、`1234567. 标题`
-    RegExp(r'^\s*\d{4,}\s*[-_.:：—–、]\s*'),
-    // 5 位及以上纯数字 + 纯空格：`1234567 标题`（避免误伤 4 位年份标题）
-    RegExp(r'^\s*\d{5,}\s+'),
+    // EhViewer gid-token 前缀：`1234567-abcdef0123-标题`、`1234567-abcdef0123[汉化组]标题`
+    RegExp(
+      r'^\s*\d{4,}\s*[-_]\s*[0-9a-fA-F]{6,12}(?![0-9a-fA-F])\s*[-_.:：—–、|｜~～·,，/\s]*',
+    ),
+    // 括号/方括号包裹编号：`[01] 标题`、`[123] 标题`、`【01】标题`、`[1234567-abcdef0123] 标题`
+    RegExp(
+      r'^\s*[\[\(【（]\s*(?:#?\d{1,}|\d{4,}\s*[-_]\s*[0-9a-fA-F]{6,12})\s*[\]\)】）]\s*[-_.:：—–、|｜~～·,，/\s]*',
+    ),
+    // `#` 编号前缀：`#123 标题`、`#123456标题`
+    RegExp(r'^\s*#\d+\s*[-_.:：—–、|｜~～·,，/\s]*'),
+    // 1~3 位数字 + 明确分隔符：`01_标题`、`123-标题`、`123. 标题`（`\.(?!\d)` 保护 `2.5次元的诱惑`）
+    RegExp(r'^\s*\d{1,3}\s*(?:[-_:：—–、|｜~～·,，]|\.(?!\d))\s*'),
+    // 4 位及以上数字 + 明确分隔符：`1234567-标题`、`1234567|标题`、`1234567·标题`
+    RegExp(r'^\s*\d{4,}\s*[-_.:：—–、|｜~～·,，]\s*'),
+    // 4 位及以上数字直接接左括号：`123456[汉化组]标题`、`1234【全彩】标题`（不伤 `2024年度精选`）
+    RegExp(r'^\s*\d{4,}\s*(?=[\[【\(（])'),
+    // 5 位及以上数字 + 空白或直接接非数字：`1234567 标题`、`1234567标题`（纯数字时回退保护）
+    RegExp(r'^\s*\d{5,}(?:\s+|(?=[^\d\s]))'),
   ];
 
   var current = trimmed;
@@ -1170,7 +1179,9 @@ class LocalComicSourceEnricher {
         : g.title.trim();
 
     return LocalComicMetadata(
-      title: preferredTitle.isNotEmpty ? preferredTitle : g.title.trim(),
+      title: stripLeadingNumericId(
+        preferredTitle.isNotEmpty ? preferredTitle : g.title.trim(),
+      ),
       author: author,
       summary: [
         if (g.type.trim().isNotEmpty) '分类：${g.type.trim()}',
@@ -1196,7 +1207,7 @@ class LocalComicSourceEnricher {
     if (res.error) return null;
     final info = res.data;
     return LocalComicMetadata(
-      title: info.name.trim(),
+      title: stripLeadingNumericId(info.name.trim()),
       author: info.author.where((e) => e.trim().isNotEmpty).join(', '),
       summary: info.description.trim(),
       tags: info.tags.where((e) => e.trim().isNotEmpty).toList(),
@@ -1235,7 +1246,7 @@ class LocalComicSourceEnricher {
       }
     }
     return LocalComicMetadata(
-      title: c.title.trim(),
+      title: stripLeadingNumericId(c.title.trim()),
       author: artists.take(4).join(', '),
       summary: c.subTitle.trim(),
       tags: flatTags,
@@ -1257,7 +1268,7 @@ class LocalComicSourceEnricher {
     if (res.error) return null;
     final info = res.data;
     return LocalComicMetadata(
-      title: info.name.trim(),
+      title: stripLeadingNumericId(info.name.trim()),
       author: info.uploader.trim(),
       summary: info.description.trim(),
       tags: [
@@ -1287,7 +1298,7 @@ class LocalComicSourceEnricher {
       ...info.group,
     ].where((e) => e.trim().isNotEmpty).toList();
     return LocalComicMetadata(
-      title: info.name.trim(),
+      title: stripLeadingNumericId(info.name.trim()),
       author: artists.take(4).join(', '),
       summary: [
         if (info.type.trim().isNotEmpty) info.type.trim(),
@@ -1311,7 +1322,7 @@ class LocalComicSourceEnricher {
     if (res.error) return null;
     final info = res.data;
     return LocalComicMetadata(
-      title: info.title.trim(),
+      title: stripLeadingNumericId(info.title.trim()),
       author: info.author.trim(),
       summary: info.description.trim(),
       tags: [

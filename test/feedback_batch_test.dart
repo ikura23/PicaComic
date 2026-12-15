@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart' show Appdata, appdata;
 import 'package:pica_comic/foundation/comic_source/comic_source.dart'
     show ComicSource;
+import 'package:pica_comic/foundation/local_archive_service.dart'
+    show stripLeadingNumericId;
 import 'package:pica_comic/utils/clipboard_sanitizer.dart';
 import 'package:pica_comic/utils/io_tools.dart' show parseSearchHistoryText;
 
@@ -200,6 +202,32 @@ void main() {
       expect(plate.jmId, '123456');
       expect(plate.cleanedText, '123456');
       expect(plate.wasCleaned, isTrue);
+    });
+  });
+
+  group('#6 压缩包导入前导数字全覆盖清洗', () {
+    test('stripLeadingNumericId 清除无空格括号/中文、gid-token 与短编号分隔符', () {
+      expect(stripLeadingNumericId('123456[汉化组]标题'), '[汉化组]标题');
+      expect(stripLeadingNumericId('1234【全彩】标题'), '【全彩】标题');
+      expect(stripLeadingNumericId('1234567标题'), '标题');
+      expect(stripLeadingNumericId('1234567-abcdef0123[汉化组]标题'), '[汉化组]标题');
+      expect(stripLeadingNumericId('[1234567-abcdef0123] 标题'), '标题');
+      expect(stripLeadingNumericId('01_标题'), '标题');
+      expect(stripLeadingNumericId('123-标题'), '标题');
+      expect(stripLeadingNumericId('[01]标题'), '标题');
+      expect(stripLeadingNumericId('【123】标题'), '标题');
+      expect(stripLeadingNumericId('#123 标题'), '标题');
+      expect(stripLeadingNumericId('123456|标题'), '标题');
+      expect(stripLeadingNumericId('123456·标题'), '标题');
+    });
+
+    test('stripLeadingNumericId 保护年份、小数书名、短空格与纯数字不被误伤', () {
+      expect(stripLeadingNumericId('1984 George Orwell'), '1984 George Orwell');
+      expect(stripLeadingNumericId('2024年度精选'), '2024年度精选');
+      expect(stripLeadingNumericId('2.5次元的诱惑'), '2.5次元的诱惑');
+      expect(stripLeadingNumericId('12 标题'), '12 标题');
+      expect(stripLeadingNumericId('第12话 标题'), '第12话 标题');
+      expect(stripLeadingNumericId('123456'), '123456');
     });
   });
 }

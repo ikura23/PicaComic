@@ -303,6 +303,14 @@ class ComicReadingPage extends StatelessWidget {
     final target = readingData.historyTarget;
     final history = historyManager.findSync(target);
     if (history != null) {
+      // 本地漫画老历史记录打开时同步洗白标题，保证阅读器与「继续阅读」展示一致。
+      if (isLocalHistoryEntry(history) && readingData.title.isNotEmpty) {
+        final nextTitle = stripLeadingNumericId(readingData.title);
+        if (nextTitle.isNotEmpty && nextTitle != history.title) {
+          history.title = nextTitle;
+          unawaited(historyManager.updateHistoryTitle(history));
+        }
+      }
       return history;
     }
     final newHistory = History(

@@ -237,6 +237,14 @@ base class History extends LinkedListEntry<History> {
   }) async {
     var history = await HistoryManager().find(model.target);
     if (history != null) {
+      // 本地漫画存量洗白：老记录标题带前导数字时，用新传入的清洗标题同步更新内存与数据库。
+      if (isLocalHistoryEntry(history)) {
+        final nextTitle = stripLeadingNumericId(model.title);
+        if (nextTitle.isNotEmpty && nextTitle != history.title) {
+          history.title = nextTitle;
+          await HistoryManager().updateHistoryTitle(history);
+        }
+      }
       return history;
     }
     history = History.fromModel(model: model, ep: ep, page: page);
@@ -440,6 +448,23 @@ class HistoryManager {
       return stripLeadingNumericId(item.title);
     }
     return item.title;
+  }
+
+  /// 仅回写指定历史记录的标题，用于本地漫画存量老记录的前导数字洗白。
+  Future<void> updateHistoryTitle(History history) async {
+    if (!_ensureDbAvailable()) {
+      return;
+    }
+    await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+      db.execute(
+        "update history set title = ? where target == ?;",
+        [history.title, history.target],
+      );
+    });
+    _historyCache[history.target] = history;
+    _notifyMePageHistory();
+    _scheduleOhosWidgetHistorySync();
+    saveData();
   }
 
   /// 查询当前历史删除墓碑数量，供防空库误上传保护使用。

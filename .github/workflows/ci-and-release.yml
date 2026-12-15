@@ -1,14 +1,19 @@
-name: CI & Transparent Multi-Platform Build
+name: CI & Transparent Multi-Platform Release
 
 on:
   push:
     branches:
       - master
       - "feat/**"
+    tags:
+      - "v*"
   pull_request:
     branches:
       - master
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -36,7 +41,7 @@ jobs:
         run: flutter test --exclude-tags live
 
   build-android:
-    name: Build Android APK
+    name: Build Android APKs
     needs: test
     runs-on: ubuntu-latest
     steps:
@@ -51,12 +56,13 @@ jobs:
           channel: stable
           architecture: x64
           cache: true
-      - name: Configure release signing if Secrets are present
+      - name: Configure release signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          IS_TAG_RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.jks
@@ -67,22 +73,26 @@ jobs:
           storeFile=release.jks
           EOF
             echo "Release signing configured."
+          elif [ "$IS_TAG_RELEASE" = "true" ]; then
+            echo "::error::正式标签发版缺少 Android 正式签名 Secrets（ANDROID_KEYSTORE_BASE64 / ANDROID_STORE_PASSWORD / ANDROID_KEY_PASSWORD / ANDROID_KEY_ALIAS），已中止以防签发 Debug 包。"
+            exit 1
           else
-            echo "No release keystore secret found; falling back to debug signing for CI build."
+            echo "No release keystore secret found; falling back to debug signing for branch CI build."
           fi
       - name: Get dependencies
         run: flutter pub get
-      - name: Build release APKs
+      - name: Build release APKs (arm64-v8a + x86_64 + universal)
         run: flutter build apk --release --split-debug-info=build/app/outputs/symbols
-      - name: Generate SHA256 checksums
+      - name: Collect APKs & SHA256
         run: |
           mkdir -p dist-android
-          cp build/app/outputs/flutter-apk/*.apk dist-android/
-          (cd dist-android && sha256sum *.apk > SHA256SUMS.txt)
-          cat dist-android/SHA256SUMS.txt
+          find build/app/outputs/flutter-apk build/app/outputs/apk/release -maxdepth 2 -type f -name '*.apk' -exec cp -f {} dist-android/ \; 2>/dev/null || true
+          ls -lh dist-android/
+          (cd dist-android && sha256sum *.apk > SHA256SUMS-android.txt)
+          cat dist-android/SHA256SUMS-android.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: android-apks
+          name: dist-android
           path: dist-android/
 
   build-windows:
@@ -104,15 +114,119 @@ jobs:
         run: flutter pub get
       - name: Build Windows release
         run: flutter build windows --release
-      - name: Package zip & checksum
+      - name: Package Windows zip & checksum
         shell: pwsh
         run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "dev" }
+          $out = "PicaComic-$tag-windows-x64.zip"
           New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
-          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath dist-windows\PicaComic-windows-x64.zip -Force
-          $hash = (Get-FileHash -Algorithm SHA256 dist-windows\PicaComic-windows-x64.zip).Hash.ToLower()
-          "$hash  PicaComic-windows-x64.zip" | Out-File -Encoding ascii dist-windows\SHA256SUMS.txt
-          Get-Content dist-windows\SHA256SUMS.txt
+          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath "dist-windows\$out" -Force
+          $hash = (Get-FileHash -Algorithm SHA256 "dist-windows\$out").Hash.ToLower()
+          "$hash  $out" | Out-File -Encoding ascii dist-windows\SHA256SUMS-windows.txt
+          Get-Content dist-windows\SHA256SUMS-windows.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-x64
+          name: dist-windows
           path: dist-windows/
+
+  build-linux:
+    name: Build Linux x64
+    needs: test
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev libsqlite3-dev libsecret-1-dev libjsoncpp-dev libwebkit2gtk-4.1-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.44.9"
+          channel: stable
+          architecture: x64
+          cache: true
+      - name: Get dependencies
+        run: flutter pub get
+      - name: Build Linux release
+        run: flutter build linux --release
+      - name: Package Linux tar.gz & checksum
+        run: |
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}"
+          OUT="PicaComic-${TAG}-linux-x64.tar.gz"
+          mkdir -p dist-linux
+          tar -czf "dist-linux/${OUT}" -C build/linux/x64/release/bundle .
+          (cd dist-linux && sha256sum "${OUT}" > SHA256SUMS-linux.txt)
+          cat dist-linux/SHA256SUMS-linux.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist-linux/
+
+  build-ios:
+    name: Build iOS Unsigned IPA
+    needs: test
+    runs-on: macos-15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.44.9"
+          channel: stable
+          architecture: arm64
+          cache: true
+      - name: Get dependencies
+        run: flutter pub get
+      - name: Build iOS release (no codesign)
+        run: flutter build ios --release --no-codesign
+      - name: Package unsigned IPA & checksum
+        run: |
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}"
+          OUT="PicaComic-${TAG}-ios-unsigned.ipa"
+          mkdir -p dist-ios Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/
+          zip -qr "dist-ios/${OUT}" Payload
+          (cd dist-ios && sha256sum "${OUT}" > SHA256SUMS-ios.txt)
+          cat dist-ios/SHA256SUMS-ios.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-ios
+          path: dist-ios/
+
+  release:
+    name: Publish Multi-Platform GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs:
+      - build-android
+      - build-windows
+      - build-linux
+      - build-ios
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download built platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          pattern: dist-*
+          merge-multiple: true
+      - name: Consolidate release assets & SHA256SUMS.txt
+        run: |
+          mkdir -p release-assets
+          find release-artifacts -maxdepth 2 -type f \( -name '*.apk' -o -name '*.zip' -o -name '*.tar.gz' -o -name '*.ipa' \) -exec cp -f {} release-assets/ \;
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS.txt
+      - name: Create or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber
+          else
+            gh release create "$TAG" release-assets/* \
+              --title "Pica Comic $TAG" \
+              --generate-notes
+          fi
