@@ -551,6 +551,9 @@ class ImageManager {
   }
 
   ///获取禁漫图片, 如果缓存中没有, 则尝试下载
+  ///
+  /// 下载前先按需向 [SourceHealthManager] 确认 JM 优选通道与图床，
+  /// 下载失败或图床抽风时自动轮换图床重试，并兼容原有缓存 / 分片反混淆 / 流式进度。
   Stream<DownloadProgress> getJmImage(String url, Map<String, String>? headers,
       {required String epsId,
       required String scrambleId,
@@ -577,25 +580,59 @@ class ImageManager {
 
       var dio = logDio();
 
+      // 首次下载前按需确认 JM 优选结论，失败时静默降级，不阻断图片下载
+      await _ensureJmReadySilently();
+
+      // 图床重试上限：优先图床失败后按 SourceHealthManager 的图床池轮换重试
+      const jmHostRetryTimes = 3;
       final received = BytesBuilder();
       String? ext;
-      try {
-        var res = await dio.get<ResponseBody>(url,
-            options: Options(
-                responseType: ResponseType.stream, headers: getImgHeaders()));
-        ext = getExt(res);
-        var stream = res.data!.stream;
-        await for (var b in stream) {
-          //不直接写入文件, 因为需要对图片进行重组, 处理完成后再写入
-          received.add(b);
-          //构建虚假的进度条, 因为无法获取jm文件大小
-          var total = max(1 << 20, received.length + 1);
-          var progress = DownloadProgress(received.length, total, url, savePath);
-          yield progress;
-          loadingItems[urlWithoutParam] = progress;
+      Stream<List<int>>? stream;
+      var tryCount = 0;
+      while (stream == null) {
+        // 优先使用 SourceHealthManager 优选图床，本次失败后才轮换避免死循环
+        final targetUrl = tryCount == 0
+            ? SourceHealthManager.instance.rewriteJmUrlIfNeeded(url)
+            : url;
+        final failedHost = _jmHostOf(targetUrl);
+        try {
+          var res = await dio.get<ResponseBody>(targetUrl,
+              options: Options(
+                  responseType: ResponseType.stream,
+                  headers: headers ?? getImgHeaders()));
+          final resStream = res.data?.stream;
+          if (resStream == null) {
+            throw Exception("Empty Data");
+          }
+          ext ??= getExt(res);
+          stream = resStream;
+        } catch (e) {
+          tryCount++;
+          // 下载失败时通知 SourceHealthManager 轮换 JM 图床，避免继续请求抽风图床
+          final rotated = tryCount >= jmHostRetryTimes
+              ? null
+              : SourceHealthManager.instance
+                  .rotateJmImageHostOnFailure(failedHost);
+          LogManager.addLog(
+            LogLevel.warning,
+            "ImageManager",
+            "禁漫图片下载失败($tryCount/$jmHostRetryTimes): $targetUrl"
+                "${rotated == null ? '' : '，已切换图床: $rotated'}\n$e",
+          );
+          if (tryCount >= jmHostRetryTimes) {
+            rethrow;
+          }
+          received.clear();
         }
-      } catch (e) {
-        rethrow;
+      }
+      await for (var b in stream) {
+        //不直接写入文件, 因为需要对图片进行重组, 处理完成后再写入
+        received.add(b);
+        //构建虚假的进度条, 因为无法获取jm文件大小
+        var total = max(1 << 20, received.length + 1);
+        var progress = DownloadProgress(received.length, total, url, savePath);
+        yield progress;
+        loadingItems[urlWithoutParam] = progress;
       }
       var bytes = received.takeBytes();
       var progress = DownloadProgress(
@@ -899,6 +936,25 @@ class ImageManager {
 
   Future<void> delete(String key) async {
     await CacheManager().delete(key);
+  }
+
+  /// 按需确认禁漫优选通道 / 图床；任何异常仅记录告警，绝不影响图片下载主流程。
+  Future<void> _ensureJmReadySilently() async {
+    try {
+      await SourceHealthManager.instance.ensureJmReadyOnDemand();
+    } catch (e) {
+      LogManager.addLog(
+        LogLevel.warning,
+        "ImageManager",
+        "禁漫按需选优失败，继续使用当前配置下载: $e",
+      );
+    }
+  }
+
+  /// 提取 URL 的主机名（小写），解析失败返回空串。
+  String _jmHostOf(String rawUrl) {
+    final host = Uri.tryParse(rawUrl)?.host.toLowerCase() ?? "";
+    return host.trim();
   }
 
   String? getExt(Response res) {

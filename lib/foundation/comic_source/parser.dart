@@ -11,6 +11,15 @@ class ComicSourceParseException implements Exception {
   }
 }
 
+/// 将 JS 引擎异常文本压缩为可读摘要，避免把超长堆栈直接抛给用户。
+String _comicSourceErrorSummary(Object error) {
+  final raw = error.toString().trim();
+  if (raw.isEmpty) return "未知错误";
+  final firstLine = raw.replaceAll("\r\n", "\n").split("\n").first.trim();
+  final summary = firstLine.isEmpty ? raw : firstLine;
+  return summary.length > 160 ? "${summary.substring(0, 160)}..." : summary;
+}
+
 class ComicSourceParser {
   /// comic source key
   String? _key;
@@ -68,7 +77,16 @@ class ComicSourceParser {
     try{
       return await parse(js, file.path);
     } catch (e) {
-      await file.delete();
+      // 仅清理本次写入的脚本文件，避免解析失败时残留无效源文件
+      try {
+        await file.delete();
+      } catch (deleteError) {
+        LogManager.addLog(
+          LogLevel.warning,
+          "ComicSource",
+          "清理解析失败的临时漫画源脚本失败: ${file.path}\n$deleteError",
+        );
+      }
       rethrow;
     }
   }
@@ -83,141 +101,215 @@ class ComicSourceParser {
     var line1 = js.split('\n')
         .firstWhereOrNull((element) => element.trim().startsWith("class "));
     if(line1 == null || !line1.startsWith("class ") || !line1.contains("extends ComicSource")){
-      throw ComicSourceParseException("Invalid Content");
+      throw ComicSourceParseException("漫画源脚本无效：缺少继承自 ComicSource 的类定义");
     }
     var className = line1.split("class")[1].split("extends ComicSource").first;
     className = className.trim();
-    JsEngine().runCode("""
-      (() => {
-        $js
-        this['temp'] = new $className()
-      }).call()
-    """);
-    _name =
-        JsEngine().runCode("this['temp'].name") ??
-        (throw ComicSourceParseException('name is required'));
-    var key =
-        JsEngine().runCode("this['temp'].key") ??
-        (throw ComicSourceParseException('key is required'));
-    var version =
-        JsEngine().runCode("this['temp'].version") ??
-        (throw ComicSourceParseException('version is required'));
-    if ((expectedKey != null && expectedKey != key) ||
-        (expectedVersion != null && expectedVersion != version)) {
-      throw ComicSourceParseException('漫画源标识或版本与更新清单不符');
-    }
-    var minAppVersion = JsEngine().runCode("this['temp'].minAppVersion");
-    var url = JsEngine().runCode("this['temp'].url");
-    var matchBriefIdRegex = JsEngine().runCode("this['temp'].comic.matchBriefIdRegex");
-    var idMatcherStr = JsEngine().runCode("this['temp'].idMatcher") ??
-        JsEngine().runCode("this['temp'].comic?.idMatcher");
-    RegExp? idMatcher;
-    if (idMatcherStr is String && idMatcherStr.isNotEmpty) {
-      try {
-        idMatcher = RegExp(idMatcherStr);
-      } catch (_) {}
-    }
-    // Check for enableTagsTranslate at root level or in comic config (Venera compatibility)
-    var enableTagsTranslate = JsEngine().runCode("this['temp'].enableTagsTranslate") ?? 
-                              JsEngine().runCode("this['temp'].comic?.enableTagsTranslate") ?? 
-                              false;
-    if(minAppVersion != null){
-      if(compareSemVer(minAppVersion, appVersion.split('-').first)){
-        throw ComicSourceParseException("minAppVersion $minAppVersion is required");
-      }
-    }
-    // Remove existing source with same key to allow JS plugins to override built-in sources
-    ComicSource.sources.removeWhere((source) => source.key == key);
-    _key = key;
-    _checkKeyValidation();
-
-    JsEngine().runCode("""
-      ComicSource.sources.$_key = this['temp'];
-    """);
-
-    final account = _loadAccountConfig();
-    final explorePageData = _loadExploreData();
-    final categoryPageData = _loadCategoryData();
-    final categoryComicsData =
-    _loadCategoryComicsData();
-    final searchData = _loadSearchData();
-    final loadComicFunc = _parseLoadComicFunc();
-    final loadComicPagesFunc = _parseLoadComicPagesFunc();
-    final getImageLoadingConfigFunc = _parseImageLoadingConfigFunc();
-    final getThumbnailLoadingConfigFunc = _parseThumbnailLoadingConfigFunc();
-    final favoriteData = _loadFavoriteData();
-    final commentsLoader = _parseCommentsLoader();
-    final sendCommentFunc = _parseSendCommentFunc();
-    final chapterCommentsLoader = _parseChapterCommentsLoader();
-    final sendChapterCommentFunc = _parseSendChapterCommentFunc();
-    final veneraSettings = _parseVeneraSettings();
-
-    var source = ComicSource.named(
-        name: _name!,
-        key: key,
-        account: account,
-        categoryData: categoryPageData,
-        categoryComicsData: categoryComicsData,
-        favoriteData: favoriteData,
-        explorePages: explorePageData,
-        searchPageData: searchData,
-        settings: [],
-        loadComicInfo: loadComicFunc,
-        loadComicPages: loadComicPagesFunc,
-        archiveDownloader: _parseArchiveDownloader(),
-        getImageLoadingConfig: getImageLoadingConfigFunc,
-        getThumbnailLoadingConfig: getThumbnailLoadingConfigFunc,
-        matchBriefIdReg: matchBriefIdRegex,
-        filePath: filePath,
-        url: url ?? "",
-        version: version ?? "1.0.0",
-        commentsLoader: commentsLoader,
-        sendCommentFunc: sendCommentFunc,
-        chapterCommentsLoader: chapterCommentsLoader,
-        sendChapterCommentFunc: sendChapterCommentFunc,
-        likeCommentFunc: _parseLikeCommentFunc(),
-        likeComicFunc: _parseLikeComicFunc(),
-        voteCommentFunc: _parseVoteCommentFunc(),
-        enableTagsTranslate: enableTagsTranslate,
-        veneraSettings: veneraSettings,
-        idMatcher: idMatcher);
-
-    await source.loadData();
-
-    // 当 JS 源覆盖同 key 的内置源时, 让内置源对象直接共享 JS 源的数据 map。
-    // 这样读取内置源数据的代码 (如 PicacgNetwork 读取 picacg.data)
-    // 与 JS 源的 saveData/loadData 操作的是同一份数据, 始终保持同步。
-    var builtInSource = ComicSource.builtIn.firstWhereOrNull((e) => e.key == key);
-    if (builtInSource != null && !identical(builtInSource, source)) {
-      builtInSource.data.forEach((k, v) {
-        source.data.putIfAbsent(k, () => v);
-      });
-      builtInSource.data = source.data;
-    }
-
-    Future.delayed(const Duration(milliseconds: 50), () {
-      if (!identical(ComicSource.find(key), source)) return;
-      // Initialize apiDomains for JM source if not defined (Venera compatibility)
+    // 先声明旧源引用，待解析出 key 后再备份，任何校验或解析失败都完整回滚，
+    // 避免残缺脚本覆盖或污染已注册的旧 ComicSource 实例。
+    ComicSource? oldSource;
+    var registered = false;
+    try {
       JsEngine().runCode("""
-        (function() {
-          var temp = ComicSource.sources.$_key;
-          if (temp && typeof temp.constructor !== 'undefined' && 
-              typeof temp.constructor.apiDomains === 'undefined' &&
-              typeof temp.constructor.fallbackServers !== 'undefined') {
-            temp.constructor.apiDomains = temp.constructor.fallbackServers;
-          }
-        })()
+        (() => {
+          $js
+          this['temp'] = new $className()
+        }).call()
       """);
-      JsEngine().runCode("ComicSource.sources.$_key.init()");
-    });
+      _name = JsEngine().runCode("this['temp'].name") ??
+          (throw ComicSourceParseException('漫画源脚本无效：缺少 name 字段'));
+      _name = _name!.toString().trim();
+      if (_name!.isEmpty) {
+        throw ComicSourceParseException('漫画源脚本无效：name 字段不能为空');
+      }
+      var key = JsEngine().runCode("this['temp'].key") ??
+          (throw ComicSourceParseException('漫画源脚本无效：缺少 key 字段'));
+      key = key.toString().trim();
+      var version = JsEngine().runCode("this['temp'].version") ??
+          (throw ComicSourceParseException('漫画源脚本无效：缺少 version 字段'));
+      version = version.toString().trim();
+      if ((expectedKey != null && expectedKey != key) ||
+          (expectedVersion != null && expectedVersion != version)) {
+        throw ComicSourceParseException('漫画源标识或版本与更新清单不符');
+      }
+      var minAppVersion = JsEngine().runCode("this['temp'].minAppVersion");
+      var url = JsEngine().runCode("this['temp'].url");
+      var matchBriefIdRegex =
+          JsEngine().runCode("this['temp'].comic.matchBriefIdRegex");
+      var idMatcherStr = JsEngine().runCode("this['temp'].idMatcher") ??
+          JsEngine().runCode("this['temp'].comic?.idMatcher");
+      RegExp? idMatcher;
+      if (idMatcherStr is String && idMatcherStr.isNotEmpty) {
+        try {
+          idMatcher = RegExp(idMatcherStr);
+        } catch (e) {
+          LogManager.addLog(
+            LogLevel.warning,
+            "ComicSource",
+            "漫画源 $key 的 idMatcher 正则无效，已忽略: $e",
+          );
+        }
+      }
+      // Check for enableTagsTranslate at root level or in comic config (Venera compatibility)
+      var enableTagsTranslate =
+          JsEngine().runCode("this['temp'].enableTagsTranslate") ??
+              JsEngine().runCode("this['temp'].comic?.enableTagsTranslate") ??
+              false;
+      if (minAppVersion != null) {
+        final String minVersion = minAppVersion.toString();
+        var unsupported = false;
+        try {
+          unsupported = compareSemVer(minVersion, appVersion.split('-').first);
+        } catch (e) {
+          LogManager.addLog(
+            LogLevel.warning,
+            "ComicSource",
+            "漫画源 $key 的 minAppVersion ($minVersion) 无法解析，已跳过版本校验: $e",
+          );
+        }
+        if (unsupported) {
+          throw ComicSourceParseException(
+              "漫画源 $key 需要最低应用版本 $minVersion");
+        }
+      }
 
-    return source;
+      _key = key;
+      _checkKeyValidation();
+      oldSource = ComicSource.find(key);
+
+      // 解析期间把 JS 侧实例注册到 sources 的对应 key 供回调引用，
+      // 先备份 JS 侧已有同名对象，失败时可完整恢复。
+      JsEngine().runCode("""
+        this['__prevComicSource'] = ComicSource.sources.$_key;
+        ComicSource.sources.$_key = this['temp'];
+      """);
+      registered = true;
+
+      final account = _loadAccountConfig();
+      final explorePageData = _loadExploreData();
+      final categoryPageData = _loadCategoryData();
+      final categoryComicsData = _loadCategoryComicsData();
+      final searchData = _loadSearchData();
+      final loadComicFunc = _parseLoadComicFunc();
+      final loadComicPagesFunc = _parseLoadComicPagesFunc();
+      final getImageLoadingConfigFunc = _parseImageLoadingConfigFunc();
+      final getThumbnailLoadingConfigFunc = _parseThumbnailLoadingConfigFunc();
+      final favoriteData = _loadFavoriteData();
+      final commentsLoader = _parseCommentsLoader();
+      final sendCommentFunc = _parseSendCommentFunc();
+      final chapterCommentsLoader = _parseChapterCommentsLoader();
+      final sendChapterCommentFunc = _parseSendChapterCommentFunc();
+      final veneraSettings = _parseVeneraSettings();
+
+      var source = ComicSource.named(
+          name: _name!,
+          key: key,
+          account: account,
+          categoryData: categoryPageData,
+          categoryComicsData: categoryComicsData,
+          favoriteData: favoriteData,
+          explorePages: explorePageData,
+          searchPageData: searchData,
+          settings: [],
+          loadComicInfo: loadComicFunc,
+          loadComicPages: loadComicPagesFunc,
+          archiveDownloader: _parseArchiveDownloader(),
+          getImageLoadingConfig: getImageLoadingConfigFunc,
+          getThumbnailLoadingConfig: getThumbnailLoadingConfigFunc,
+          matchBriefIdReg: matchBriefIdRegex,
+          filePath: filePath,
+          url: url ?? "",
+          version: version ?? "1.0.0",
+          commentsLoader: commentsLoader,
+          sendCommentFunc: sendCommentFunc,
+          chapterCommentsLoader: chapterCommentsLoader,
+          sendChapterCommentFunc: sendChapterCommentFunc,
+          likeCommentFunc: _parseLikeCommentFunc(),
+          likeComicFunc: _parseLikeComicFunc(),
+          voteCommentFunc: _parseVoteCommentFunc(),
+          enableTagsTranslate: enableTagsTranslate,
+          veneraSettings: veneraSettings,
+          idMatcher: idMatcher);
+
+      await source.loadData();
+
+      // 所有校验与解析全部完成后才替换内存中的旧源，保证替换是原子操作：
+      // 无同名旧源时直接追加，有同名旧源时原地替换，绝不丢源、不留残缺实例。
+      final existingIndex =
+          ComicSource.sources.indexWhere((e) => e.key == source.key);
+      if (existingIndex < 0) {
+        ComicSource.sources.add(source);
+      } else {
+        ComicSource.sources[existingIndex] = source;
+      }
+
+      // 当 JS 源覆盖同 key 的内置源时, 让内置源对象直接分享 JS 源的数据 map。
+      // 这样读取内置源数据的代码 (如 PicacgNetwork 读取 picacg.data)
+      // 与 JS 源的 saveData/loadData 操作的是同一份数据, 始终保持同步。
+      var builtInSource =
+          ComicSource.builtIn.firstWhereOrNull((e) => e.key == source.key);
+      if (builtInSource != null && !identical(builtInSource, source)) {
+        builtInSource.data.forEach((k, v) {
+          source.data.putIfAbsent(k, () => v);
+        });
+        builtInSource.data = source.data;
+      }
+
+      Future.delayed(const Duration(milliseconds: 50), () {
+        if (!identical(ComicSource.find(source.key), source)) return;
+        // Initialize apiDomains for JM source if not defined (Venera compatibility)
+        JsEngine().runCode("""
+          (function() {
+            var temp = ComicSource.sources[${jsonEncode(source.key)}];
+            if (temp && typeof temp.constructor !== 'undefined' && 
+                typeof temp.constructor.apiDomains === 'undefined' &&
+                typeof temp.constructor.fallbackServers !== 'undefined') {
+              temp.constructor.apiDomains = temp.constructor.fallbackServers;
+            }
+          })()
+        """);
+        JsEngine().runCode(
+            "ComicSource.sources[${jsonEncode(source.key)}].init()");
+      });
+
+      return source;
+    } catch (e) {
+      // 回滚 JS 侧临时注册，避免半初始化的残缺实例停留在全局命名空间
+      if (registered) {
+        try {
+          JsEngine().runCode("""
+            if (typeof this['__prevComicSource'] !== 'undefined') {
+              ComicSource.sources[${jsonEncode(_key ?? '')}] = this['__prevComicSource'];
+            } else if (ComicSource.sources[${jsonEncode(_key ?? '')}]) {
+              delete ComicSource.sources[${jsonEncode(_key ?? '')}];
+            }
+            delete this['__prevComicSource'];
+          """);
+        } catch (rollbackError) {
+          LogManager.addLog(
+            LogLevel.warning,
+            "ComicSource",
+            "回滚漫画源 JS 状态失败: $rollbackError",
+          );
+        }
+      }
+      LogManager.addLog(
+        LogLevel.warning,
+        "ComicSource",
+        "解析漫画源失败${oldSource == null ? '' : '（旧实例已保持原状）'}: $e",
+      );
+      throw ComicSourceParseException(
+        e is ComicSourceParseException
+            ? e.message
+            : "漫画源脚本无效：${_comicSourceErrorSummary(e)}",
+      );
+    }
   }
 
   _checkKeyValidation() {
     // 仅允许数字和字母以及下划线
     if (!_key!.contains(RegExp(r"^[a-zA-Z0-9_]+$"))) {
-      throw ComicSourceParseException("key $_key is invalid");
+      throw ComicSourceParseException("漫画源脚本无效：key $_key 仅允许字母、数字与下划线");
     }
   }
 
@@ -1009,7 +1101,12 @@ class ComicSourceParser {
                 }
               }
             } catch (e) {
-              // Ignore error, thumbnails will be loaded on demand
+              // 忽略错误，缩略图会按需加载；保留告警日志便于排查脚本异常
+              LogManager.addLog(
+                LogLevel.warning,
+                "ComicSource",
+                "加载漫画 $_key($id) 缩略图失败，将按需重试: $e",
+              );
             }
           }
 

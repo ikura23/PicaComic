@@ -98,6 +98,10 @@ base class History extends LinkedListEntry<History> {
 
   int page;
 
+  /// 条漫连续模式下的页内精确滚动位置（首可见项 itemLeadingEdge 的对齐比例），
+  /// 0.0 表示未记录（回到该页顶部）。仅对连续滚动模式有意义。
+  double scrollOffset;
+
   String target;
 
   Set<int> readEpisode;
@@ -108,7 +112,8 @@ base class History extends LinkedListEntry<History> {
 
   History(this.type, this.time, this.title, this.subtitle, this.cover, this.ep,
       this.page, this.target,
-      [Set<int>? readEpisode, this.maxPage, List<String>? tags])
+      [Set<int>? readEpisode, this.maxPage, List<String>? tags,
+      this.scrollOffset = 0.0])
       : readEpisode =
             readEpisode == null ? <int>{} : Set<int>.from(readEpisode),
         tags = tags == null ? <String>[] : List<String>.from(tags);
@@ -118,7 +123,8 @@ base class History extends LinkedListEntry<History> {
       required this.ep,
       required this.page,
       Set<int>? readEpisode,
-      DateTime? time})
+      DateTime? time,
+      this.scrollOffset = 0.0})
       : type = model.historyType,
         title = model.title,
         subtitle = model.subTitle ?? '',
@@ -141,6 +147,7 @@ base class History extends LinkedListEntry<History> {
         "readEpisode": readEpisode.toList(),
         "max_page": maxPage,
         "tags": tags,
+        "scroll_offset": scrollOffset,
       };
 
   History.fromMap(Map<String, dynamic> map)
@@ -155,7 +162,8 @@ base class History extends LinkedListEntry<History> {
         readEpisode = Set<int>.from(
             (map["readEpisode"] as List<dynamic>?)?.toSet() ?? const <int>{}),
         maxPage = map["max_page"],
-        tags = _parseStoredTags(map["tags"]);
+        tags = _parseStoredTags(map["tags"]),
+        scrollOffset = _parseStoredScrollOffset(map["scroll_offset"]);
 
   @override
   String toString() {
@@ -178,7 +186,24 @@ base class History extends LinkedListEntry<History> {
         maxPage = row["max_page"],
         tags = _parseStoredTags(
           row.keys.contains("tags") ? row["tags"] : null,
+        ),
+        scrollOffset = _parseStoredScrollOffset(
+          row.keys.contains("scroll_offset") ? row["scroll_offset"] : null,
         );
+
+  /// 兼容解析页内滚动偏移：缺失/非法值一律回落为 0.0，并钳制到合法区间。
+  static double _parseStoredScrollOffset(Object? raw) {
+    double? value;
+    if (raw is num) {
+      value = raw.toDouble();
+    } else if (raw is String) {
+      value = double.tryParse(raw.trim());
+    }
+    if (value == null || !value.isFinite) {
+      return 0.0;
+    }
+    return value.clamp(-10.0, 1.0).toDouble();
+  }
 
   static List<String> _parseStoredTags(Object? raw) {
     if (raw == null) return <String>[];
@@ -242,6 +267,9 @@ class HistoryManager {
   bool _dbAvailable = false;
   bool _dbWarningIssued = false;
   Timer? _ohosWidgetSyncDebounce;
+  Timer? _readHistoryDebounce;
+  final Map<String, History> _pendingReadHistory = {};
+  bool _pendingReadHistoryUpdateMePage = false;
   final Map<String, String> _ohosWidgetCoverDataCache = {};
   Map<String, History> _historyCache = {};
 
@@ -363,6 +391,10 @@ class HistoryManager {
         if (res.every((row) => row["name"] != "tags")) {
           db.execute("alter table history add column tags text;");
         }
+        if (res.every((row) => row["name"] != "scroll_offset")) {
+          db.execute(
+              "alter table history add column scroll_offset REAL DEFAULT 0;");
+        }
         ensureHistoryTombstoneTable(db);
       });
       _dbAvailable = true;
@@ -444,8 +476,8 @@ class HistoryManager {
       );
       if (res.isEmpty) {
         db.execute("""
-          insert into history (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page, tags)
-          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+          insert into history (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page, tags, scroll_offset)
+          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """, [
           item['target'],
           item['title'],
@@ -458,6 +490,7 @@ class HistoryManager {
           (item['readEpisode'] as List).join(','),
           item['max_page'],
           encodedTags,
+          item['scroll_offset'],
         ]);
       } else {
         final existingSub = (res.first['subtitle'] ?? '').toString();
@@ -499,36 +532,77 @@ class HistoryManager {
   }
 
   ///退出阅读器时调用此函数, 修改阅读位置
+  ///
+  /// 翻页会高频触发本方法，因此只立即更新内存缓存供界面反映，并做 1000ms
+  /// 防抖合并写盘；退出阅读器或切后台时调用 [flushPendingReadHistory] 立即落盘。
   Future<void> saveReadHistory(History history,
       [bool updateMePage = true]) async {
     if (!_ensureDbAvailable()) {
       return;
     }
-    final values = [
-      DateTime.now().millisecondsSinceEpoch,
-      history.ep,
-      history.page,
-      history.readEpisode.join(','),
-      history.maxPage,
-      history.target,
-    ];
-    await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-      ensureHistoryTombstoneTable(db);
-      db.execute("""
-        update history
-        set time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?
-        where target == ?;
-      """, values);
-      db.execute("delete from history_tombstones where target == ?;", [history.target]);
-    });
+    // 立即更新内存缓存，保证界面与历史列表立刻反映最新进度。
+    _historyCache[history.target] = history;
+    _pendingReadHistory[history.target] = history;
+    _pendingReadHistoryUpdateMePage =
+        _pendingReadHistoryUpdateMePage || updateMePage;
     if (updateMePage) {
-      scheduleMicrotask(() {
-        StateController.findOrNull(tag: "me_page_history")?.update();
-      });
+      _notifyMePageHistory();
+    }
+    _readHistoryDebounce?.cancel();
+    _readHistoryDebounce = Timer(const Duration(milliseconds: 1000), () {
+      _readHistoryDebounce = null;
+      unawaited(flushPendingReadHistory());
+    });
+  }
+
+  /// 立即把防抖队列中挂起的阅读进度写入数据库，绝不丢阅读进度。
+  Future<void> flushPendingReadHistory() async {
+    _readHistoryDebounce?.cancel();
+    _readHistoryDebounce = null;
+    if (_pendingReadHistory.isEmpty) {
+      return;
+    }
+    final pending = List<History>.from(_pendingReadHistory.values);
+    final updateMePage = _pendingReadHistoryUpdateMePage;
+    _pendingReadHistory.clear();
+    _pendingReadHistoryUpdateMePage = false;
+    if (!_ensureDbAvailable()) {
+      return;
+    }
+    await _writeReadHistoryBatch(pending);
+    if (updateMePage) {
+      _notifyMePageHistory();
     }
     saveData();
-    await updateCache();
     _scheduleOhosWidgetHistorySync();
+  }
+
+  Future<void> _writeReadHistoryBatch(List<History> histories) async {
+    if (histories.isEmpty) {
+      return;
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+      ensureHistoryTombstoneTable(db);
+      for (final history in histories) {
+        db.execute("""
+          update history
+          set time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?, scroll_offset = ?
+          where target == ?;
+        """, [
+          now,
+          history.ep,
+          history.page,
+          history.readEpisode.join(','),
+          history.maxPage,
+          history.scrollOffset,
+          history.target,
+        ]);
+        db.execute("delete from history_tombstones where target == ?;",
+            [history.target]);
+      }
+    });
+    _historyCache = Map<String, History>.from(_historyCache);
   }
 
   /// 批量将指定章节标记为已读或未读，并持久化与触发防抖同步。
@@ -603,7 +677,6 @@ class HistoryManager {
   }
 
   void _scheduleOhosWidgetHistorySync() {
-    unawaited(syncOhosWidgetHistory());
     if (!PlatformUtils.isOhos && !App.isAndroid) {
       return;
     }
@@ -619,7 +692,7 @@ class HistoryManager {
       return;
     }
     final histories = getRecent().take(6).toList();
-    final existingCovers = _readOhosWidgetCoverSnapshotCache();
+    final existingCovers = await _readOhosWidgetCoverSnapshotCache();
     final covers = await Future.wait(
       histories.map(
         (history) => _buildOhosWidgetCoverData(history).timeout(
@@ -734,16 +807,17 @@ class HistoryManager {
   String _ohosWidgetCoverCacheKey(History history) =>
       '${history.type.value}:${history.target}';
 
-  Map<String, String> _readOhosWidgetCoverSnapshotCache() {
+  /// 异步读取组件封面快照缓存，避免在翻页主线程调用 `existsSync`/`readAsStringSync`。
+  Future<Map<String, String>> _readOhosWidgetCoverSnapshotCache() async {
     if (!PlatformUtils.isOhos && !App.isAndroid) {
       return const {};
     }
     try {
       final snapshotFile = File("${App.dataPath}/widget_history_snapshot.json");
-      if (!snapshotFile.existsSync()) {
+      if (!await snapshotFile.exists()) {
         return const {};
       }
-      final parsed = jsonDecode(snapshotFile.readAsStringSync());
+      final parsed = jsonDecode(await snapshotFile.readAsString());
       if (parsed is! List) {
         return const {};
       }

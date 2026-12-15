@@ -6,9 +6,9 @@ import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flex_seed_scheme/flex_seed_scheme.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_displaymode/flutter_displaymode.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:pica_comic/bean/dialog/dialog_helper.dart';
@@ -16,14 +16,17 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/window_frame.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
+import 'package:pica_comic/foundation/display_refresh.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_enhance_shader.dart';
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/reader_memory_budget.dart';
 import 'package:pica_comic/foundation/platform_utils.dart';
 import 'package:pica_comic/init.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/pages/auth_page.dart';
 import 'package:pica_comic/pages/main_page.dart';
+import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/pages/welcome_page.dart';
 import 'package:pica_comic/utils/block_screenshot.dart';
 import 'package:pica_comic/utils/mouse_listener.dart';
@@ -47,8 +50,12 @@ void main(List<String> args) {
   runZonedGuarded(
     () async {
       WidgetsFlutterBinding.ensureInitialized();
+      // 开启高刷新率触控重采样，平滑 90/120/144Hz 滑动与翻页手势。
+      GestureBinding.instance.resamplingEnabled = true;
       await LiquidGlassWidgets.initialize();
       await init();
+      // 后台异步预加载动图倍速/循环配置，避免进入阅读器瞬间在主线程同步读盘。
+      unawaited(AnimatedPlaybackSpeedController.instance.preload());
       if (appdata.settings.length > ImageEnhanceShader.enabledSettingIndex &&
           appdata.settings[ImageEnhanceShader.enabledSettingIndex] == '1') {
         await ImageEnhanceShader.instance.preload();
@@ -155,6 +162,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   void didHaveMemoryPressure() {
     BaseImageProvider.clearCache();
     PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    ComicImage.clear();
+    ReaderMemoryPressureBus.instance.notifyMemoryPressure();
   }
 
   @override
@@ -173,17 +183,10 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       enableAuth = false;
     }
 
-    if (App.isAndroid) {
-      try {
-        bool highRefreshRate =
-            appdata.settings.length > 38 ? appdata.settings[38] == "1" : false;
-        if (highRefreshRate) {
-          FlutterDisplayMode.setHighRefreshRate();
-        }
-      } catch (e) {
-        LogManager.addLog(LogLevel.error, "MyApp.didChangeAppLifecycleState",
-            "Error checking refresh rate settings: $e");
-      }
+    if (App.isAndroid && state == AppLifecycleState.resumed) {
+      final rawRefresh =
+          appdata.settings.length > 38 ? appdata.settings[38] : 'auto';
+      unawaited(DisplayRefreshController.instance.applyConfiguredMode(rawRefresh));
     }
 
     setNetworkProxy();
@@ -218,18 +221,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     time = DateTime.now();
     TagsTranslation.readData();
 
-    // 安全检查Android高刷新率设置
+    // 安全应用全机型通用高刷新率策略（默认自动高刷，可切锁 60Hz 省电）
     if (App.isAndroid) {
-      try {
-        bool highRefreshRate =
-            appdata.settings.length > 38 ? appdata.settings[38] == "1" : false;
-        if (highRefreshRate) {
-          FlutterDisplayMode.setHighRefreshRate();
-        }
-      } catch (e) {
-        LogManager.addLog(LogLevel.error, "MyApp.initState",
-            "Error setting high refresh rate: $e");
-      }
+      final rawRefresh =
+          appdata.settings.length > 38 ? appdata.settings[38] : 'auto';
+      unawaited(DisplayRefreshController.instance.applyConfiguredMode(rawRefresh));
     }
 
     listenMouseSideButtonToBack();
@@ -279,7 +275,9 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
           "Error setting screenshot block: $e");
     }
 
-    PaintingBinding.instance.imageCache.maximumSizeBytes = 200 * 1024 * 1024;
+    // 统一图片缓存预算：限制条目数与字节数，避免与字节缓存双份叠加占用。
+    PaintingBinding.instance.imageCache.maximumSize = 160;
+    PaintingBinding.instance.imageCache.maximumSizeBytes = 160 * 1024 * 1024;
     super.initState();
   }
 

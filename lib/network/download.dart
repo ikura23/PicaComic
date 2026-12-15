@@ -42,12 +42,21 @@ import 'picacg_network/models.dart';
 
 typedef DownloadingCallback = void Function();
 
+enum DownloadPathHealth { ready, missing, permissionDenied }
+
 Future<int> countDownloadedPages(Directory directory) async {
   final pages = <int>{};
   await for (final file in directory.list(followLinks: false)) {
     if (file is! File) continue;
     final page = int.tryParse(file.name.split('.').first);
-    if (page != null && page >= 0) pages.add(page);
+    if (page == null || page < 0) continue;
+    try {
+      // 跳过下载中断遗留的 0 字节坏文件。
+      if (await file.length() == 0) continue;
+    } catch (_) {
+      continue;
+    }
+    pages.add(page);
   }
   return pages.length;
 }
@@ -62,6 +71,41 @@ class DownloadManager with _DownloadDb implements Listenable {
   ///下载目录
   @override
   String? path;
+
+  ///下载目录健康状态
+  DownloadPathHealth _pathHealth = DownloadPathHealth.ready;
+
+  DownloadPathHealth get pathHealth => _pathHealth;
+
+  ///用户配置的自定义下载目录（即使当前暂用默认目录也保留原值）
+  String _configuredCustomPath = '';
+
+  String get configuredCustomPath => _configuredCustomPath;
+
+  void setPathHealth(DownloadPathHealth health, {String? customPath}) {
+    _pathHealth = health;
+    if (customPath != null) {
+      _configuredCustomPath = customPath;
+    }
+    notifyListeners();
+  }
+
+  ///是否强制使用默认目录（同时保留 appdata.settings[22] 中的用户配置）
+  bool _useDefaultPath = false;
+
+  ///暂用默认目录继续工作，但不清空 appdata.settings[22] 中的自定义路径配置。
+  Future<void> useDefaultPathKeepingConfig() async {
+    final configured = appdata.settings[22];
+    if (configured.isNotEmpty) {
+      _configuredCustomPath = configured;
+    }
+    _useDefaultPath = true;
+    _runInit = false;
+    _resetDownloadDb();
+    downloading.clear();
+    await init();
+    setPathHealth(DownloadPathHealth.ready, customPath: configured);
+  }
 
   ///下载队列
   var downloading = Queue<DownloadingItem>();
@@ -98,35 +142,10 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///获取下载目录
   Future<void> _getPath() async {
-    if (appdata.settings[22] == "") {
-      if (PlatformUtils.isOhos) {
-        final legacyAppPath = await getApplicationSupportDirectory();
-        final legacyPath = "${legacyAppPath.path}/download";
-        final newPath = await OhosDownloadBridge.ensureDownloadDir() ??
-            OhosPathProvider.sharedDownloadRoot;
-        if (legacyPath != newPath) {
-          final legacyDir = Directory(legacyPath);
-          final newDir = Directory(newPath);
-          final newDirIsEmpty =
-              !newDir.existsSync() || newDir.listSync().isEmpty;
-          if (legacyDir.existsSync() && newDirIsEmpty) {
-            try {
-              if (!newDir.existsSync()) {
-                newDir.createSync(recursive: true);
-              }
-              await copyDirectory(legacyDir, newDir);
-              await legacyDir.delete(recursive: true);
-            } catch (e, s) {
-              LogManager.addLog(LogLevel.error, "IO",
-                  "Failed to migrate OHOS downloads to public directory\n$e\n$s");
-            }
-          }
-        }
-        path = newPath;
-      } else {
-        final appPath = await getApplicationSupportDirectory();
-        path = "${appPath.path}/download";
-      }
+    if (_useDefaultPath) {
+      path = await _resolveDefaultPath();
+    } else if (appdata.settings[22] == "") {
+      path = await _resolveDefaultPath();
     } else {
       path = appdata.settings[22];
     }
@@ -150,16 +169,72 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
   }
 
+  ///解析默认下载目录（App 数据目录），OHOS 上会迁移旧版私有目录数据到公共目录。
+  Future<String> _resolveDefaultPath() async {
+    if (PlatformUtils.isOhos) {
+      final legacyAppPath = await getApplicationSupportDirectory();
+      final legacyPath = "${legacyAppPath.path}/download";
+      final newPath = await OhosDownloadBridge.ensureDownloadDir() ??
+          OhosPathProvider.sharedDownloadRoot;
+      if (legacyPath != newPath) {
+        final legacyDir = Directory(legacyPath);
+        final newDir = Directory(newPath);
+        final newDirIsEmpty = !newDir.existsSync() || newDir.listSync().isEmpty;
+        if (legacyDir.existsSync() && newDirIsEmpty) {
+          try {
+            if (!newDir.existsSync()) {
+              newDir.createSync(recursive: true);
+            }
+            await copyDirectory(legacyDir, newDir);
+            await legacyDir.delete(recursive: true);
+          } catch (e, s) {
+            LogManager.addLog(LogLevel.error, "IO",
+                "Failed to migrate OHOS downloads to public directory\n$e\n$s");
+          }
+        }
+      }
+      return newPath;
+    }
+    final appPath = await getApplicationSupportDirectory();
+    return "${appPath.path}/download";
+  }
+
+  String _normalizePath(String value) {
+    var normalized = value.trim().replaceAll('\\', '/');
+    while (normalized.length > 1 && normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    try {
+      normalized = Directory(normalized).absolute.path.replaceAll('\\', '/');
+    } catch (_) {
+      // 保留字符串规范化结果
+    }
+    while (normalized.length > 1 && normalized.endsWith('/')) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    return normalized;
+  }
+
   ///更换下载目录
   Future<String> updatePath(String newPath, {bool transform = true}) async {
+    final appPath = await getApplicationSupportDirectory();
+    final defaultPath = PlatformUtils.isOhos
+        ? (await OhosDownloadBridge.ensureDownloadDir() ??
+            OhosPathProvider.sharedDownloadRoot)
+        : "${appPath.path}${pathSep}download";
+    final targetPath = newPath.isEmpty ? defaultPath : newPath;
     if (transform) {
       var source = Directory(path!);
-      final appPath = await getApplicationSupportDirectory();
-      final defaultPath = PlatformUtils.isOhos
-          ? (await OhosDownloadBridge.ensureDownloadDir() ??
-              OhosPathProvider.sharedDownloadRoot)
-          : "${appPath.path}${pathSep}download";
-      var destination = Directory(newPath.isEmpty ? defaultPath : newPath);
+      var destination = Directory(targetPath);
+      // 同路径规范化保护：source 与 destination 为同一目录时不做任何复制/删除。
+      if (_normalizePath(source.path) == _normalizePath(destination.path)) {
+        _useDefaultPath = false;
+        _runInit = false;
+        _resetDownloadDb();
+        downloading.clear();
+        await init();
+        return "ok";
+      }
       try {
         await copyDirectory(source, destination);
         for (var i in source.listSync()) {
@@ -170,6 +245,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       }
     }
 
+    _useDefaultPath = false;
     _runInit = false;
     _resetDownloadDb();
     downloading.clear();
@@ -193,7 +269,17 @@ class DownloadManager with _DownloadDb implements Listenable {
       } catch (e, s) {
         LogManager.addLog(LogLevel.error, "IO",
             "Failed to read downloaded information\n$e\n$s");
-        file.deleteSync();
+        // 备份损坏的队列文件，避免静默丢弃用户数据。
+        try {
+          var backup = File("$path${pathSep}newDownload.json.corrupt");
+          if (backup.existsSync()) {
+            backup.deleteSync();
+          }
+          file.renameSync(backup.path);
+        } catch (renameError) {
+          LogManager.addLog(LogLevel.error, "IO",
+              "Failed to backup corrupted download queue\n$renameError");
+        }
         await _saveInfo();
       }
     }
@@ -279,16 +365,41 @@ class DownloadManager with _DownloadDb implements Listenable {
     await _initDb();
   }
 
+  /// 串行写队列，确保 newDownload.json 不会被并发写坏。
+  static Future<void> _saveInfoChain = Future<void>.value();
+
   ///储存当前的下载队列信息, 每完成一张图片的下载调用一次
-  Future<void> _saveInfo() async {
+  Future<void> _saveInfo() {
     notifyListeners();
+    final next = _saveInfoChain.then((_) => _writeInfoFile());
+    // 队列本身不因单次写失败而中断
+    _saveInfoChain = next.catchError((_) {});
+    return next;
+  }
+
+  Future<void> _writeInfoFile() async {
     var data = <String, dynamic>{};
     data["downloading"] = <Map<String, dynamic>>[];
     for (var item in downloading) {
       data["downloading"].add(item.toMap());
     }
-    var file = File("$path${pathSep}newDownload.json");
-    await file.writeAsString(const JsonEncoder().convert(data));
+    final dir = Directory(path!);
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final file = File("$path${pathSep}newDownload.json");
+    final temp = File("$path${pathSep}newDownload.json.tmp");
+    try {
+      await temp.writeAsString(const JsonEncoder().convert(data), flush: true);
+      await temp.rename(file.path);
+    } catch (e, s) {
+      LogManager.addLog(LogLevel.error, "IO",
+          "Failed to save download queue\n$e\n$s");
+      try {
+        if (await temp.exists()) await temp.delete();
+      } catch (_) {}
+      rethrow;
+    }
   }
 
   /// move comic to first
@@ -482,7 +593,9 @@ class DownloadManager with _DownloadDb implements Listenable {
     final fileName = _downloadedFileName[key];
     if (fileName != null) {
       final cached = File(downloadPath + fileName);
-      if (await cached.exists()) return cached;
+      if (await cached.exists() && await _isUsablePageFile(cached)) {
+        return cached;
+      }
       _downloadedFileName.remove(key);
     }
     File? found;
@@ -490,6 +603,12 @@ class DownloadManager with _DownloadDb implements Listenable {
       if (file is! File) continue;
       final page = int.tryParse(file.name.split('.').first);
       if (page == null) continue;
+      if (!await _isUsablePageFile(file)) {
+        if (_downloadedFileName[(id, ep, page)] == file.name) {
+          _downloadedFileName.remove((id, ep, page));
+        }
+        continue;
+      }
       if (page == index) found = file;
       if (_downloadedFileName.length >= 2000) {
         _downloadedFileName.remove(_downloadedFileName.keys.first);
@@ -498,6 +617,15 @@ class DownloadManager with _DownloadDb implements Listenable {
     }
     if (found == null) throw Exception('File not found');
     return found;
+  }
+
+  ///下载中断可能遗留 0 字节坏文件，读取时自动跳过。
+  static Future<bool> _isUsablePageFile(File file) async {
+    try {
+      return await file.length() > 0;
+    } catch (_) {
+      return false;
+    }
   }
 
   static final _downloadedFileName = <(String, int, int), String>{};
@@ -716,8 +844,7 @@ class _LegacyScriptDownloading extends DownloadingItem {
       throw StateError('Cover download did not complete');
     }
     final bytes = result.data ?? await result.getFile().readAsBytes();
-    await file.create(recursive: true);
-    await file.writeAsBytes(bytes);
+    await writeDownloadedImage(file, bytes);
   }
 
   @override

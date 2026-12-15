@@ -21,6 +21,22 @@ enum SourceHealthState {
   unhealthy,
 }
 
+/// 按需深度业务检查的维度：连通 / 列表或搜索 / 详情 / 首图。
+enum SourceCheckDimension {
+  connectivity,
+  listOrSearch,
+  detail,
+  image,
+}
+
+/// 单个深度检查维度的结果状态。
+enum SourceCheckItemState {
+  pass,
+  warnChallenge,
+  fail,
+  untested,
+}
+
 /// 单个漫画源的最新体检结果，供漫画源管理页展示红绿灯与延迟。
 class SourceHealthStatus {
   const SourceHealthStatus({
@@ -30,6 +46,7 @@ class SourceHealthStatus {
     this.latencyMs,
     this.message = '',
     this.checkedAt,
+    this.checks = const {},
   });
 
   final String sourceKey;
@@ -38,6 +55,7 @@ class SourceHealthStatus {
   final int? latencyMs;
   final String message;
   final DateTime? checkedAt;
+  final Map<SourceCheckDimension, SourceCheckItemState> checks;
 }
 
 /// 一次自动巡检或手动体检的汇总报告。
@@ -82,6 +100,9 @@ class SourceHealthManager {
   /// JM 按需抢跑冷却（同一会话 30 分钟内无需重复测速）。
   static const Duration jmOnDemandCooldown = Duration(minutes: 30);
 
+  /// 持久化的 JM 优选结果有效期（30 分钟）。
+  static const Duration jmCacheValidity = Duration(minutes: 30);
+
   /// 禁漫历史保底候选 API 域名池（按裸连直连优先探测）。
   static const List<String> fallbackJmApiDomains = [
     'www.cdntwice.org',
@@ -118,6 +139,8 @@ class SourceHealthManager {
   bool jmUseDirect = true;
   final Set<String> _knownJmApiHosts = Set<String>.from(fallbackJmApiDomains);
   DateTime? _lastJmCheckAt;
+  int? _jmCheckedAtMs;
+  String? _jmProxyFingerprint;
   int _lastJmProxyEpoch = -1;
   Future<SourceHealthStatus>? _jmInFlight;
 
@@ -190,6 +213,43 @@ class SourceHealthManager {
           if (ts != null) {
             _lastAutoCheckAt = DateTime.fromMillisecondsSinceEpoch(ts);
           }
+          final checkedMs = decoded['checkedAtMs'] as int?;
+          if (checkedMs != null) {
+            final checkedAt =
+                DateTime.fromMillisecondsSinceEpoch(checkedMs);
+            final valid =
+                DateTime.now().difference(checkedAt) <= jmCacheValidity;
+            if (valid) {
+              _lastJmCheckAt = checkedAt;
+              _jmCheckedAtMs = checkedMs;
+              final preferredApi =
+                  decoded['preferredJmApiDomain'] as String?;
+              if (preferredApi != null && preferredApi.isNotEmpty) {
+                preferredJmApiDomain = preferredApi;
+                _knownJmApiHosts.add(preferredApi.toLowerCase());
+              }
+              final healthy = decoded['healthyJmApiDomains'];
+              if (healthy is List) {
+                final hosts = healthy
+                    .map((e) => e.toString().trim().toLowerCase())
+                    .where((e) => e.isNotEmpty)
+                    .toList();
+                healthyJmApiDomains = hosts;
+                _knownJmApiHosts.addAll(hosts);
+              }
+              final preferredImg =
+                  decoded['preferredJmImageHost'] as String?;
+              if (preferredImg != null && preferredImg.isNotEmpty) {
+                preferredJmImageHost = preferredImg;
+              }
+              jmUseDirect = decoded['jmUseDirect'] as bool? ?? true;
+              _jmProxyFingerprint =
+                  decoded['proxyFingerprint'] as String?;
+              _lastJmProxyEpoch = proxyEpoch;
+            } else {
+              _jmCheckedAtMs = null;
+            }
+          }
         }
       }
     } catch (_) {}
@@ -214,9 +274,23 @@ class SourceHealthManager {
         'autoUpdateScripts': autoUpdateScripts,
         'autoSwitchShunt': autoSwitchShunt,
         'lastAutoCheckMs': _lastAutoCheckAt?.millisecondsSinceEpoch,
+        'preferredJmApiDomain': preferredJmApiDomain,
+        'healthyJmApiDomains': healthyJmApiDomains,
+        'preferredJmImageHost': preferredJmImageHost,
+        'jmUseDirect': jmUseDirect,
+        'proxyFingerprint': _jmProxyFingerprint ?? _currentProxyFingerprint(),
+        'checkedAtMs': _jmCheckedAtMs,
       };
       _stateFile.writeAsStringSync(jsonEncode(payload));
     } catch (_) {}
+  }
+
+  /// 当前代理配置指纹，用于判断持久化的 JM 优选结果是否仍然适用。
+  String _currentProxyFingerprint() {
+    final overrides = proxyHttpOverrides;
+    final proxyStr = overrides?.proxyStr ?? '';
+    final user = overrides?.parsed?.username ?? '';
+    return '${proxyStr.isEmpty ? 'direct' : proxyStr}|$user';
   }
 
   /// App 冷启动后延迟 2 秒调用，满足 6 小时冷却时在后台静默运行。
@@ -248,8 +322,11 @@ class SourceHealthManager {
   /// 1. 优先用纯直连拉取官方最新动态域名池并与保底池合并并发抢跑（省梯子流量、避脏 IP 503）；
   /// 2. 若直连全挂且当前配置了代理，自动切代理通道再抢跑兜底；
   /// 3. 严格同步 `jmUseDirect`，保证测速通道与 JsEngine 实际访问通道 100% 一致。
-  Future<SourceHealthStatus> ensureJmReadyOnDemand({bool force = false}) {
-    final proxyChanged = _lastJmProxyEpoch != proxyEpoch;
+  Future<SourceHealthStatus> ensureJmReadyOnDemand({bool force = false}) async {
+    await _loadPrefs();
+    final proxyChanged = _lastJmProxyEpoch != proxyEpoch ||
+        (_jmProxyFingerprint != null &&
+            _jmProxyFingerprint != _currentProxyFingerprint());
     if (!force &&
         !proxyChanged &&
         preferredJmApiDomain != null &&
@@ -259,7 +336,7 @@ class SourceHealthManager {
       if (cached != null &&
           (cached.state == SourceHealthState.healthy ||
               cached.state == SourceHealthState.autoFixed)) {
-        return Future.value(cached);
+        return cached;
       }
     }
     if (_jmInFlight != null) {
@@ -305,7 +382,10 @@ class SourceHealthManager {
     }
 
     _lastJmCheckAt = DateTime.now();
+    _jmCheckedAtMs = _lastJmCheckAt!.millisecondsSinceEpoch;
+    _jmProxyFingerprint = _currentProxyFingerprint();
     _lastJmProxyEpoch = proxyEpoch;
+    _persistStateSync();
     final failMsg = hasActiveProxy
         ? '禁漫直连和当前代理线路都连不上，请检查网络或更换代理节点后重试。'
         : '禁漫当前所有直连线路都连不上，请检查手机网络或稍后再试。';
@@ -343,6 +423,30 @@ class SourceHealthManager {
     }
     preferredJmApiDomain = next;
     return next;
+  }
+
+  /// 当某条禁漫图床 CDN 临时抽风时，立即轮换到下一条可用图床域名并返回。
+  String? rotateJmImageHostOnFailure(String failedHost) {
+    final cleanFailed = failedHost.trim().toLowerCase();
+    final pool = <String>[
+      for (final h in jmImageHosts)
+        if (h.toLowerCase() != cleanFailed) h,
+    ];
+    if (pool.isEmpty) return null;
+    final next = pool.first;
+    preferredJmImageHost = next;
+    _persistStateSync();
+    return next;
+  }
+
+  /// 立即失效 JM 优选缓存（域名/图床/通道），下次进入禁漫时重新测速选优。
+  void invalidateJmCache() {
+    _lastJmCheckAt = null;
+    _jmCheckedAtMs = null;
+    _jmProxyFingerprint = null;
+    _lastJmProxyEpoch = -1;
+    _jmInFlight = null;
+    _persistStateSync();
   }
 
   Future<
@@ -465,6 +569,8 @@ class SourceHealthManager {
     healthyJmApiDomains = selection.healthyDomains;
     jmUseDirect = useDirect;
     _lastJmCheckAt = DateTime.now();
+    _jmCheckedAtMs = _lastJmCheckAt!.millisecondsSinceEpoch;
+    _jmProxyFingerprint = _currentProxyFingerprint();
     _lastJmProxyEpoch = proxyEpoch;
 
     String? imgNote;
@@ -488,6 +594,8 @@ class SourceHealthManager {
       }
       await jmSource.saveData();
     }
+
+    _persistStateSync();
 
     final modeLabel = useDirect ? '直连已选优' : '代理已选优';
     final detail =
@@ -846,6 +954,186 @@ class SourceHealthManager {
     );
   }
 
+  /// 按需深度业务检查（仅手动触发）：依次探测连通 / 列表或搜索 / 详情 / 首图并填充 `checks`。
+  Future<SourceHealthStatus> runDeepBusinessCheck(String sourceKey) async {
+    await _loadPrefs();
+    final source = ComicSource.find(sourceKey);
+    final sourceName = source?.name ?? sourceKey;
+    final now = DateTime.now();
+    final checks = <SourceCheckDimension, SourceCheckItemState>{
+      for (final d in SourceCheckDimension.values) d: SourceCheckItemState.untested,
+    };
+    int? latencyMs;
+    String message = '';
+
+    final targets = _deepCheckTargetsForSource(sourceKey, source);
+
+    final connectivityUrl = targets[SourceCheckDimension.connectivity];
+    if (connectivityUrl != null) {
+      final probe = await probeEndpointLatency(
+        connectivityUrl,
+        acceptClientErrorAsReachable: true,
+      );
+      latencyMs = probe.latencyMs;
+      if (probe.ok) {
+        checks[SourceCheckDimension.connectivity] = SourceCheckItemState.pass;
+      } else if (const {401, 403, 503}.contains(probe.statusCode)) {
+        checks[SourceCheckDimension.connectivity] =
+            SourceCheckItemState.warnChallenge;
+        message = '站点返回 HTTP ${probe.statusCode}，请检查登录或稍后重试';
+      } else {
+        checks[SourceCheckDimension.connectivity] = SourceCheckItemState.fail;
+        message = formatFriendlyNetworkError(
+          probe.reason,
+          statusCode: probe.statusCode,
+          sourceName: sourceName,
+        );
+      }
+    }
+
+    for (final dimension in const [
+      SourceCheckDimension.listOrSearch,
+      SourceCheckDimension.detail,
+      SourceCheckDimension.image,
+    ]) {
+      final url = targets[dimension];
+      if (url == null) continue;
+      final probe = await probeEndpointLatency(
+        url,
+        acceptClientErrorAsReachable: true,
+      );
+      if (probe.ok) {
+        checks[dimension] = SourceCheckItemState.pass;
+      } else if (const {401, 403, 503}.contains(probe.statusCode)) {
+        checks[dimension] = SourceCheckItemState.warnChallenge;
+      } else {
+        checks[dimension] = SourceCheckItemState.fail;
+      }
+    }
+
+    final hasFail = checks.values.contains(SourceCheckItemState.fail);
+    final hasChallenge =
+        checks.values.contains(SourceCheckItemState.warnChallenge);
+    final hasPass = checks.values.contains(SourceCheckItemState.pass);
+    final state = hasFail
+        ? SourceHealthState.unhealthy
+        : hasChallenge
+            ? SourceHealthState.unknown
+            : hasPass
+                ? SourceHealthState.healthy
+                : SourceHealthState.unknown;
+    if (message.isEmpty) {
+      message = hasFail
+          ? '深度业务检查未通过，请检查网络或稍后重试。'
+          : hasChallenge
+              ? '站点返回安全验证，请完成验证或稍后重试。'
+              : hasPass
+                  ? '深度业务检查通过'
+                  : '深度业务检查完成';
+    }
+
+    final status = SourceHealthStatus(
+      sourceKey: sourceKey,
+      sourceName: sourceName,
+      state: state,
+      latencyMs: latencyMs,
+      message: message,
+      checkedAt: now,
+      checks: Map.unmodifiable(checks),
+    );
+    _updateSingleStatus(sourceKey, status);
+    return status;
+  }
+
+  Map<SourceCheckDimension, String?> _deepCheckTargetsForSource(
+    String key,
+    ComicSource? source,
+  ) {
+    final targets = <SourceCheckDimension, String?>{
+      for (final d in SourceCheckDimension.values) d: null,
+    };
+    if (key == 'jm') {
+      final api = (preferredJmApiDomain != null &&
+              preferredJmApiDomain!.isNotEmpty)
+          ? preferredJmApiDomain!
+          : (_knownJmApiHosts.isNotEmpty
+              ? _knownJmApiHosts.first
+              : fallbackJmApiDomains.first);
+      final img = (preferredJmImageHost != null &&
+              preferredJmImageHost!.isNotEmpty)
+          ? preferredJmImageHost!
+          : jmImageHosts.first;
+      targets[SourceCheckDimension.connectivity] = 'https://$api/setting';
+      targets[SourceCheckDimension.listOrSearch] =
+          'https://$api/promote?page=0';
+      targets[SourceCheckDimension.detail] = 'https://$api/album?id=1';
+      targets[SourceCheckDimension.image] = 'https://$img/';
+      return targets;
+    }
+    if (key == 'htmanga' || key == 'wnacg') {
+      final settings =
+          (source?.data['settings'] is Map) ? source!.data['settings'] as Map : {};
+      final domain =
+          (settings['domain']?.toString() ?? 'https://www.wn01.cc').trim();
+      for (final d in SourceCheckDimension.values) {
+        targets[d] = domain;
+      }
+      return targets;
+    }
+    final base = _defaultProbeUrlForSource(key);
+    if (base == null) return targets;
+    switch (key) {
+      case 'ehentai':
+        targets[SourceCheckDimension.connectivity] = 'https://e-hentai.org/';
+        targets[SourceCheckDimension.listOrSearch] =
+            'https://e-hentai.org/?page=0';
+        targets[SourceCheckDimension.detail] = 'https://e-hentai.org/g/1/';
+        targets[SourceCheckDimension.image] = 'https://ehgt.org/';
+        break;
+      case 'nhentai':
+        targets[SourceCheckDimension.connectivity] = 'https://nhentai.net/';
+        targets[SourceCheckDimension.listOrSearch] =
+            'https://nhentai.net/?page=1';
+        targets[SourceCheckDimension.detail] = 'https://nhentai.net/g/1/';
+        targets[SourceCheckDimension.image] = 'https://i.nhentai.net/';
+        break;
+      case 'picacg':
+        targets[SourceCheckDimension.connectivity] =
+            'https://picaapi.picacomic.com/categories';
+        targets[SourceCheckDimension.listOrSearch] =
+            'https://picaapi.picacomic.com/comics?page=1';
+        targets[SourceCheckDimension.detail] =
+            'https://picaapi.picacomic.com/comics/1';
+        targets[SourceCheckDimension.image] =
+            'https://storage1.picacomic.com/';
+        break;
+      case 'copy_manga':
+        targets[SourceCheckDimension.connectivity] =
+            'https://api.mangacopy.com/api/v3/system/network2';
+        targets[SourceCheckDimension.listOrSearch] =
+            'https://api.mangacopy.com/api/v3/search/comic?limit=1';
+        targets[SourceCheckDimension.detail] =
+            'https://api.mangacopy.com/api/v3/comic/1';
+        targets[SourceCheckDimension.image] =
+            'https://hi77-overseas.mangafuna.xyz/';
+        break;
+      case 'hitomi':
+        targets[SourceCheckDimension.connectivity] = 'https://hitomi.la/';
+        targets[SourceCheckDimension.listOrSearch] =
+            'https://hitomi.la/search.html?query=test';
+        targets[SourceCheckDimension.detail] =
+            'https://hitomi.la/galleries/1.html';
+        targets[SourceCheckDimension.image] = 'https://i.hitomi.la/';
+        break;
+      default:
+        for (final d in SourceCheckDimension.values) {
+          targets[d] = base;
+        }
+        break;
+    }
+    return targets;
+  }
+
   Future<List<String>> _fetchHtmangaCandidateDomains() async {
     try {
       final resp = await logDio().get<String>(
@@ -1148,9 +1436,66 @@ Future<void> replaceSourceScript(
   try {
     await candidate.writeAsString(text, flush: true);
     await validate(await candidate.readAsString());
+    if (await target.exists()) {
+      // 覆盖前保留 1 份备份（统一存放在专用备份目录，避免污染脚本目录本身）。
+      try {
+        final backup = _sourceScriptBackupFile(target);
+        await backup.writeAsString(await target.readAsString(), flush: true);
+      } catch (_) {}
+    }
     await candidate.rename(target.path);
   } finally {
     if (await candidate.exists()) await candidate.delete();
     await stage.delete();
+  }
+}
+
+/// 计算某个脚本对应的唯一备份文件（放在数据目录/临时目录的专用备份子目录，保留 1 份）。
+File _sourceScriptBackupFile(File target) {
+  final key = md5.convert(utf8.encode(target.absolute.path)).toString();
+  String baseDir;
+  try {
+    baseDir = '${App.dataPath}/source_script_backups';
+  } catch (_) {
+    baseDir = '${Directory.systemTemp.path}/pica_source_script_backups';
+  }
+  final dir = Directory(baseDir);
+  if (!dir.existsSync()) dir.createSync(recursive: true);
+  return File('${dir.path}/$key.bak');
+}
+
+/// 是否存在可回滚的脚本备份。
+bool hasSourceScriptBackup(String filePath) {
+  try {
+    return _sourceScriptBackupFile(File(filePath)).existsSync();
+  } catch (_) {
+    return false;
+  }
+}
+
+/// 用备份恢复目标脚本；备份不存在或恢复失败时返回 false。
+Future<bool> rollbackSourceScript(String filePath) async {
+  final File backup;
+  try {
+    backup = _sourceScriptBackupFile(File(filePath));
+  } catch (_) {
+    return false;
+  }
+  if (!await backup.exists()) return false;
+  try {
+    final content = await backup.readAsString();
+    final target = File(filePath);
+    final stage = await target.parent.createTemp('source-rollback-');
+    final candidate = File('${stage.path}/candidate');
+    try {
+      await candidate.writeAsString(content, flush: true);
+      await candidate.rename(target.path);
+    } finally {
+      if (await candidate.exists()) await candidate.delete();
+      await stage.delete();
+    }
+    return true;
+  } catch (_) {
+    return false;
   }
 }

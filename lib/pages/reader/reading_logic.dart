@@ -71,6 +71,52 @@ class ComicReadingPageLogic extends StateController {
 
   List<bool> requestedLoadingItems = [];
 
+  /// 预取请求记录的滑动窗口半径：超出当前页窗口的远页标记会被清理，避免集合只增不减。
+  static const int _requestedLoadingWindowRadius = 24;
+
+  /// 低内存压力状态的短期截止时间。
+  DateTime? _memoryPressureUntil;
+
+  /// 当前是否处于短期内存压力窗口内（预取应暂停/收缩）。
+  bool get memoryPressureActive {
+    final until = _memoryPressureUntil;
+    if (until == null) return false;
+    if (DateTime.now().isAfter(until)) {
+      _memoryPressureUntil = null;
+      return false;
+    }
+    return true;
+  }
+
+  /// 标记短期内存压力并收缩预取窗口。
+  void _onMemoryPressure() {
+    _memoryPressureUntil = DateTime.now().add(const Duration(seconds: 15));
+    _trimRequestedLoadingItems(forceFarCleanup: true);
+    // 通知非当前可见的驻留动图立即释放原生纹理，仅保当前可见主图。
+    final current = animatedViewportNotifier.value;
+    if (current.playingPages.isNotEmpty) {
+      final visibleOnly = AnimatedViewportWindow(
+        playingPages: current.playingPages,
+        residentPages: current.playingPages,
+      );
+      if (animatedViewportNotifier.value != visibleOnly) {
+        animatedViewportNotifier.value = visibleOnly;
+      }
+    }
+  }
+
+  /// 清理远页预取请求标记，[forceFarCleanup] 为 true 时窗口半径收紧为 0。
+  void _trimRequestedLoadingItems({bool forceFarCleanup = false}) {
+    if (requestedLoadingItems.isEmpty) return;
+    final center = (index - 1).clamp(0, requestedLoadingItems.length - 1);
+    final radius = forceFarCleanup ? 0 : _requestedLoadingWindowRadius;
+    for (int i = 0; i < requestedLoadingItems.length; i++) {
+      if (requestedLoadingItems[i] && (i - center).abs() > radius) {
+        requestedLoadingItems[i] = false;
+      }
+    }
+  }
+
   bool haveUsedInitialPage = false;
 
   /// 切换到上一章后, 章节加载完成时跳转到该章末尾
@@ -108,22 +154,65 @@ class ComicReadingPageLogic extends StateController {
   /// 双页模式下是否在第一页时显示单页
   bool get singlePageForFirstScreen => appdata.implicitData[1] == '1';
 
+  /// 条漫连续模式下首可见项的对齐比例（ItemPosition.itemLeadingEdge），
+  /// 用于精确恢复页内滚动位置与退出时写回历史。
+  double scrollAlignment = 0.0;
+
+  /// 是否处于双页（含反向双页）阅读模式。
+  static bool get _isTwoPageSetting =>
+      appdata.settings[9] == "5" || appdata.settings[9] == "6";
+
+  /// 1 基页码 -> 双页 PageView 列表项下标（含前导/尾随空白页，间隔为 1）。
+  ///
+  /// 与 `_syncIndexFromPageController` / `jumpToPage` 保持严格互逆：
+  /// - 首页单图开启时：imgs [0] 独立一屏（下标 1），之后每屏 2 张；
+  /// - 否则：imgs [0,1] 同屏（下标 1），之后每屏 2 张；
+  /// - 尾部不足 2 张独占最后一屏，总下标为屏数 + 1。
+  static int twoPageViewIndexFor(int page, int totalPages, bool singleFirst) {
+    if (totalPages <= 0) return 1;
+    final p = page.clamp(1, totalPages);
+    final index = (p + 1) ~/ 2;
+    final maxIndex = twoPageScreenCount(totalPages, singleFirst);
+    return index.clamp(1, maxIndex);
+  }
+
+  /// 双页模式屏数（不含前导/尾随空白页）。
+  static int twoPageScreenCount(int totalPages, bool singleFirst) {
+    if (totalPages <= 0) return 1;
+    if (singleFirst) {
+      return 1 + (totalPages - 1 + 1) ~/ 2;
+    }
+    return (totalPages + 1) ~/ 2;
+  }
+
+  /// 双页 PageView 列表项下标 -> 该屏的首张 1 基页码。
+  static int twoPageFirstPageFor(int viewIndex, bool singleFirst) {
+    final i = viewIndex < 1 ? 1 : viewIndex;
+    if (singleFirst) {
+      return i == 1 ? 1 : (i - 1) * 2;
+    }
+    return i * 2 - 1;
+  }
+
   var focusNode = FocusNode();
 
   static int _getIndex(int initPage) {
-    if (appdata.settings[9] == "5" || appdata.settings[9] == "6") {
-      return initPage % 2 == 1 ? initPage : initPage - 1;
-    } else {
+    if (!_isTwoPageSetting) {
       return initPage;
     }
+    final single = appdata.implicitData[1] == '1';
+    return twoPageFirstPageFor(
+      twoPageViewIndexFor(initPage, initPage, single),
+      single,
+    );
   }
 
   static int _getPage(int initPage) {
-    if (appdata.settings[9] == "5" || appdata.settings[9] == "6") {
-      return (initPage + 2) ~/ 2;
-    } else {
+    if (!_isTwoPageSetting) {
       return initPage;
     }
+    final single = appdata.implicitData[1] == '1';
+    return twoPageViewIndexFor(initPage, initPage, single);
   }
 
   ComicReadingPageLogic(
@@ -135,10 +224,13 @@ class ComicReadingPageLogic extends StateController {
     _index = _getIndex(initialPage);
     order <= 0 ? order = 1 : order;
     _bindItemScrollListener();
+    ReaderMemoryPressureBus.instance.pressureTick
+        .addListener(_onMemoryPressure);
   }
 
   void _bindItemScrollListener() {
-    itemScrollListener.itemPositions.addListener(() {
+    _unbindItemScrollListener();
+    _itemScrollListenerCallback = () {
       if (itemScrollListener.itemPositions.value.isEmpty) {
         return;
       }
@@ -146,10 +238,40 @@ class ComicReadingPageLogic extends StateController {
           .clamp(1, urls.isEmpty ? 1 : urls.length);
       if (newIndex != index) {
         index = newIndex;
-        update(["ToolBar"]);
+        update(["ToolBar", "ReaderOverlay"]);
       }
+      // 记录首可见项的对齐比例，供条漫退出/切后台时精确恢复页内位置。
+      final firstPos = itemScrollListener.itemPositions.value
+          .where((p) => p.index >= 0 && p.index < urls.length)
+          .fold<ItemPosition?>(
+        null,
+        (prev, p) => prev == null || p.itemLeadingEdge < prev.itemLeadingEdge
+            ? p
+            : prev,
+      );
+      if (firstPos != null) {
+        final v = firstPos.itemLeadingEdge;
+        if (v.isFinite && v >= -10.0 && v <= 1.0) {
+          scrollAlignment = v;
+        }
+      }
+      _trimRequestedLoadingItems();
       syncAnimatedViewport();
-    });
+    };
+    itemScrollListener.itemPositions.addListener(_itemScrollListenerCallback!);
+  }
+
+  VoidCallback? _itemScrollListenerCallback;
+
+  /// 解绑旧的 itemScrollListener 监听，避免重建监听时旧回调泄漏。
+  void _unbindItemScrollListener() {
+    final callback = _itemScrollListenerCallback;
+    if (callback != null) {
+      try {
+        itemScrollListener.itemPositions.removeListener(callback);
+      } catch (_) {}
+      _itemScrollListenerCallback = null;
+    }
   }
 
   /// 根据当前阅读模式同步屏幕上真正可见的动图页码与紧邻待命窗口。
@@ -219,9 +341,8 @@ class ComicReadingPageLogic extends StateController {
       if (page <= 0) {
         return;
       }
-      newIndex = singlePageForFirstScreen
-          ? (page * 2 - 2).clamp(1, urls.length)
-          : page * 2 - 1;
+      newIndex = twoPageFirstPageFor(page, singlePageForFirstScreen)
+          .clamp(1, urls.length);
     } else {
       if (page <= 0 || page > urls.length) {
         return;
@@ -239,11 +360,16 @@ class ComicReadingPageLogic extends StateController {
 
   bool isLoading = true;
 
+  /// 并发加载代际令牌：每次触发重新加载自增，用于丢弃过期的异步加载结果。
+  int loadToken = 0;
+
   ///旋转方向: null-跟随系统, false-竖向, true-横向
   bool? rotation;
 
   ///当前的页面, 0和最后一个为空白页, 用于进行章节跳转
   late int _index;
+
+  bool isDisposed = false;
 
   ///当前的页面, 0和最后一个为空白页, 用于进行章节跳转
   int get index => _index;
@@ -259,7 +385,7 @@ class ComicReadingPageLogic extends StateController {
       element(value);
     }
     updateHistory();
-    update(["ToolBar"]);
+    update(["ToolBar", "ReaderOverlay"]);
   }
 
   final _indexChangeCallbacks = <void Function(int)>[];
@@ -305,13 +431,16 @@ class ComicReadingPageLogic extends StateController {
   void reload() {
     index = 1;
     isOnChapterCommentsPage = false;
-    pageController = _createPageController(1);
+    replacePageController(1);
     isLoading = true;
     requestedLoadingItems = [];
     update();
   }
 
   void change() {
+    if (!isLoading) {
+      loadToken++;
+    }
     isLoading = !isLoading;
     update();
   }
@@ -484,14 +613,18 @@ class ComicReadingPageLogic extends StateController {
     } else if (!readingMethod.isTwoPage) {
       pageController.jumpToPage(i);
     } else {
-      var page = singlePageForFirstScreen ? i ~/ 2 + 1 : (i + 1) ~/ 2;
+      final page = twoPageViewIndexFor(
+        i,
+        urls.isEmpty ? i : urls.length,
+        singlePageForFirstScreen,
+      );
       pageController.jumpToPage(page);
     }
     if (index != i) {
       index = i;
     }
     if (updateWidget) {
-      update(["ToolBar"]);
+      update(["ToolBar", "ReaderOverlay"]);
     }
   }
 
@@ -543,6 +676,12 @@ class ComicReadingPageLogic extends StateController {
     });
   }
 
+  /// 公开的 PageController 替换入口：正确定位到 [initialPage] 对应页并释放旧控制器，
+  /// 避免任何地方直接覆写未 dispose 的 [PageController] 造成泄漏。
+  void replacePageController(int initialPage) {
+    _replacePageController(_getPage(initialPage <= 0 ? 1 : initialPage));
+  }
+
   void _replaceScrollController() {
     final old = scrollController;
     scrollController = ScrollController(keepScrollOffset: true);
@@ -555,8 +694,18 @@ class ComicReadingPageLogic extends StateController {
 
   /// 退出阅读器时统一释放控制器与焦点资源，防止长时阅读累积内存泄漏。
   void disposeResources() {
+    isDisposed = true;
     runningAutoPageTurning = false;
+    ReaderMemoryPressureBus.instance.pressureTick
+        .removeListener(_onMemoryPressure);
+    _unbindItemScrollListener();
+    try {
+      animatedViewportNotifier.dispose();
+    } catch (_) {}
     clearPhotoViewControllers();
+    imageStates.clear();
+    _indexChangeCallbacks.clear();
+    requestedLoadingItems = [];
     try {
       pageController.dispose();
     } catch (_) {}
@@ -645,6 +794,7 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void refresh_() {
+    _unbindItemScrollListener();
     _replacePageController(1);
     itemScrollController = ItemScrollController();
     itemScrollListener = ItemPositionsListener.create();

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:pica_comic/foundation/app.dart';
@@ -17,6 +18,31 @@ export 'foundation/def.dart';
 String get pathSep => Platform.pathSeparator;
 
 var downloadManager = DownloadManager();
+
+/// 阅读器高频设置下标常量，避免在各处硬编码索引。
+class ReaderSettingKeys {
+  static const int flipPageWithClick = 0;
+  static const int showButtonsInReader = 4;
+  static const int useVolumeKeyChangePage = 7;
+  static const int readingMethod = 9;
+  static const int keepScreenOn = 14;
+  static const int reduceBrightnessInDarkMode = 18;
+  static const int preloadPageCount = 28;
+  static const int autoPageTurnInterval = 33;
+  static const int tapPageTurnRange = 40;
+  static const int imageBoxFit = 41;
+  static const int limitImageWidth = 43;
+  static const int doubleTapZoom = 49;
+  static const int reverseTapPageTurn = 70;
+  static const int fixedScreenOrientation = 76;
+  static const int showChapterComments = 92;
+  static const int alwaysShowStatusBar = 95;
+  static const int showClockAndBattery = 98;
+  static const int showChapterCommentsAtEnd = 99;
+  static const int verticalAlignMode = 113;
+  static const int tapBothSidesNextPage = 114;
+  static const int tapPageTurnAnimation = 115;
+}
 
 class Appdata {
   static String normalizeDownloadSort(String value) {
@@ -759,16 +785,57 @@ class Appdata {
     }
   }
 
-  Future<void> updateSettings([bool syncData = true]) async {
-    var settingsFile = File("${App.dataPath}/settings");
+  /// 设置写盘串行队列：合并短时间内的连续写盘请求，避免并发写同一文件。
+  Future<void> _settingsWriteQueue = Future<void>.value();
+  Timer? _settingsWriteDebounce;
+  bool _settingsWritePending = false;
+  bool _settingsWriteSyncData = false;
 
-    await settingsFile.writeAsString(jsonEncode(settings));
-    await _writeTranslationMap(
-        'image_translation_settings.json', translationSettings);
-
-    if (syncData) {
-      Webdav.scheduleAutoUpload();
+  /// 立即把防抖队列中挂起的设置写入磁盘。
+  Future<void> flushPendingSettingsWrite() async {
+    _settingsWriteDebounce?.cancel();
+    _settingsWriteDebounce = null;
+    if (!_settingsWritePending) {
+      return _settingsWriteQueue;
     }
+    final syncData = _settingsWriteSyncData;
+    _settingsWritePending = false;
+    _settingsWriteSyncData = false;
+    _enqueueSettingsWrite(syncData);
+    return _settingsWriteQueue;
+  }
+
+  void _enqueueSettingsWrite(bool syncData) {
+    _settingsWriteQueue = _settingsWriteQueue.then((_) async {
+      try {
+        final settingsFile = File("${App.dataPath}/settings");
+        await settingsFile.writeAsString(jsonEncode(settings));
+        await _writeTranslationMap(
+            'image_translation_settings.json', translationSettings);
+        if (syncData) {
+          Webdav.scheduleAutoUpload();
+        }
+      } catch (e) {
+        LogManager.addLog(LogLevel.error, 'Appdata.updateSettings',
+            'Failed to write settings: $e');
+      }
+    });
+  }
+
+  Future<void> updateSettings([bool syncData = true]) async {
+    _settingsWriteSyncData = _settingsWriteSyncData || syncData;
+    _settingsWritePending = true;
+    _settingsWriteDebounce?.cancel();
+    _settingsWriteDebounce = Timer(const Duration(milliseconds: 200), () {
+      _settingsWriteDebounce = null;
+      if (!_settingsWritePending) {
+        return;
+      }
+      final sync = _settingsWriteSyncData;
+      _settingsWritePending = false;
+      _settingsWriteSyncData = false;
+      _enqueueSettingsWrite(sync);
+    });
   }
 
   Future<void> writeFirstUse() async {
@@ -781,6 +848,7 @@ class Appdata {
   Future<void> writeData([bool sync = true]) async {
     await writeImplicitData();
     await updateSettings(sync);
+    await flushPendingSettingsWrite();
     if (!App.isAndroid) {
       var s = await SharedPreferences.getInstance();
       await s.setStringList("firstUse", firstUse);
@@ -1029,21 +1097,88 @@ class Appdata {
     _saveComicSpecificSettings();
   }
 
-  /// 获取阅读设置，如果 comicId 不为 null 且启用了漫画特定设置，则返回漫画特定值，否则返回全局设置
+  /// 安全读取全局设置，长度不足时自动补齐，避免旧配置越界。
+  String _readGlobalSetting(int index, {String fill = "0"}) {
+    final list = settings;
+    while (list.length <= index) {
+      list.add(fill);
+    }
+    return list[index];
+  }
+
+  /// 安全写入全局设置，长度不足时自动补齐，避免旧配置越界。
+  void _writeGlobalSetting(int index, String value, {String fill = "0"}) {
+    final list = settings;
+    while (list.length <= index) {
+      list.add(fill);
+    }
+    list[index] = value;
+  }
+
+  /// 漫画源级覆盖在 `_comicSpecificSettings` 中使用的键名。
+  static String _sourceOverrideKey(String sourceKey) => "@$sourceKey";
+
+  /// 获取生效中的阅读设置，严格按「单本 → 漫画源 → 全局」依次回退。
+  String getEffectiveReaderSetting(
+      String? comicId, String? sourceKey, int index) {
+    final hasComic = comicId != null && comicId.isNotEmpty;
+    final hasSource = sourceKey != null && sourceKey.isNotEmpty;
+    if (hasComic &&
+        hasSource &&
+        isComicSpecificSettingsEnabled(comicId, sourceKey)) {
+      final value =
+          _comicSpecificSettings["$comicId@$sourceKey"]?[index.toString()];
+      if (value != null) {
+        return value.toString();
+      }
+    }
+    if (hasSource) {
+      final sourceEntry = _comicSpecificSettings[_sourceOverrideKey(sourceKey)];
+      final value = sourceEntry?[index.toString()];
+      if (value != null) {
+        return value.toString();
+      }
+    }
+    return _readGlobalSetting(index);
+  }
+
+  /// 获取阅读设置，与 [getEffectiveReaderSetting] 共享实现，兼容旧调用方。
   String getReaderSetting(
       String? comicId, String? sourceKey, int settingIndex) {
-    if (comicId == null || sourceKey == null) {
-      return settings[settingIndex];
+    return getEffectiveReaderSetting(comicId, sourceKey, settingIndex);
+  }
+
+  /// 写入生效中的阅读设置：
+  /// 传入 comicId 时仅写单本覆盖，不覆写全局；否则传入 sourceKey 时写源级覆盖；
+  /// 两者都为空时才写入全局设置。
+  void setEffectiveReaderSetting({
+    String? comicId,
+    String? sourceKey,
+    required int index,
+    required String value,
+  }) {
+    final hasComic = comicId != null && comicId.isNotEmpty;
+    final hasSource = sourceKey != null && sourceKey.isNotEmpty;
+    if (hasComic) {
+      final key = "$comicId@${sourceKey ?? ''}";
+      final existed = _comicSpecificSettings.containsKey(key);
+      final entry = _comicSpecificSettings.putIfAbsent(key, () => {});
+      if (!existed && entry["enabled"] == null) {
+        // 直接写入单本覆盖时同步启用单本设置，避免写入后无法被读取到
+        entry["enabled"] = true;
+      }
+      entry[index.toString()] = value;
+      _saveComicSpecificSettings();
+      return;
     }
-    if (!isComicSpecificSettingsEnabled(comicId, sourceKey)) {
-      return settings[settingIndex];
+    if (hasSource) {
+      final key = _sourceOverrideKey(sourceKey);
+      final entry = _comicSpecificSettings.putIfAbsent(key, () => {});
+      entry[index.toString()] = value;
+      _saveComicSpecificSettings();
+      return;
     }
-    var key = "$comicId@$sourceKey";
-    var value = _comicSpecificSettings[key]?[settingIndex.toString()];
-    if (value == null) {
-      return settings[settingIndex];
-    }
-    return value.toString();
+    _writeGlobalSetting(index, value);
   }
 
   /// 设置阅读设置，如果 comicId 不为 null 且启用了漫画特定设置，则保存到漫画特定设置，否则保存到全局设置
@@ -1052,12 +1187,14 @@ class Appdata {
     if (comicId != null &&
         sourceKey != null &&
         isComicSpecificSettingsEnabled(comicId, sourceKey)) {
-      var key = "$comicId@$sourceKey";
-      _comicSpecificSettings.putIfAbsent(key, () => {});
-      _comicSpecificSettings[key]![settingIndex.toString()] = value;
-      _saveComicSpecificSettings();
+      setEffectiveReaderSetting(
+        comicId: comicId,
+        sourceKey: sourceKey,
+        index: settingIndex,
+        value: value,
+      );
     } else {
-      settings[settingIndex] = value;
+      _writeGlobalSetting(settingIndex, value);
     }
   }
 
@@ -1140,9 +1277,17 @@ class _Settings {
   }
 
   /// 0/1 (Continuous mode/Paging mode)
-  int get comicsListDisplayType => int.parse(appdata.settings[25]);
+  int get comicsListDisplayType {
+    while (appdata.settings.length <= 25) {
+      appdata.settings.add("0");
+    }
+    return int.tryParse(appdata.settings[25]) ?? 0;
+  }
 
   set comicsListDisplayType(int value) {
+    while (appdata.settings.length <= 25) {
+      appdata.settings.add("0");
+    }
     appdata.settings[25] = value.toString();
   }
 
@@ -1346,6 +1491,171 @@ class _Settings {
       appdata.settings.add("0");
     }
     appdata.settings[104] = value ? "1" : "0";
+  }
+
+  /// 高刷新率策略，如 auto / 60 / 90 / 120
+  String get refreshRateMode {
+    while (appdata.settings.length <= 38) {
+      appdata.settings.add("0");
+    }
+    return appdata.settings[38];
+  }
+
+  set refreshRateMode(String v) {
+    while (appdata.settings.length <= 38) {
+      appdata.settings.add("0");
+    }
+    appdata.settings[38] = v;
+  }
+
+  /// 液态玻璃底部导航栏
+  bool get liquidGlassEnabled {
+    while (appdata.settings.length <= 103) {
+      appdata.settings.add("0");
+    }
+    return appdata.settings[103] == "1";
+  }
+
+  set liquidGlassEnabled(bool v) {
+    while (appdata.settings.length <= 103) {
+      appdata.settings.add("0");
+    }
+    appdata.settings[103] = v ? "1" : "0";
+  }
+
+  /// Fluent UI
+  bool get fluentUiEnabled {
+    while (appdata.settings.length <= 91) {
+      appdata.settings.add("0");
+    }
+    return appdata.settings[91] == "1";
+  }
+
+  set fluentUiEnabled(bool v) {
+    while (appdata.settings.length <= 91) {
+      appdata.settings.add("0");
+    }
+    appdata.settings[91] = v ? "1" : "0";
+  }
+
+  /// 漫画块显示模式，格式为 "显示类型,缩放比例"
+  String get comicDisplayMode {
+    while (appdata.settings.length <= 44) {
+      appdata.settings.add("0,1.0");
+    }
+    return appdata.settings[44];
+  }
+
+  set comicDisplayMode(String v) {
+    while (appdata.settings.length <= 44) {
+      appdata.settings.add("0,1.0");
+    }
+    appdata.settings[44] = v;
+  }
+
+  /// 漫画块显示收藏状态
+  bool get showTileFavoriteBadge {
+    while (appdata.settings.length <= 72) {
+      appdata.settings.add("0");
+    }
+    return appdata.settings[72] == "1";
+  }
+
+  set showTileFavoriteBadge(bool v) {
+    while (appdata.settings.length <= 72) {
+      appdata.settings.add("0");
+    }
+    appdata.settings[72] = v ? "1" : "0";
+  }
+
+  /// 漫画块显示阅读位置
+  bool get showTileHistoryBadge {
+    while (appdata.settings.length <= 73) {
+      appdata.settings.add("0");
+    }
+    return appdata.settings[73] == "1";
+  }
+
+  set showTileHistoryBadge(bool v) {
+    while (appdata.settings.length <= 73) {
+      appdata.settings.add("0");
+    }
+    appdata.settings[73] = v ? "1" : "0";
+  }
+
+  /// 已下载页面排序模式，如 "00"
+  String get downloadSort {
+    while (appdata.settings.length <= 26) {
+      appdata.settings.add("00");
+    }
+    return Appdata.normalizeDownloadSort(appdata.settings[26]);
+  }
+
+  set downloadSort(String v) {
+    while (appdata.settings.length <= 26) {
+      appdata.settings.add("00");
+    }
+    appdata.settings[26] = Appdata.normalizeDownloadSort(v);
+  }
+
+  /// 下载目录，为空表示使用 App 数据目录
+  String get downloadPath {
+    while (appdata.settings.length <= 22) {
+      appdata.settings.add("");
+    }
+    return appdata.settings[22];
+  }
+
+  set downloadPath(String v) {
+    while (appdata.settings.length <= 22) {
+      appdata.settings.add("");
+    }
+    appdata.settings[22] = v;
+  }
+
+  /// 代理设置，"0" 表示使用系统代理
+  String get proxy {
+    while (appdata.settings.length <= 8) {
+      appdata.settings.add("0");
+    }
+    return appdata.settings[8];
+  }
+
+  set proxy(String v) {
+    while (appdata.settings.length <= 8) {
+      appdata.settings.add("0");
+    }
+    appdata.settings[8] = v;
+  }
+
+  /// 自动添加语言筛选
+  String get autoLanguageFilter {
+    while (appdata.settings.length <= 69) {
+      appdata.settings.add("0");
+    }
+    return appdata.settings[69];
+  }
+
+  set autoLanguageFilter(String v) {
+    while (appdata.settings.length <= 69) {
+      appdata.settings.add("0");
+    }
+    appdata.settings[69] = v;
+  }
+
+  /// 需要生物识别
+  bool get biometricAuthEnabled {
+    while (appdata.settings.length <= 13) {
+      appdata.settings.add("0");
+    }
+    return appdata.settings[13] == "1";
+  }
+
+  set biometricAuthEnabled(bool v) {
+    while (appdata.settings.length <= 13) {
+      appdata.settings.add("0");
+    }
+    appdata.settings[13] = v ? "1" : "0";
   }
 }
 

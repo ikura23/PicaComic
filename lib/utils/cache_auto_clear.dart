@@ -1,12 +1,19 @@
-import 'package:pica_comic/foundation/app.dart';
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/local_archive_service.dart';
 
 /// 清除长期未使用的缓存
 Future<void> _autoClearCache(String cachePath) async {
   final cutoff = DateTime.now().subtract(const Duration(days: 7));
-  for (final bucket in ['imageCache', 'cachedNetwork', 'local_archive_pages']) {
+  for (final bucket in [
+    'imageCache',
+    'cachedNetwork',
+    'local_archive_pages',
+    'local_archive_covers',
+  ]) {
     final dir = Directory('$cachePath${Platform.pathSeparator}$bucket');
     try {
       if (!await dir.exists()) continue;
@@ -25,6 +32,17 @@ Future<void> _autoClearCache(String cachePath) async {
     } on FileSystemException {
       continue;
     }
+  }
+
+  // 接入 ArchiveCacheManager：清理残留 .part 临时文件并按容量上限做 LRU 淘汰。
+  try {
+    final manager = ArchiveCacheManager(
+      pagesDir: '$cachePath${Platform.pathSeparator}local_archive_pages',
+      coversDir: '$cachePath${Platform.pathSeparator}local_archive_covers',
+    );
+    await manager.cleanup();
+  } catch (_) {
+    // 缓存目录不可访问时不影响启动流程。
   }
 }
 

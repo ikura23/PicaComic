@@ -647,24 +647,15 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
                 accent: badge,
                 coverPath: comic.coverPath,
                 onTap: () => _showComicActions(context, comic),
+                // 纯封面规范（Q186A）：封面保持干净无遮挡，网格视图通过长按触发操作菜单
+                onLongPress: () => _showGridComicMenu(context, comic),
                 topRight: PopupMenuButton<String>(
                   padding: EdgeInsets.zero,
                   iconSize: 18,
-                  icon: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: _showList
-                          ? Colors.transparent
-                          : Colors.black.withValues(alpha: 0.45),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      Icons.more_horiz_rounded,
-                      size: 18,
-                      color: _showList
-                          ? Theme.of(context).colorScheme.onSurfaceVariant
-                          : Colors.white,
-                    ),
+                  icon: Icon(
+                    Icons.more_horiz_rounded,
+                    size: 18,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                   onSelected: (value) {
                     if (value == "open") {
@@ -1103,8 +1094,7 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
   }
 
   Future<String?> _copyToLocalAddComicFolder(String sourcePath) async {
-    final targetRoot =
-        "${App.dataPath}${Platform.pathSeparator}local_add_comic";
+    final targetRoot = _managedLocalRoot;
     final rootDir = Directory(targetRoot);
     if (!rootDir.existsSync()) {
       rootDir.createSync(recursive: true);
@@ -1184,17 +1174,22 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
   }
 
   Future<void> _removeFolderEntry(LocalComicFolderEntry folder) async {
+    // 仅托管在 `${App.dataPath}/local_add_comic/` 内的副本才允许删除磁盘文件，
+    // 外部本地目录永远只从书库列表移除记录。
     final isManagedCopy = _controller.isManagedCopyPath(folder.path);
+    final displayName = stripLeadingNumericId(folder.name);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) {
         return AlertDialog(
-          title: Text("移除文件夹".tl),
+          title: Text(isManagedCopy ? "删除托管副本".tl : "从书库移除（保留原文件）".tl),
           content: Text(
             isManagedCopy
-                ? '要移除“${stripLeadingNumericId(folder.name)}”吗？该文件夹是复制到本地存储目录中的副本，移除后将同时删除这些文件。'
-                    .tl
-                : '要从本地页面移除“${stripLeadingNumericId(folder.name)}”吗？不会删除磁盘上的文件。'.tl,
+                ? '“$displayName”是复制到应用本地目录（local_add_comic）中的托管副本，'
+                    '确认后将从书库移除并删除该副本文件夹。\n\n'
+                    '原始目录中的漫画文件不受影响。'
+                : '仅从书库列表移除，不会删除磁盘上的原始文件。\n\n'
+                    '“$displayName”的目录与其中的漫画原件会完整保留在磁盘上，之后可重新导入。',
           ),
           actions: [
             TextButton(
@@ -1203,7 +1198,7 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
             ),
             FilledButton(
               onPressed: () => Navigator.of(context).pop(true),
-              child: Text("删除".tl),
+              child: Text(isManagedCopy ? "删除托管副本".tl : "从书库移除".tl),
             ),
           ],
         );
@@ -1214,17 +1209,31 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
       return;
     }
 
+    // 先只解除书库中的目录记录（removeFolder 内部不触碰任何磁盘文件）
     await _controller.removeFolder(folder.id);
     if (isManagedCopy) {
-      // 删除复制到本地存储目录中的副本，避免残留孤儿文件
-      await Directory(folder.path).deleteIgnoreError(recursive: true);
+      // 仅托管副本走带路径越界校验的安全删除，拒绝越界路径
+      try {
+        await deleteManagedLocalCopy(
+          targetPath: folder.path,
+          managedRootPath: _managedLocalRoot,
+        );
+      } on StateError catch (e) {
+        if (mounted) {
+          _showMessage("已移除文件夹，但拒绝删除非托管路径：$e");
+        }
+      }
+    } else {
+      // 外部原始目录：仅清理本地书库记录，100% 不删除磁盘上的原文件
+      await removeLocalRecordOnly(folder.path);
+      await LocalComicMetadataStore.instance.removeUnderDirectory(folder.path);
     }
     if (_selectedShelfKey == "folder:${folder.id}") {
       _ensureSelectionIsValid();
     }
     if (mounted) {
       _showMessage(
-        isManagedCopy ? "已移除文件夹并删除本地副本".tl : "已移除文件夹".tl,
+        isManagedCopy ? "已移除文件夹并删除托管副本".tl : "已从书库移除（保留原文件）".tl,
       );
     }
   }
@@ -1283,6 +1292,56 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
       );
     } else {
       showSideBar(App.globalContext!, LocalComicInfoView(comic));
+    }
+  }
+
+  /// 网格视图长按操作菜单：封面不允许叠加任何控件，操作统一收进长按菜单。
+  Future<void> _showGridComicMenu(
+    BuildContext context,
+    LocalLibraryComic comic,
+  ) async {
+    final value = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (sheetCtx) {
+        final title = resolveLocalDisplayTitle(
+          comic.title,
+          comic.metadata ?? LocalComicMetadataStore.instance.getSync(comic.path),
+        );
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                dense: true,
+                title: Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
+                ),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.menu_book_outlined),
+                title: Text("开始阅读".tl),
+                onTap: () => Navigator.of(sheetCtx).pop("open"),
+              ),
+              ListTile(
+                leading: const Icon(Icons.info_outline_rounded),
+                title: const Text("详情 / 获取漫画信息"),
+                onTap: () => Navigator.of(sheetCtx).pop("info"),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+    if (value == "open") {
+      openLocalComicReader(comic);
+    } else if (value == "info") {
+      _showComicActions(context, comic);
     }
   }
 
@@ -1757,6 +1816,7 @@ class _LocalComicCard extends StatelessWidget {
     required this.onTap,
     this.coverPath,
     this.topRight,
+    this.onLongPress,
   });
 
   final bool showList;
@@ -1767,6 +1827,7 @@ class _LocalComicCard extends StatelessWidget {
   final String? coverPath;
   final VoidCallback onTap;
   final Widget? topRight;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -1886,6 +1947,7 @@ class _LocalComicCard extends StatelessWidget {
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Ink(
           decoration: BoxDecoration(
             color: cs.surfaceContainerLow,
@@ -1898,42 +1960,13 @@ class _LocalComicCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // 纯封面规范（Q186A）：封面区域只保留图片本身，不叠加来源标签与操作按钮
               Expanded(
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: ClipRRect(
-                        borderRadius: const BorderRadius.vertical(
-                          top: Radius.circular(11),
-                        ),
-                        child: _LocalComicCover(coverPath: coverPath),
-                      ),
-                    ),
-                    Positioned(
-                      left: 6,
-                      bottom: 6,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.58),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          accent,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (topRight != null)
-                      Positioned(top: 2, right: 2, child: topRight!),
-                  ],
+                child: ClipRRect(
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(11),
+                  ),
+                  child: _LocalComicCover(coverPath: coverPath),
                 ),
               ),
               Padding(
@@ -1941,26 +1974,64 @@ class _LocalComicCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      title.replaceAll("\n", " "),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 13,
-                        height: 1.25,
-                      ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            title.replaceAll("\n", " "),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                              height: 1.25,
+                            ),
+                          ),
+                        ),
+                        if (topRight != null) ...[
+                          const SizedBox(width: 2),
+                          topRight!,
+                        ],
+                      ],
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      subtitle.trim().isNotEmpty ? subtitle : meta,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: cs.onSurfaceVariant,
-                        fontSize: 11,
-                        height: 1.2,
-                      ),
+                    const SizedBox(height: 4),
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cs.primaryContainer.withValues(alpha: 0.75),
+                            borderRadius: BorderRadius.circular(5),
+                          ),
+                          child: Text(
+                            accent,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: cs.onPrimaryContainer,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 10,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            subtitle.trim().isNotEmpty ? subtitle : meta,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: cs.onSurfaceVariant,
+                              fontSize: 11,
+                              height: 1.2,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -3353,21 +3424,21 @@ class LocalLibraryController extends ChangeNotifier {
     return _normalizePath(a).toLowerCase() == _normalizePath(b).toLowerCase();
   }
 
-  /// 判断路径是否位于应用管理的本地副本目录（local_add_comic）之内。
-  /// 这些文件由"复制到本地存储目录"产生，移除文件夹时应一并删除。
+  /// 判断路径是否位于应用托管的本地副本目录（local_add_comic）之内。
+  ///
+  /// 统一复用 [isManagedLocalCopyPath] 的严格判定（含 `..` 穿越与符号链接逃逸防护），
+  /// 只有托管副本才允许删除磁盘文件，外部本地目录永不删除。
   bool isManagedCopyPath(String path) {
-    final root = _normalizePath(
-      "${App.dataPath}${Platform.pathSeparator}local_add_comic",
-    );
-    final normalized = _normalizePath(path);
-    if (normalized.length <= root.length + 1) {
-      return false;
-    }
-    return normalized.toLowerCase().startsWith(
-          "$root${Platform.pathSeparator}".toLowerCase(),
-        );
+    return isManagedLocalCopyPath(path, _managedLocalRoot);
   }
 }
+
+/// 应用托管本地副本根目录：`${App.dataPath}/local_add_comic`。
+///
+/// 所有删除磁盘文件的操作都必须以该目录为安全边界，配合
+/// [isManagedLocalCopyPath] / [deleteManagedLocalCopy] 做越界校验。
+String get _managedLocalRoot =>
+    "${App.dataPath}${Platform.pathSeparator}local_add_comic";
 
 String get _storePath =>
     "${App.dataPath}${Platform.pathSeparator}local_comic_folders.json";

@@ -146,8 +146,8 @@ class EhDownloadingItem extends DownloadingItem{
     }
     if (result == null) throw StateError('Cover download did not complete');
     final bytes = result.data ?? await result.getFile().readAsBytes();
-    await file.create(recursive: true);
-    await file.writeAsBytes(bytes);
+    // 使用原子写入并校验图片完整性，避免截断坏图落盘
+    await writeDownloadedImage(file, bytes);
   }
 
   int? _currentBytes;

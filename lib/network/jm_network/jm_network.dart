@@ -12,6 +12,7 @@ import 'package:html/parser.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/comic_source/built_in/jm.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/source_health_manager.dart';
 import 'package:pica_comic/network/cache_network.dart';
 import 'package:pica_comic/pages/pre_search_page.dart';
 import 'package:pointycastle/api.dart';
@@ -263,8 +264,37 @@ class JmNetwork {
 
     Completer<int?> completer = Completer();
     bool passed = false;
+    final candidates = <String>[];
+    final preferred =
+        SourceHealthManager.instance.preferredJmApiDomain?.trim();
+    if (preferred != null && preferred.isNotEmpty) {
+      candidates.add(preferred);
+    }
+    for (final domain in domains) {
+      if (domain.isNotEmpty && !candidates.contains(domain)) {
+        candidates.add(domain);
+      }
+    }
+    if (candidates.isEmpty) return null;
 
-    for (var domain in domains) {
+    final preferredHost = preferred?.toLowerCase();
+    var remaining = candidates.length;
+    void finish(int? index) {
+      if (!completer.isCompleted) {
+        completer.complete(index);
+      }
+    }
+    void reportFailure(String domain) {
+      // 仅当挂掉的是当前优选域名时才触发轮换，避免把优选域改成刚失败的候选。
+      if (preferredHost != null &&
+          preferredHost.isNotEmpty &&
+          domain.toLowerCase() == preferredHost) {
+        SourceHealthManager.instance.rotateJmApiDomainOnFailure(domain);
+      }
+    }
+
+    for (var index = 0; index < candidates.length; index++) {
+      final domain = candidates[index];
       () async {
         try {
           var res = await dio.post(
@@ -274,14 +304,24 @@ class JmNetwork {
 
           if (res.statusCode == 401 && !passed) {
             passed = true;
-            completer.complete(domains.indexOf(domain));
+            final originalIndex = domains.indexOf(domain);
+            finish(originalIndex >= 0 ? originalIndex : null);
+            return;
           }
+          reportFailure(domain);
         } catch (e) {
           if (kDebugMode) {
             LogManager.addLog(LogLevel.error, "Network", "$e");
           }
+          reportFailure(domain);
+        } finally {
+          remaining--;
+          if (remaining <= 0) {
+            // 所有候选都失败时也必须结束 Completer，避免永久挂起。
+            finish(null);
+          }
         }
-      } ();
+      }();
     }
 
     return completer.future;

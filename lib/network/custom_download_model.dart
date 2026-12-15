@@ -1,6 +1,4 @@
-import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show compute;
@@ -217,8 +215,8 @@ class CustomDownloadingItem extends DownloadingItem {
     }
     final bytes = result.data ?? await result.getFile().readAsBytes();
     if (file.existsSync()) return;
-    await file.create(recursive: true);
-    await file.writeAsBytes(bytes);
+    // 使用原子写入并校验图片完整性，避免截断坏图落盘
+    await writeDownloadedImage(file, bytes);
   }
 
   Future<void> getOneEp(int i, Map<int, List<String>> links) async {

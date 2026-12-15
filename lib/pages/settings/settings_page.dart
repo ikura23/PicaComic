@@ -7,7 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_displaymode/flutter_displaymode.dart';
+import 'package:pica_comic/foundation/display_refresh.dart';
 import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:path_provider/path_provider.dart';
@@ -2731,14 +2731,16 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
               title: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Text("高刷新率模式".tl),
+                  Text("刷新率策略".tl),
                   const SizedBox(
                     width: 2,
                   ),
                   InkWell(
                     borderRadius: const BorderRadius.all(Radius.circular(18)),
-                    onTap: () => showDialogMessage(context, "高刷新率模式".tl,
-                        "${"尝试强制设置高刷新率".tl}\n${"可能不起作用".tl}"),
+                    onTap: () => showDialogMessage(
+                        context,
+                        "刷新率策略".tl,
+                        "${"自动高刷：同分辨率下使用设备支持的最高刷新率".tl}\n${"锁 60Hz 省电：锁定 60Hz 以降低耗电".tl}"),
                     child: const Icon(
                       Icons.info_outline,
                       size: 18,
@@ -2746,27 +2748,38 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
                   )
                 ],
               ),
-              trailing: AdaptiveSwitch(
-                value: appdata.settings[38] == "1",
-                onChanged: (b) {
+              trailing: components.Select(
+                initialValue:
+                    normalizeRefreshRateMode(appdata.settings[38]) ==
+                            DisplayRefreshMode.lock60
+                        ? 1
+                        : 0,
+                values: [
+                  "自动高刷（默认）".tl,
+                  "锁 60Hz 省电".tl,
+                ],
+                onChange: (i) async {
+                  final nextMode = i == 1
+                      ? DisplayRefreshMode.lock60
+                      : DisplayRefreshMode.auto;
                   setState(() {
-                    appdata.settings[38] = b ? "1" : "0";
+                    while (appdata.settings.length <= 38) {
+                      appdata.settings.add("");
+                    }
+                    appdata.settings[38] = serializeRefreshRateMode(nextMode);
                   });
                   appdata.updateSettings();
-                  if (b) {
-                    try {
-                      FlutterDisplayMode.setHighRefreshRate();
-                    } catch (e) {
-                      // ignore
-                    }
-                  } else {
-                    try {
-                      FlutterDisplayMode.setLowRefreshRate();
-                    } catch (e) {
-                      // ignore
-                    }
+                  try {
+                    await DisplayRefreshController.instance.applyMode(nextMode);
+                  } catch (e) {
+                    LogManager.addLog(
+                      LogLevel.warning,
+                      "DisplayRefresh",
+                      "应用刷新率策略失败(${serializeRefreshRateMode(nextMode)}): $e",
+                    );
                   }
                 },
+                width: 160,
               ),
             )
         ],

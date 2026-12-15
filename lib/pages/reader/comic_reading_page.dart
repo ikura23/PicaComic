@@ -1,6 +1,7 @@
 library pica_reader;
 
 import 'dart:async';
+import 'package:pica_comic/foundation/reader_memory_budget.dart';
 import 'package:pica_comic/foundation/reader_prefetch.dart';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -282,6 +283,18 @@ class ComicReadingPage extends StatelessWidget {
       }
     }
     history.maxPage = logic.length;
+    // 条漫连续模式记录页内精确滚动对齐比例；其他模式或页码范围外时复位为 0。
+    if (logic.readingMethod == ReadingMethod.topToBottomContinuously &&
+        logic.urls.isNotEmpty &&
+        logic.index >= 1 &&
+        logic.index <= logic.urls.length) {
+      final alignment = logic.scrollAlignment;
+      history.scrollOffset = alignment.isFinite
+          ? alignment.clamp(-10.0, 1.0).toDouble()
+          : 0.0;
+    } else {
+      history.scrollOffset = 0.0;
+    }
     HistoryManager().saveReadHistory(history, updateMePage);
   }
 
@@ -377,8 +390,9 @@ class ComicReadingPage extends StatelessWidget {
       LocalFavoritesManager()
           .markAsRead(readingData.favoriteId, readingData.favoriteType);
       updateFollowUpdatesUI();
-      // 保存历史记录
+      // 保存历史记录并立即落盘，避免退出时丢失页内滚动位置。
       _updateHistory(logic, true);
+      unawaited(HistoryManager().flushPendingReadHistory());
       // 退出全屏
       if (logic.isFullScreen) {
         logic.fullscreen();
@@ -414,7 +428,22 @@ class ComicReadingPage extends StatelessWidget {
                 !logic.haveUsedInitialPage &&
                 initialPage != 0) {
               Future.microtask(() {
-                logic.jumpToPage(initialPage);
+                final savedAlignment = history.scrollOffset;
+                final savedPage = initialPage;
+                // 恢复页内精确位置：alignment 必须落在 (-10.0, 1.0] 内。
+                if (savedAlignment.isFinite &&
+                    savedAlignment > -10.0 &&
+                    savedAlignment <= 1.0 &&
+                    savedAlignment != 0.0 &&
+                    logic.itemScrollController.isAttached) {
+                  logic.scrollAlignment = savedAlignment;
+                  logic.itemScrollController.jumpTo(
+                    index: savedPage - 1,
+                    alignment: savedAlignment,
+                  );
+                } else {
+                  logic.jumpToPage(savedPage);
+                }
                 logic.haveUsedInitialPage = true;
               });
             }
@@ -654,8 +683,17 @@ class ComicReadingPage extends StatelessWidget {
   }
 
   void loadInfo(ComicReadingPageLogic logic) async {
+    if (!logic.isLoading) {
+      return;
+    }
+    final token = ++logic.loadToken;
+    logic.isLoading = false;
     logic.urls = [];
     var res = await readingData.loadEp(logic.order);
+    // 页面已销毁或已切章/重载时丢弃过期结果，避免对已 dispose 的控制器操作。
+    if (logic.isDisposed || token != logic.loadToken) {
+      return;
+    }
     if (res.error) {
       logic.errorMessage = res.errorMessage;
     } else {
@@ -668,7 +706,7 @@ class ComicReadingPage extends StatelessWidget {
       logic.jumpToLastPageOnChapterLoad = false;
       // 章节内容构建完成后再跳转到末尾
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (logic.urls.isEmpty) {
+        if (logic.isDisposed || logic.urls.isEmpty) {
           return;
         }
         logic.jumpToPage(logic.urls.length);
@@ -697,7 +735,7 @@ class ComicReadingPage extends StatelessWidget {
   Future<int?> selectImage() async {
     var logic = StateController.find<ComicReadingPageLogic>();
     var items = logic.itemScrollListener.itemPositions.value
-        .where((item) => item.index < logic.urls.length)
+        .where((item) => item.index >= 0 && item.index < logic.urls.length)
         .toList()
       ..sort((a, b) => a.index.compareTo(b.index));
     if (items.isEmpty) {
@@ -770,7 +808,7 @@ class ComicReadingPage extends StatelessWidget {
       return;
     }
     final visibleIndices = logic.itemScrollListener.itemPositions.value
-        .where((item) => item.index < logic.urls.length)
+        .where((item) => item.index >= 0 && item.index < logic.urls.length)
         .map((e) => e.index)
         .toList()
       ..sort();
@@ -1240,7 +1278,8 @@ class _ReaderImagePreviewTile extends StatelessWidget {
                   child: FutureBuilder<File>(
                     future: fileFuture,
                     builder: (context, snapshot) {
-                      if (snapshot.hasData && snapshot.data!.existsSync()) {
+                      // 不在 build 期做同步 IO：FileImage 解析/解码均异步进行，失败走 errorBuilder。
+                      if (snapshot.hasData) {
                         return Image.file(
                           snapshot.data!,
                           fit: BoxFit.cover,

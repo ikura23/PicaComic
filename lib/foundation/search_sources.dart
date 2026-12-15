@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:pica_comic/foundation/source_health_manager.dart';
 import 'package:pica_comic/network/res.dart';
 
 Future<Res<List<T>>> loadSearchSource<T>(
@@ -6,8 +9,20 @@ Future<Res<List<T>>> loadSearchSource<T>(
 }) async {
   try {
     return await load().timeout(timeout);
-  } catch (_) {
-    return Res<List<T>>.error('搜索失败，请重试');
+  } on TimeoutException catch (e) {
+    return Res<List<T>>.error(
+      formatFriendlyNetworkError(
+        e.toString(),
+        sourceName: '搜索',
+      ),
+    );
+  } catch (e) {
+    return Res<List<T>>.error(
+      formatFriendlyNetworkError(
+        e,
+        sourceName: '搜索',
+      ),
+    );
   }
 }
 

@@ -129,6 +129,229 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
     return '${st.sourceName} $reason';
   }
 
+  static const _checkDimensionLabels = <SourceCheckDimension, String>{
+    SourceCheckDimension.connectivity: '连通',
+    SourceCheckDimension.listOrSearch: '列表/搜索',
+    SourceCheckDimension.detail: '详情',
+    SourceCheckDimension.image: '首图',
+  };
+
+  Widget _buildCheckChip(
+    BuildContext context,
+    SourceCheckDimension dimension,
+    SourceCheckItemState state,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    final (label, color, icon) = switch (state) {
+      SourceCheckItemState.pass => ('通过', Colors.green, Icons.check_circle),
+      SourceCheckItemState.warnChallenge => (
+          '安全验证',
+          Colors.orange,
+          Icons.verified_user_outlined
+        ),
+      SourceCheckItemState.fail => ('失败', cs.error, Icons.cancel),
+      SourceCheckItemState.untested => (
+          '未测试',
+          cs.onSurfaceVariant,
+          Icons.remove_circle_outline
+        ),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 14, color: color),
+          const SizedBox(width: 4),
+          Text(
+            '${_checkDimensionLabels[dimension] ?? dimension.name} · $label',
+            style: TextStyle(
+              fontSize: 12,
+              color: color,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showSourceStatusDialog(SourceHealthStatus initial) async {
+    final mgr = SourceHealthManager.instance;
+    var current = initial;
+    var busy = false;
+    var rollbackBusy = false;
+
+    await showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            final cs = Theme.of(dialogContext).colorScheme;
+            final source = ComicSource.find(current.sourceKey);
+            final filePath = source?.filePath ?? '';
+            final canRollback = filePath.isNotEmpty &&
+                filePath != 'built-in' &&
+                hasSourceScriptBackup(filePath);
+            final checks = current.checks;
+            final dotColor = switch (current.state) {
+              SourceHealthState.healthy ||
+              SourceHealthState.autoFixed =>
+                Colors.green,
+              SourceHealthState.unhealthy => cs.error,
+              SourceHealthState.unknown => Colors.grey,
+            };
+            return ContentDialog(
+              title: '${current.sourceName} · 源状态检查'.tl,
+              content: SingleChildScrollView(
+                child: SizedBox(
+                  width: 340,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.circle, size: 10, color: dotColor),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              current.latencyMs != null
+                                  ? '${_shortHealthTag(current)} · 响应正常'
+                                  : _shortHealthTag(current),
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (current.checkedAt != null)
+                            Text(
+                              '${current.checkedAt!.hour.toString().padLeft(2, '0')}:${current.checkedAt!.minute.toString().padLeft(2, '0')}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: cs.onSurfaceVariant,
+                              ),
+                            ),
+                        ],
+                      ),
+                      if (current.message.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          current.message,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: cs.onSurfaceVariant,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      Text(
+                        '分项检查'.tl,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final d in SourceCheckDimension.values)
+                            _buildCheckChip(
+                              dialogContext,
+                              d,
+                              checks[d] ?? SourceCheckItemState.untested,
+                            ),
+                        ],
+                      ),
+                      if (busy || rollbackBusy) ...[
+                        const SizedBox(height: 12),
+                        const LinearProgressIndicator(minHeight: 2),
+                      ],
+                      const SizedBox(height: 16),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          FilledButton.tonalIcon(
+                            onPressed: busy || rollbackBusy
+                                ? null
+                                : () async {
+                                    setDialogState(() => busy = true);
+                                    try {
+                                      final st = await mgr
+                                          .runDeepBusinessCheck(
+                                              current.sourceKey);
+                                      current = st;
+                                    } catch (e) {
+                                      showToast(message: e.toString());
+                                    } finally {
+                                      if (dialogContext.mounted) {
+                                        setDialogState(() => busy = false);
+                                      }
+                                    }
+                                  },
+                            icon: const Icon(Icons.health_and_safety_outlined,
+                                size: 16),
+                            label: Text(busy ? '体检中'.tl : '深度体检'.tl),
+                          ),
+                          if (canRollback)
+                            OutlinedButton.icon(
+                              onPressed: busy || rollbackBusy
+                                  ? null
+                                  : () async {
+                                      setDialogState(() => rollbackBusy = true);
+                                      final ok = await rollbackSourceScript(
+                                          filePath);
+                                      if (ok) {
+                                        await ComicSource.reload();
+                                        MyApp.updater?.call();
+                                        StateController.findOrNull(
+                                                tag: "me_page_sources")
+                                            ?.update();
+                                        if (mounted) setState(() {});
+                                      }
+                                      if (dialogContext.mounted) {
+                                        setDialogState(
+                                            () => rollbackBusy = false);
+                                      }
+                                      showToast(
+                                        message: ok
+                                            ? '已回退到上一版本'.tl
+                                            : '回退失败'.tl,
+                                      );
+                                    },
+                              icon: const Icon(Icons.undo, size: 16),
+                              label: Text(
+                                  rollbackBusy ? '回退中'.tl : '回退上一版本'.tl),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                Button.filled(
+                  onPressed: () => Navigator.of(dialogContext).pop(),
+                  child: Text('关闭'.tl),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   Widget _buildSourceHealthSliver(BuildContext context) {
     final mgr = SourceHealthManager.instance;
     return SliverToBoxAdapter(
@@ -232,12 +455,8 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
                                   _shortHealthTag(st),
                                   style: const TextStyle(fontSize: 12),
                                 ),
-                                onPressed: st.message.isNotEmpty
-                                    ? () => showToast(
-                                          message:
-                                              '${st.sourceName}：${st.message}',
-                                        )
-                                    : null,
+                                onPressed: () =>
+                                    _showSourceStatusDialog(st),
                               );
                             }).toList(),
                           ),
@@ -323,8 +542,19 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
           options: Options(responseType: ResponseType.plain));
       if (cancel) return;
       controller.close();
-      await ComicSourceParser().parse(res.data!, source.filePath);
-      await File(source.filePath).writeAsString(res.data!);
+      final scriptText = res.data;
+      if (scriptText == null || scriptText.trim().length < 20) {
+        showToast(message: "下载到的脚本内容无效".tl);
+        return;
+      }
+      final target = File(source.filePath);
+      await replaceSourceScript(target, scriptText, (candidate) async {
+        await ComicSourceParser().parse(
+          candidate,
+          source.filePath,
+          expectedKey: source.key,
+        );
+      });
     } catch (e) {
       if (cancel) return;
       showToast(message: e.toString());
@@ -578,7 +808,7 @@ class _CheckUpdatesButtonState extends State<_CheckUpdatesButton> {
         var shouldUpdate = ComicSource.updates.keys.toList();
         for (var key in shouldUpdate) {
           var source = ComicSource.find(key)!;
-          _ComicSourceSettingsState.update(source);
+          await _ComicSourceSettingsState.update(source);
         }
       } catch (e) {
         showToast(message: e.toString());
@@ -2635,17 +2865,6 @@ class _SliverComicSourceState extends State<_SliverComicSource> {
           // Get current value or use default
           var currentValue = readSetting() ?? defaultValue;
 
-          // Find display text for current value
-          String currentText = currentValue?.toString() ?? '';
-          for (var option in options) {
-            if (option is Map && option['value'] == currentValue) {
-              currentText = option['text']?.toString() ??
-                  option['value']?.toString() ??
-                  currentValue.toString();
-              break;
-            }
-          }
-
           // Build option values and texts
           List<String> optionValues = [];
           List<String> optionTexts = [];
@@ -2833,62 +3052,142 @@ class _EditFilePage extends StatefulWidget {
 
 class __EditFilePageState extends State<_EditFilePage> {
   var current = '';
+  var _original = '';
+  bool _saving = false;
+  bool _allowPop = false;
 
   @override
   void initState() {
     super.initState();
     current = File(widget.path).readAsStringSync();
+    _original = current;
   }
 
   @override
   void dispose() {
-    File(widget.path).writeAsStringSync(current);
     widget.onExit();
     super.dispose();
   }
 
+  /// 校验并原子写回脚本；校验失败时保留原文件不动并返回 false。
+  Future<bool> _validateAndSave() async {
+    final source = ComicSource.sources
+        .firstWhereOrNull((e) => e.filePath == widget.path);
+    try {
+      await replaceSourceScript(
+        File(widget.path),
+        current,
+        (candidate) async {
+          await ComicSourceParser().parse(
+            candidate,
+            widget.path,
+            expectedKey: source?.key,
+          );
+        },
+      );
+      return true;
+    } catch (e) {
+      showToast(message: '脚本校验失败，已保留原文件：$e'.tl);
+      return false;
+    }
+  }
+
+  Future<void> _saveAndExit() async {
+    if (_saving) return;
+    _saving = true;
+    try {
+      if (current != _original) {
+        final ok = await _validateAndSave();
+        if (!ok) {
+          _saving = false;
+          return;
+        }
+        _original = current;
+      }
+      await ComicSource.reload();
+      MyApp.updater?.call();
+      StateController.findOrNull(tag: "me_page_sources")?.update();
+      if (mounted) {
+        _allowPop = true;
+        Navigator.pop(context);
+      }
+    } finally {
+      _saving = false;
+    }
+  }
+
+  Future<void> _handleExitRequest() async {
+    if (_saving) return;
+    if (current == _original) {
+      _allowPop = true;
+      if (mounted) Navigator.pop(context);
+      return;
+    }
+    _saving = true;
+    final ok = await _validateAndSave();
+    _saving = false;
+    if (!ok) return;
+    _original = current;
+    await ComicSource.reload();
+    MyApp.updater?.call();
+    StateController.findOrNull(tag: "me_page_sources")?.update();
+    if (mounted) {
+      _allowPop = true;
+      Navigator.pop(context);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text("编辑"),
-        actions: [
-          IconButton(
-            onPressed: () async {
-              // Save and reload configs
-              await ComicSource.reload();
-              MyApp.updater?.call();
-              StateController.findOrNull(tag: "me_page_sources")?.update();
-              if (context.mounted) {
-                Navigator.pop(context);
-              }
-            },
-            icon: const Icon(Icons.save),
-            tooltip: "保存并重新加载配置",
+    return PopScope(
+      canPop: _allowPop,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleExitRequest();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text("编辑"),
+          leading: IconButton(
+            icon: const Icon(Icons.arrow_back),
+            onPressed: _handleExitRequest,
           ),
-        ],
-      ),
-      body: Column(
-        children: [
-          Container(
-              height: 0.6, color: Theme.of(context).colorScheme.outlineVariant),
-          Expanded(
-            child: TextField(
-              controller: TextEditingController(text: current),
-              onChanged: (value) => current = value,
-              maxLines: null,
-              expands: true,
-              decoration: const InputDecoration(
-                border: InputBorder.none,
-                contentPadding: EdgeInsets.all(16),
-              ),
-              style: const TextStyle(
-                fontFamily: 'monospace',
-                fontSize: 14,
+          actions: [
+            IconButton(
+              onPressed: _saving ? null : _saveAndExit,
+              icon: _saving
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.save),
+              tooltip: "保存并重新加载配置",
+            ),
+          ],
+        ),
+        body: Column(
+          children: [
+            Container(
+                height: 0.6,
+                color: Theme.of(context).colorScheme.outlineVariant),
+            Expanded(
+              child: TextField(
+                controller: TextEditingController(text: current),
+                onChanged: (value) => current = value,
+                maxLines: null,
+                expands: true,
+                decoration: const InputDecoration(
+                  border: InputBorder.none,
+                  contentPadding: EdgeInsets.all(16),
+                ),
+                style: const TextStyle(
+                  fontFamily: 'monospace',
+                  fontSize: 14,
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

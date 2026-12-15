@@ -54,7 +54,9 @@ class ScrollManager {
 
   /// handle pointer move event
   void addOffset(Offset value) {
-    if (logic.photoViewController.scale == 1) {
+    final controller = logic.photoViewController;
+    final scale = controller.scale ?? 1.0;
+    if ((scale - 1.0).abs() < 0.01) {
       // 未放大时列表自身负责滚动, 到达章节边界后继续拖动则直接切章。
       if (value.dy < 0 && logic.isAtChapterEnd) {
         logic.jumpToNextChapter();
@@ -66,15 +68,35 @@ class ScrollManager {
     if (moveOffset != null) {
       moveOffset = moveOffset! + value;
     }
-    if (logic.scrollController.offset !=
-            logic.scrollController.position.maxScrollExtent &&
-        logic.scrollController.offset !=
-            logic.scrollController.position.minScrollExtent) {
-      value = Offset(value.dx, 0);
+    final scroll = logic.scrollController;
+    var adjusted = value;
+    if (scroll.hasClients) {
+      final pos = scroll.position;
+      final offset = pos.pixels;
+      final maxExtent = pos.maxScrollExtent;
+      final minExtent = pos.minScrollExtent;
+      // 列表可滚动时由列表消费纵向位移；放大后仅在列表到达边界时做纵向微调，
+      // 并按剩余可滚动距离钳制，避免在边界处继续拖动导致图片飞出屏幕。
+      final canScrollList = maxExtent > minExtent;
+      if (!canScrollList) {
+        adjusted = Offset(value.dx, 0);
+      } else if (value.dy > 0) {
+        final remaining = (offset - minExtent).clamp(0.0, double.infinity);
+        final dy = value.dy > remaining ? remaining : 0.0;
+        adjusted = Offset(value.dx, dy);
+      } else if (value.dy < 0) {
+        final remaining = (maxExtent - offset).clamp(0.0, double.infinity);
+        final dy = -value.dy > remaining ? -remaining : 0.0;
+        adjusted = Offset(value.dx, dy);
+      } else {
+        adjusted = Offset(value.dx, 0);
+      }
     }
-    logic.photoViewController
-        .updateMultiple(position: logic.photoViewController.position + value);
-    return;
+    final next = controller.position + adjusted;
+    if (!next.dx.isFinite || !next.dy.isFinite) {
+      return;
+    }
+    controller.updateMultiple(position: next);
   }
 }
 
@@ -100,10 +122,30 @@ class TapController {
 
   static void Function(PointerUpEvent event)? onTapUpReplacement;
 
-  static int fingers = 0;
+  /// 当前活跃触点集合。用集合而非计数，根治多指/系统手势中断导致
+  /// pointer cancel 漏发时 `fingers` 计数漂移、`noScroll` 永久卡死的问题。
+  static final Set<int> _activePointers = <int>{};
+
+  /// 当前按下的活跃触点数。
+  static int get fingers => _activePointers.length;
+
+  /// 兜底复位所有触点状态（退出阅读器/手势异常中断时调用）。
+  static void resetPointers() {
+    _activePointers.clear();
+  }
+
+  /// 仅供单测注入活跃触点。
+  static void debugMarkPointerDown(int pointer) {
+    _activePointers.add(pointer);
+  }
+
+  /// 仅供单测注入触点抬起/取消。
+  static void debugMarkPointerUp(int pointer) {
+    _activePointers.remove(pointer);
+  }
 
   static void onTapCancel(PointerCancelEvent event) {
-    fingers--;
+    _activePointers.remove(event.pointer);
   }
 
   static void onTapDown(PointerDownEvent event) {
@@ -111,7 +153,7 @@ class TapController {
       handleSecondaryTapUp(event);
       return;
     }
-    fingers++;
+    _activePointers.add(event.pointer);
     if (ignoreNextTap) {
       ignoreNextTap = false;
       return;
@@ -176,7 +218,7 @@ class TapController {
     _tapOffset = null;
     _doubleClickRecognizer = null;
     onTapUpReplacement = null;
-    fingers = 0;
+    _activePointers.clear();
     ignoreNextTap = false;
   }
 
@@ -209,7 +251,7 @@ class TapController {
   }
 
   static void onTapUp(PointerUpEvent detail) async {
-    fingers = fingers > 0 ? fingers - 1 : 0;
+    _activePointers.remove(detail.pointer);
     _longPressTimer?.cancel();
     _longPressTimer = null;
     if (onTapUpReplacement != null) {
@@ -223,7 +265,7 @@ class TapController {
     _tapDownPointer = null;
 
     if (appdata.settings[9] == "4") {
-      logic.scrollManager!.tapUp(detail);
+      logic.scrollManager?.tapUp(detail);
     }
 
     if (_tapOffset != null) {

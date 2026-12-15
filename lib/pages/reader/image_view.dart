@@ -80,6 +80,12 @@ extension ImageExt on ComicReadingPage {
           precacheComicImage(logic, context, index + 1, target);
 
           ImageProvider image = createImageProvider(type, logic, index, target);
+          final media = MediaQuery.of(context);
+          image = applyStaticDecodeWidthLimit(
+            image,
+            logicalWidth: imageWidth,
+            devicePixelRatio: media.devicePixelRatio,
+          );
           return Center(
             child: ComicImage(
               filterQuality: FilterQuality.medium,
@@ -134,6 +140,11 @@ extension ImageExt on ComicReadingPage {
               );
             }
             imageProvider = createImageProvider(type, logic, index - 1, target);
+            imageProvider = applyStaticDecodeWidthLimit(
+              imageProvider,
+              logicalWidth: MediaQuery.of(context).size.width,
+              devicePixelRatio: MediaQuery.of(context).devicePixelRatio,
+            );
           } else {
             return PhotoViewGalleryPageOptions.customChild(
               scaleStateController: PhotoViewScaleStateController(),
@@ -176,7 +187,7 @@ extension ImageExt on ComicReadingPage {
             controller: logic.photoViewControllers[index],
             initialScale: 1.0,
             minScale: 1.0,
-            maxScale: 2.5,
+            maxScale: 3.0,
             heroAttributes:
                 PhotoViewHeroAttributes(tag: "$index/${logic.urls.length}"),
             child: Padding(
@@ -273,7 +284,8 @@ extension ImageExt on ComicReadingPage {
             logic.index = i;
             logic.isOnChapterCommentsPage =
                 showCommentsAtEnd && i == logic.urls.length + 1;
-            logic.update();
+            // 120Hz 热点：页码变化只需局部刷新工具栏与浮层，避免整卡重建。
+            logic.update(["ToolBar", "ReaderOverlay"]);
           }
         },
       );
@@ -289,7 +301,11 @@ extension ImageExt on ComicReadingPage {
 
       return ComicImage(
         key: ValueKey(imageIndex),
-        image: createImageProvider(type, logic, imageIndex, target),
+        image: applyStaticDecodeWidthLimit(
+          createImageProvider(type, logic, imageIndex, target),
+          logicalWidth: MediaQuery.of(context).size.width / 2,
+          devicePixelRatio: MediaQuery.of(context).devicePixelRatio,
+        ),
         fit: fit,
         alignment: alignment,
         viewportWindow: logic.animatedViewportNotifier,
@@ -354,6 +370,9 @@ extension ImageExt on ComicReadingPage {
 
           return PhotoViewGalleryPageOptions.customChild(
             controller: logic.photoViewControllers[index],
+            minScale: 1.0,
+            maxScale: 3.0,
+            initialScale: 1.0,
             child: Row(
               children: [
                 Expanded(
@@ -390,10 +409,11 @@ extension ImageExt on ComicReadingPage {
             }
             logic.jumpToNextChapter();
           } else {
-            logic.index = logic.singlePageForFirstScreen
-                ? (i * 2 - 2).clamp(1, logic.urls.length)
-                : i * 2 - 1;
-            logic.update();
+            logic.index = ComicReadingPageLogic.twoPageFirstPageFor(
+              i,
+              logic.singlePageForFirstScreen,
+            ).clamp(1, logic.urls.length);
+            logic.update(["ToolBar", "ReaderOverlay"]);
           }
         },
       );
@@ -409,7 +429,7 @@ extension ImageExt on ComicReadingPage {
           backgroundDecoration: decoration,
           key: Key(logic.order.toString()),
           minScale: 1.0,
-          maxScale: 2.5,
+          maxScale: 3.0,
           strictScale: true,
           controller: logic.photoViewControllers[0],
           onScaleEnd: (context, detail, value) {
@@ -508,6 +528,38 @@ extension ImageExt on ComicReadingPage {
     return provider;
   }
 
+  /// 为静态大图应用安全 `cacheWidth` 上限。
+  ///
+  /// 动图相关 Provider（本地原生纹理直通的 [AcceleratedFileImage]/[FileImage]、
+  /// 已落盘动图的 [FileImageProvider]）与开启画质增强 Shader 时原样返回，
+  /// 绝不把动图截断成静态首帧，也不影响增强画质。
+  ImageProvider applyStaticDecodeWidthLimit(
+    ImageProvider provider, {
+    required double logicalWidth,
+    required double devicePixelRatio,
+  }) {
+    if (provider is ResizeImage) return provider;
+    if (provider is AcceleratedFileImage || provider is FileImage) {
+      return provider;
+    }
+    if (provider is FileImageProvider) return provider;
+    if (provider is StreamImageProvider) {
+      try {
+        if (StreamImageProvider.lookupResolvedFilePath(provider.key) != null) {
+          return provider;
+        }
+      } catch (_) {}
+    }
+    if (ImageEnhanceShader.instance.isEnabled) {
+      return provider;
+    }
+    final cacheWidth = computeStaticDecodeWidth(
+      logicalWidth: logicalWidth,
+      devicePixelRatio: devicePixelRatio,
+    );
+    return ResizeImage.resizeIfNeeded(cacheWidth, null, provider);
+  }
+
   /// check current location of [PageView], update location when it is out of range.
   bool updateLocation(BuildContext context, PhotoViewController controller) {
     final width = MediaQuery.of(context).size.width;
@@ -555,6 +607,8 @@ extension ImageExt on ComicReadingPage {
     if (logic.requestedLoadingItems.length != logic.urls.length) {
       logic.requestedLoadingItems = List.filled(logic.urls.length, false);
     }
+    // 低内存压力期间立即暂停预取。
+    if (logic.memoryPressureActive) return;
     final configured = int.tryParse(appdata.settings[28]) ?? 0;
     if (configured <= 0) return;
 
@@ -603,6 +657,7 @@ extension ImageExt on ComicReadingPage {
       usedBytes: cache.currentSizeBytes,
       maximumBytes: cache.maximumSizeBytes,
       pending: cache.pendingImageCount,
+      memoryPressure: logic.memoryPressureActive,
     );
     final requested = logic.requestedLoadingItems;
     final end = index + ahead;

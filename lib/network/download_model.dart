@@ -20,6 +20,10 @@ Future<void> writeDownloadedImage(File file, List<int> data) async {
   if (!detectFileType(data).mime.startsWith('image/')) {
     throw const FormatException('下载内容不是可识别的图片');
   }
+  final bytes = data is Uint8List ? data : Uint8List.fromList(data);
+  if (!isLikelyCompleteImageBytes(bytes)) {
+    throw const FormatException('Downloaded image is truncated or invalid');
+  }
   await file.parent.create(recursive: true);
   final temp = File('${file.parent.path}/.page-${DateTime.now().microsecondsSinceEpoch}-${file.uri.pathSegments.last}.part');
   try {

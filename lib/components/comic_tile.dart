@@ -205,108 +205,55 @@ abstract class ComicTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     var type = appdata.settings[44].split(',').first;
-    Widget child;
-    bool detailedMode;
-    if (type == "0" || type == "3") {
-      detailedMode = true;
-      child = _buildDetailedMode(context);
-    } else {
-      detailedMode = false;
-      child = _buildBriefMode(context);
-    }
-    if (comicID == null) {
-      return child;
+    bool detailedMode = type == "0" || type == "3";
+
+    var isFavorite = false;
+    History? history;
+    if (comicID != null) {
+      if (appdata.settings[72] == '1') {
+        isFavorite = LocalFavoritesManager().isExist(comicID!);
+      }
+      if (appdata.settings[73] == '1') {
+        history = HistoryManager().findSync(comicID!);
+      }
+      if (history?.page == 0) {
+        history!.page = 1;
+      }
     }
 
-    var isFavorite = appdata.settings[72] == '1'
-        ? LocalFavoritesManager().isExist(comicID!)
-        : false;
-    var history = appdata.settings[73] == '1'
-        ? HistoryManager().findSync(comicID!)
-        : null;
-    if (history?.page == 0) {
-      history!.page = 1;
+    if (detailedMode) {
+      return _buildDetailedMode(context, isFavorite, history);
     }
-
-    if (!isFavorite && history == null) {
-      return child;
-    }
-
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: child,
-        ),
-        Positioned(
-          left: detailedMode ? 16 : 6,
-          top: 8,
-          child: Container(
-            height: 24,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(4),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: Row(
-              children: [
-                if (isFavorite)
-                  Container(
-                    height: 24,
-                    width: 24,
-                    color: Colors.green,
-                    child: const Icon(
-                      Icons.bookmark_rounded,
-                      size: 16,
-                      color: Colors.white,
-                    ),
-                  ),
-                if (history != null)
-                  Container(
-                    height: 24,
-                    color: Colors.blue.withOpacity(0.9),
-                    constraints: const BoxConstraints(minWidth: 24),
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: CustomPaint(
-                      painter:
-                      _ReadingHistoryPainter(history.page, history.maxPage),
-                    ),
-                  )
-              ],
-            ),
-          ),
-        )
-      ],
-    );
+    return _buildBriefMode(context, isFavorite, history);
   }
 
-  Widget _buildDetailedMode(BuildContext context) {
+  Widget _buildDetailedMode(
+      BuildContext context, bool isFavorite, History? history) {
     return LayoutBuilder(builder: (context, constrains) {
       final height = constrains.maxHeight - 16;
-      
+
       Widget imageWidget = Container(
         width: height * 0.68,
         height: double.infinity,
         decoration: BoxDecoration(
           color: Theme.of(context).colorScheme.secondaryContainer,
           borderRadius: BorderRadius.circular(8),
-          boxShadow: [
-            BoxShadow(
-              color: context.colorScheme.outlineVariant,
-              blurRadius: 1,
-              offset: const Offset(0, 1),
-            ),
-          ],
+          border: Border.all(
+            color: context.colorScheme.outlineVariant.withOpacity(0.5),
+            width: 0.5,
+          ),
         ),
         clipBehavior: Clip.antiAlias,
         child: image,
       );
-      
+
       if (heroID != null) {
         imageWidget = Hero(
           tag: "cover$heroID",
           child: imageWidget,
         );
       }
-      
+
       return InkWell(
           borderRadius: BorderRadius.circular(12),
           onTap: onTap_,
@@ -333,6 +280,8 @@ abstract class ComicTile extends StatelessWidget {
                     sourceKey: sourceKey,
                     maxLines: maxLines,
                     pages: pages,
+                    isFavorite: isFavorite,
+                    history: history,
                   ),
                 ),
               ],
@@ -341,83 +290,68 @@ abstract class ComicTile extends StatelessWidget {
     });
   }
 
-  Widget _buildBriefMode(BuildContext context) {
+  Widget _buildBriefMode(
+      BuildContext context, bool isFavorite, History? history) {
     Widget imageWidget = Container(
       decoration: BoxDecoration(
         color: context.colorScheme.secondaryContainer,
         borderRadius: BorderRadius.circular(8),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.2),
-            blurRadius: 2,
-            offset: const Offset(0, 2),
-          ),
-        ],
+        border: Border.all(
+          color: context.colorScheme.outlineVariant.withOpacity(0.5),
+          width: 0.5,
+        ),
       ),
       clipBehavior: Clip.antiAlias,
       child: image,
     );
-    
+
     if (heroID != null) {
       imageWidget = Hero(
         tag: "cover$heroID",
         child: imageWidget,
       );
     }
-    
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
       child: Material(
         color: Colors.transparent,
         borderRadius: BorderRadius.circular(8),
-        child: Stack(
-          children: [
-            Positioned.fill(child: imageWidget),
-            Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                child: Container(
-                  width: double.infinity,
-                  decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.transparent,
-                            Colors.black.withOpacity(0.3),
-                            Colors.black.withOpacity(0.5),
-                          ]),
-                      borderRadius: const BorderRadius.only(
-                          bottomLeft: Radius.circular(8),
-                          bottomRight: Radius.circular(8))),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+        child: InkWell(
+          onTap: onTap_,
+          onLongPress: enableLongPressed ? onLongTap_ : null,
+          onSecondaryTapDown: onSecondaryTap_,
+          borderRadius: BorderRadius.circular(8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(child: imageWidget),
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  Expanded(
                     child: Text(
                       title.replaceAll("\n", ""),
                       style: const TextStyle(
                         fontWeight: FontWeight.w500,
-                        fontSize: 14.0,
-                        color: Colors.white,
+                        fontSize: 12.0,
                       ),
-                      maxLines: 2,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                )),
-            Positioned.fill(
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: onTap_,
-                  onLongPress: enableLongPressed ? onLongTap_ : null,
-                  onSecondaryTapDown: onSecondaryTap_,
-                  borderRadius: BorderRadius.circular(8),
-                  child: const SizedBox.expand(),
-                ),
+                  if (isFavorite) ...[
+                    const SizedBox(width: 4),
+                    _buildFavoriteMarkBadge(),
+                  ],
+                  if (history != null) ...[
+                    const SizedBox(width: 4),
+                    _buildHistoryMarkBadge(history),
+                  ],
+                ],
               ),
-            )
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -435,7 +369,9 @@ class _ComicDescription extends StatelessWidget {
       this.tags,
       this.categories,
       this.sourceKey,
-      this.pages});
+      this.pages,
+      this.isFavorite = false,
+      this.history});
 
   final String title;
   final String user;
@@ -447,38 +383,60 @@ class _ComicDescription extends StatelessWidget {
   final String? sourceKey;
   final int maxLines;
   final int? pages;
+  final bool isFavorite;
+  final History? history;
 
   @override
   Widget build(BuildContext context) {
-    if (tags != null) {
-      tags!.removeWhere((element) => element.removeAllBlank == "");
+    // 只读过滤, 避免原地修改外部传入的列表造成副作用
+    final visibleTags = tags == null
+        ? null
+        : List<String>.unmodifiable(
+            tags!.where((element) => element.removeAllBlank != ""));
+    final visibleCategories = categories == null
+        ? null
+        : List<String>.unmodifiable(
+            categories!.where((element) => element.removeAllBlank != ""));
+    if (visibleTags != null) {
       // Debug output for translation
-      if (sourceKey != null && tags!.isNotEmpty) {
+      if (sourceKey != null && visibleTags.isNotEmpty) {
         var source = ComicSource.find(sourceKey!);
         //print("DEBUG: ComicTile checking translation for $sourceKey");
         //print("DEBUG: isBuiltIn: ${source?.isBuiltIn}, enableTagsTranslate: ${source?.enableTagsTranslate}, language: ${App.locale.languageCode}");
         if (source != null && !source.isBuiltIn && source.enableTagsTranslate && App.locale.languageCode == "zh") {
-          //print("DEBUG: ComicTile translation ENABLED for $sourceKey, tags: ${tags!.length}");
-          //print("DEBUG: First few tags: ${tags!.take(3).toList()}");
+          //print("DEBUG: ComicTile translation ENABLED for $sourceKey, tags: ${visibleTags.length}");
+          //print("DEBUG: First few tags: ${visibleTags.take(3).toList()}");
         } else {
           //print("DEBUG: ComicTile translation DISABLED for $sourceKey");
         }
       }
     }
-    if (categories != null) {
-      categories!.removeWhere((element) => element.removeAllBlank == "");
-    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text(
-          title,
-          style: const TextStyle(
-            fontWeight: FontWeight.w500,
-            fontSize: 14.0,
-          ),
-          maxLines: maxLines,
-          overflow: TextOverflow.ellipsis,
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(
+                  fontWeight: FontWeight.w500,
+                  fontSize: 14.0,
+                ),
+                maxLines: maxLines,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            if (isFavorite) ...[
+              const SizedBox(width: 4),
+              _buildFavoriteMarkBadge(),
+            ],
+            if (history != null) ...[
+              const SizedBox(width: 4),
+              _buildHistoryMarkBadge(history!),
+            ],
+          ],
         ),
         if (user != "")
           Text(
@@ -489,7 +447,7 @@ class _ComicDescription extends StatelessWidget {
         const SizedBox(
           height: 4,
         ),
-        if (categories != null && categories!.isNotEmpty)
+        if (visibleCategories != null && visibleCategories.isNotEmpty)
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) => Padding(
@@ -522,7 +480,7 @@ class _ComicDescription extends StatelessWidget {
                         clipBehavior: Clip.antiAlias,
                         crossAxisAlignment: WrapCrossAlignment.end,
                         children: [
-                          for (var s in categories!)
+                          for (var s in visibleCategories)
                             Padding(
                               padding: const EdgeInsets.fromLTRB(0, 0, 4, 3),
                               child: Container(
@@ -572,7 +530,7 @@ class _ComicDescription extends StatelessWidget {
               ),
             ),
           ),
-        if (tags != null && tags!.isNotEmpty)
+        if (visibleTags != null && visibleTags.isNotEmpty)
           Expanded(
             child: LayoutBuilder(
               builder: (context, constraints) => Padding(
@@ -609,7 +567,7 @@ class _ComicDescription extends StatelessWidget {
                             clipBehavior: Clip.antiAlias,
                             crossAxisAlignment: WrapCrossAlignment.end,
                             children: [
-                              for (var s in tags!)
+                              for (var s in visibleTags)
                                 Padding(
                                   padding: const EdgeInsets.fromLTRB(0, 0, 4, 3),
                                   child: Container(
@@ -716,6 +674,37 @@ class _ComicDescription extends StatelessWidget {
       ],
     );
   }
+}
+
+Widget _buildFavoriteMarkBadge() {
+  return Container(
+    height: 16,
+    width: 16,
+    decoration: BoxDecoration(
+      color: Colors.green,
+      borderRadius: BorderRadius.circular(3),
+    ),
+    child: const Icon(
+      Icons.bookmark_rounded,
+      size: 12,
+      color: Colors.white,
+    ),
+  );
+}
+
+Widget _buildHistoryMarkBadge(History history) {
+  return ClipRRect(
+    borderRadius: BorderRadius.circular(3),
+    child: Container(
+      height: 16,
+      color: Colors.blue.withOpacity(0.9),
+      constraints: const BoxConstraints(minWidth: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 2),
+      child: CustomPaint(
+        painter: _ReadingHistoryPainter(history.page, history.maxPage),
+      ),
+    ),
+  );
 }
 
 class _ReadingHistoryPainter extends CustomPainter {
@@ -1181,28 +1170,6 @@ Widget buildComicTile(BuildContext context, BaseComic item, String sourceKey,
       item,
       addonMenuOptions,
     );
-    if (badge != null) {
-      return Stack(
-        children: [
-          tile,
-          Positioned(
-            bottom: 4,
-            right: 4,
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(6, 2, 6, 2),
-              decoration: BoxDecoration(
-                color: context.colorScheme.tertiaryContainer,
-                borderRadius: const BorderRadius.all(Radius.circular(8)),
-              ),
-              child: Text(
-                badge,
-                style: const TextStyle(fontSize: 12),
-              ),
-            ),
-          ),
-        ],
-      );
-    }
     return tile;
   } else {
     return CustomComicTile(item as CustomComic,

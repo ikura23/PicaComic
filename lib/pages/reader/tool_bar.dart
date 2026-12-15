@@ -1,8 +1,11 @@
 part of 'comic_reading_page.dart';
 
 extension ToolBar on ComicReadingPage {
-  bool get isReversed =>
-      appdata.settings[9] == "2" || appdata.settings[9] == "6";
+  bool get isReversed {
+    final method = appdata.getEffectiveReaderSetting(
+        readingData.id, readingData.sourceKey, ReaderSettingKeys.readingMethod);
+    return method == "2" || method == "6";
+  }
 
   Widget _buildToolIconButton({
     required BuildContext context,
@@ -178,7 +181,13 @@ extension ToolBar on ComicReadingPage {
       "双页".tl,
       "双页(反向)".tl,
     ];
-    final current = (int.tryParse(appdata.settings[9]) ?? 4) - 1;
+    final currentValue = int.tryParse(appdata.getEffectiveReaderSetting(
+          readingData.id,
+          readingData.sourceKey,
+          ReaderSettingKeys.readingMethod,
+        )) ??
+        4;
+    final current = currentValue - 1;
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -219,12 +228,17 @@ extension ToolBar on ComicReadingPage {
                     title: Text(modes[i]),
                     onTap: () {
                       Navigator.of(sheetCtx).pop();
-                      appdata.settings[9] = (i + 1).toString();
-                      appdata.writeData();
+                      appdata.setEffectiveReaderSetting(
+                        comicId: readingData.id,
+                        sourceKey: readingData.sourceKey,
+                        index: ReaderSettingKeys.readingMethod,
+                        value: (i + 1).toString(),
+                      );
+                      appdata.updateSettings();
                       logic.tools = false;
                       logic.showSettings = false;
-                      logic.index = 1;
-                      logic.pageController = logic._createPageController(1);
+                      // 切换阅读模式保留当前页码，重建控制器到同一页。
+                      logic.replacePageController(logic.index);
                       logic.clearPhotoViewControllers();
                       logic.update();
                     },
@@ -400,7 +414,13 @@ extension ToolBar on ComicReadingPage {
                     logic.autoPageTurning();
                   },
                 ),
-                if (App.isAndroid && appdata.settings[76] == "0")
+                if (App.isAndroid &&
+                    appdata.getEffectiveReaderSetting(
+                          readingData.id,
+                          readingData.sourceKey,
+                          ReaderSettingKeys.fixedScreenOrientation,
+                        ) ==
+                        "0")
                   _buildQuickActionTile(
                     context: context,
                     icon: logic.rotation == null
@@ -528,8 +548,18 @@ extension ToolBar on ComicReadingPage {
   Iterable<Widget> buildButtons(
       ComicReadingPageLogic logic, BuildContext context) sync* {
     if (context.width > context.height &&
-        appdata.appSettings.showButtonsInReader) {
-      if (appdata.settings[9] != "4" &&
+        appdata.getEffectiveReaderSetting(
+              readingData.id,
+              readingData.sourceKey,
+              ReaderSettingKeys.showButtonsInReader,
+            ) ==
+            "1") {
+      final readingMethodValue = appdata.getEffectiveReaderSetting(
+        readingData.id,
+        readingData.sourceKey,
+        ReaderSettingKeys.readingMethod,
+      );
+      if (readingMethodValue != "4" &&
           logic.readingMethod != ReadingMethod.topToBottom) {
         yield Positioned(
           left: 12,
@@ -537,7 +567,12 @@ extension ToolBar on ComicReadingPage {
           child: Button.icon(
             icon: const Icon(Icons.keyboard_arrow_left),
             onPressed: () {
-              if (appdata.appSettings.flipPageWithClick) {
+              if (appdata.getEffectiveReaderSetting(
+                    readingData.id,
+                    readingData.sourceKey,
+                    ReaderSettingKeys.flipPageWithClick,
+                  ) ==
+                  "1") {
                 return;
               }
               switch (logic.readingMethod) {
@@ -552,7 +587,7 @@ extension ToolBar on ComicReadingPage {
           ),
         );
       }
-      if (appdata.settings[9] != "4" &&
+      if (readingMethodValue != "4" &&
           logic.readingMethod != ReadingMethod.topToBottom) {
         yield Positioned(
           right: 12,
@@ -560,7 +595,12 @@ extension ToolBar on ComicReadingPage {
           child: Button.icon(
             icon: const Icon(Icons.keyboard_arrow_right),
             onPressed: () {
-              if (appdata.settings[0] == "1") {
+              if (appdata.getEffectiveReaderSetting(
+                    readingData.id,
+                    readingData.sourceKey,
+                    ReaderSettingKeys.flipPageWithClick,
+                  ) ==
+                  "1") {
                 return;
               }
               switch (logic.readingMethod) {
@@ -935,26 +975,18 @@ extension ToolBar on ComicReadingPage {
       return false;
     }
 
-    var showChapterComments =
-        appdata.settings.length > 92 && appdata.settings[92] == "1";
+    var showChapterComments = appdata.getEffectiveReaderSetting(
+          readingData.id,
+          readingData.sourceKey,
+          ReaderSettingKeys.showChapterComments,
+        ) ==
+        "1";
     if (!showChapterComments) return false;
 
     var source = ComicSource.find(readingData.sourceKey);
     if (source == null || source.chapterCommentsLoader == null) return false;
 
     return true;
-  }
-
-  bool _shouldShowChapterCommentsAtEnd() {
-    if (!_shouldShowChapterComments()) return false;
-    var readingMethod =
-        ReadingMethod.values[int.parse(appdata.settings[9]) - 1];
-    if (readingMethod != ReadingMethod.leftToRight &&
-        readingMethod != ReadingMethod.rightToLeft &&
-        readingMethod != ReadingMethod.topToBottom) {
-      return false;
-    }
-    return appdata.settings.length > 99 && appdata.settings[99] == "1";
   }
 
   void _openChapterComments(BuildContext context) {
@@ -979,12 +1011,12 @@ extension ToolBar on ComicReadingPage {
 
   ///显示当前的章节和页面位置
   Widget buildPageInfoText(ComicReadingPageLogic _, BuildContext context) {
-    return Positioned(
-      bottom: 13,
-      left: 25,
-      child: StateBuilder<ComicReadingPageLogic>(
-        id: "ToolBar",
-        builder: (logic) {
+    return StateBuilder<ComicReadingPageLogic>(
+      id: "ReaderOverlay",
+      builder: (logic) => Positioned(
+        bottom: 13,
+        left: 25,
+        child: Builder(builder: (context) {
           var epName =
               readingData.eps?.values.elementAtOrNull(logic.order - 1) ?? "E1";
           if (epName.length > 8) {
@@ -1017,21 +1049,24 @@ extension ToolBar on ComicReadingPage {
               ),
             ],
           );
-        },
+        }),
       ),
     );
   }
 
   Widget buildStatusInfo(ComicReadingPageLogic logic, BuildContext context) {
-    return Positioned(
-      bottom: 13,
-      right: 25,
-      child: Row(
-        children: [
-          _ClockWidget(),
-          const SizedBox(width: 10),
-          _BatteryWidget(),
-        ],
+    return StateBuilder<ComicReadingPageLogic>(
+      id: "ReaderOverlay",
+      builder: (logic) => Positioned(
+        bottom: 13,
+        right: 25,
+        child: Row(
+          children: [
+            _ClockWidget(),
+            const SizedBox(width: 10),
+            _BatteryWidget(),
+          ],
+        ),
       ),
     );
   }

@@ -259,6 +259,50 @@ class AnimatedPlaybackSpeedController {
     return _loopMode;
   }
 
+  /// 异步预加载倍速与循环方式配置，避免在阅读器 UI 线程同步读盘。
+  ///
+  /// 未完成 preload 时 [speed]/[loopMode] 安全返回默认值，加载完成后通过
+  /// [ValueNotifier] 通知已监听方；多次调用仅生效一次。
+  Future<void> preload() async {
+    if (_loaded) return;
+    if (_preloadFuture != null) return _preloadFuture;
+    _preloadFuture = _preloadInternal();
+    return _preloadFuture;
+  }
+
+  Future<void>? _preloadFuture;
+
+  Future<void> _preloadInternal() async {
+    try {
+      final file = _resolveStoreFile();
+      if (file == null) {
+        _loaded = true;
+        return;
+      }
+      final loop = File('${file.parent.path}/animated_loop.txt');
+      try {
+        if (await loop.exists()) {
+          final value = (await loop.readAsString()).trim();
+          _loopMode = AnimatedLoopMode.values.firstWhere(
+            (m) => m.name == value,
+            orElse: () => AnimatedLoopMode.infinite,
+          );
+        }
+      } catch (_) {}
+      try {
+        if (await file.exists()) {
+          final parsed = double.tryParse((await file.readAsString()).trim());
+          if (parsed != null && kAnimatedSpeedOptions.contains(parsed)) {
+            _notifier.value = parsed;
+          }
+        }
+      } catch (_) {}
+    } catch (_) {
+    } finally {
+      _loaded = true;
+    }
+  }
+
   void setLoopMode(AnimatedLoopMode mode) {
     _ensureLoadedSync();
     _loopMode = mode;
@@ -304,9 +348,16 @@ class AnimatedPlaybackSpeedController {
     }
   }
 
+  /// 兼容旧同步调用：仅在尚未触发过 preload 时做一次同步兜底加载。
+  ///
+  /// 正常启动流程已通过 [preload] 异步完成加载，此处不再阻塞 UI 线程。
   void _ensureLoadedSync() {
     if (_loaded) return;
     _loaded = true;
+    if (_preloadFuture != null) {
+      // 后台异步加载进行中，直接返回默认值，加载完成后会通知监听方。
+      return;
+    }
     try {
       final file = _resolveStoreFile();
       if (file == null) return;

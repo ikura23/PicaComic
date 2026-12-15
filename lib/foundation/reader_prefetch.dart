@@ -5,7 +5,9 @@ int readerPrefetchCount({
   required int usedBytes,
   required int maximumBytes,
   required int pending,
+  bool memoryPressure = false,
 }) {
+  if (memoryPressure) return 0;
   if (configured <= 0 ||
       maximumBytes <= 0 ||
       pending >= 4 ||

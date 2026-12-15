@@ -4,7 +4,6 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:intl/intl.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -258,11 +257,11 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
       searchMode = true;
     }
     sortType = ImageFavoriteSortType.values.firstWhere(
-        (e) => e.value == appdata.implicitData[4]?.toString(),
+        (e) => e.value == appdata.implicitData[4].toString(),
         orElse: () => ImageFavoriteSortType.title);
     timeFilterSelect =
-        TimeRange.fromString(appdata.implicitData[5]?.toString() ?? "");
-    numFilterSelect = int.tryParse(appdata.implicitData[6]?.toString() ?? "") ??
+        TimeRange.fromString(appdata.implicitData[5].toString());
+    numFilterSelect = int.tryParse(appdata.implicitData[6].toString()) ??
         numFilterList[0];
     updateImageFavorites();
     super.initState();
@@ -861,65 +860,72 @@ class _ImageFavoritesComicTileState extends State<_ImageFavoritesComicTile> {
                                   _showImageMenu(image, rect);
                                 }
                               },
-                              child: Stack(
+                              child: Column(
                                 children: [
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(4),
-                                    child: Container(
-                                      width: itemWidth,
-                                      height: itemHeight,
-                                      color: fluent.FluentTheme.of(context)
-                                          .resources
-                                          .solidBackgroundFillColorBase,
-                                      child: Image(
-                                        image: _ImageProvider(image),
-                                        errorBuilder: (context, error, stack) =>
-                                            Center(
-                                                child: Text(error.toString(),
-                                                    textAlign: TextAlign.center,
-                                                    maxLines: 3)),
-                                        fit: BoxFit.cover,
-                                        width: itemWidth,
-                                        height: itemHeight,
-                                      ),
+                                  Expanded(
+                                    child: Stack(
+                                      children: [
+                                        Positioned.fill(
+                                          child: ClipRRect(
+                                            borderRadius:
+                                                BorderRadius.circular(4),
+                                            child: Container(
+                                              color: fluent.FluentTheme.of(
+                                                      context)
+                                                  .resources
+                                                  .solidBackgroundFillColorBase,
+                                              child: Image(
+                                                image: _ImageProvider(image),
+                                                errorBuilder:
+                                                    (context, error, stack) =>
+                                                        Center(
+                                                            child: Text(
+                                                                error
+                                                                    .toString(),
+                                                                textAlign:
+                                                                    TextAlign
+                                                                        .center,
+                                                                maxLines: 3)),
+                                                fit: BoxFit.cover,
+                                                width: itemWidth,
+                                                height: itemHeight,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        if (isSelected)
+                                          Positioned.fill(
+                                            child: Container(
+                                              decoration: BoxDecoration(
+                                                color: fluent
+                                                    .FluentTheme.of(context)
+                                                    .accentColor
+                                                    .withOpacity(0.3),
+                                                borderRadius:
+                                                    BorderRadius.circular(4),
+                                              ),
+                                              child: Icon(
+                                                fluent
+                                                    .FluentIcons.check_mark,
+                                                color: Colors.white,
+                                                size: 32,
+                                              ),
+                                            ),
+                                          ),
+                                      ],
                                     ),
                                   ),
-                                  Positioned(
-                                    bottom: 0,
-                                    left: 0,
-                                    right: 0,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          vertical: 2),
-                                      color: Colors.black.withOpacity(0.6),
-                                      child: Text(
-                                        'P${image.page}',
-                                        textAlign: TextAlign.center,
-                                        style: const TextStyle(
-                                          fontSize: 10,
-                                          color: Colors.white,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'P${image.page}',
+                                    textAlign: TextAlign.center,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
                                     ),
                                   ),
-                                  if (isSelected)
-                                    Positioned.fill(
-                                      child: Container(
-                                        decoration: BoxDecoration(
-                                          color: fluent.FluentTheme.of(context)
-                                              .accentColor
-                                              .withOpacity(0.3),
-                                          borderRadius:
-                                              BorderRadius.circular(4),
-                                        ),
-                                        child: Icon(
-                                          fluent.FluentIcons.check_mark,
-                                          color: Colors.white,
-                                          size: 32,
-                                        ),
-                                      ),
-                                    ),
                                 ],
                               ),
                             ),
@@ -1032,12 +1038,6 @@ class _ImageFavoritesComicTileState extends State<_ImageFavoritesComicTile> {
                 const itemWidth = 90.0; // 固定宽度
                 const itemHeight = 120.0; // 固定高度
                 const spacing = 2.0; // 间距
-
-                final crossAxisCount =
-                    (constraints.maxWidth / (itemWidth + spacing)).floor();
-                final totalWidth =
-                    crossAxisCount * itemWidth + (crossAxisCount - 1) * spacing;
-                final leftMargin = (constraints.maxWidth - totalWidth) / 2;
 
                 return Wrap(
                   alignment: WrapAlignment.start,

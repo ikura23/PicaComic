@@ -341,22 +341,44 @@ Future<void> moveDirectory(Directory source, Directory destination) async {
   }
 }
 
-///检查下载目录是否可用, 不可用则重置
+/// 检查下载目录是否可用，异常时保留用户配置并更新下载路径健康状态
 Future<void> checkDownloadPath() async {
   var path = appdata.settings[22];
   if (PlatformUtils.isOhos) {
-    if (path.isNotEmpty) {
-      appdata.settings[22] = "";
-      appdata.updateSettings();
-    }
+    // OHOS 分支同样不得清空用户配置，避免丢失外置目录设置
     return;
   }
-  if (path.isNotEmpty) {
-    var directory = Directory(path);
-    if (!directory.existsSync()) {
-      appdata.settings[22] = "";
-      appdata.updateSettings();
-    }
+  if (path.isEmpty) {
+    DownloadManager().setPathHealth(DownloadPathHealth.ready);
+    return;
+  }
+  final configured = path;
+  var directory = Directory(path);
+  if (!directory.existsSync()) {
+    // 目录缺失时保留 appdata.settings[22] 原值，仅标记健康状态并记录日志
+    DownloadManager()
+        .setPathHealth(DownloadPathHealth.missing, customPath: configured);
+    LogManager.addLog(LogLevel.warning, "IO",
+        "下载目录不存在，已保留原配置并暂用默认目录: $configured");
+    return;
+  }
+  final probe = File(
+      "${directory.path}${pathSep}.write_probe_${DateTime.now().microsecondsSinceEpoch}");
+  try {
+    probe.writeAsStringSync("", flush: true);
+    DownloadManager().setPathHealth(DownloadPathHealth.ready);
+  } catch (e) {
+    // 目录存在但无法写入时保留用户配置，标记权限异常并记录日志
+    DownloadManager().setPathHealth(DownloadPathHealth.permissionDenied,
+        customPath: configured);
+    LogManager.addLog(LogLevel.warning, "IO",
+        "下载目录无写入权限，已保留原配置并暂用默认目录: $configured ($e)");
+  } finally {
+    try {
+      if (probe.existsSync()) {
+        probe.deleteSync();
+      }
+    } catch (_) {}
   }
 }
 

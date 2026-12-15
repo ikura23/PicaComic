@@ -11,54 +11,66 @@ class ReadingSettings extends StatefulWidget {
   State<ReadingSettings> createState() => _ReadingSettingsState();
 }
 
-class _ComicSwitchSetting extends StatelessWidget {
-  final String title;
-  final int settingIndex;
-  final String? comicId;
-  final String? sourceKey;
-  final VoidCallback? onChanged;
-
-  const _ComicSwitchSetting({
-    required this.title,
-    required this.settingIndex,
-    this.comicId,
-    this.sourceKey,
-    this.onChanged,
-  });
+class _ReadingSettingsState extends State<ReadingSettings> {
+  bool pageChangeValue = false;
+  bool useVolumeKeyChangePage = false;
+  bool keepScreenOn = false;
+  bool lowBrightness = false;
+  var value = 4;
+  int i = 0;
 
   @override
-  Widget build(BuildContext context) {
-    return SwitchListTile(
-      title: Text(title),
-      value: appdata.getReaderSetting(comicId, sourceKey, settingIndex) == "1",
-      onChanged: (b) {
-        appdata.setReaderSetting(
-            comicId, sourceKey, settingIndex, b ? "1" : "0");
-        appdata.updateSettings();
-        onChanged?.call();
-      },
-    );
+  void initState() {
+    super.initState();
+    _syncFieldsFromSettings();
   }
-}
 
-class _ReadingSettingsState extends State<ReadingSettings> {
-  bool pageChangeValue = appdata.settings[0] == "1";
-  bool useVolumeKeyChangePage = appdata.settings[7] == "1";
-  bool keepScreenOn = appdata.settings[14] == "1";
-  bool lowBrightness = appdata.settings[18] == "1";
-  var value = int.parse(appdata.settings[9]);
-  int i = 0;
+  /// 从当前漫画的生效设置初始化界面字段，避免直接读取全局设置。
+  void _syncFieldsFromSettings() {
+    ComicReadingPageLogic? logic;
+    try {
+      logic = StateController.find<ComicReadingPageLogic>();
+    } catch (_) {
+      logic = null;
+    }
+    final comicId = logic?.data.id;
+    final sourceKey = logic?.data.sourceKey;
+    pageChangeValue = appdata.getEffectiveReaderSetting(
+            comicId, sourceKey, ReaderSettingKeys.flipPageWithClick) ==
+        "1";
+    useVolumeKeyChangePage = appdata.getEffectiveReaderSetting(
+            comicId, sourceKey, ReaderSettingKeys.useVolumeKeyChangePage) ==
+        "1";
+    keepScreenOn = appdata.getEffectiveReaderSetting(
+            comicId, sourceKey, ReaderSettingKeys.keepScreenOn) ==
+        "1";
+    lowBrightness = appdata.getEffectiveReaderSetting(
+            comicId, sourceKey, ReaderSettingKeys.reduceBrightnessInDarkMode) ==
+        "1";
+    value = int.tryParse(appdata.getEffectiveReaderSetting(
+            comicId, sourceKey, ReaderSettingKeys.readingMethod)) ??
+        4;
+  }
 
   void setValue(int newValue) {
     App.globalBack();
     value = newValue;
-    appdata.settings[9] = value.toString();
-    appdata.writeData();
     var logic = StateController.find<ComicReadingPageLogic>();
+    final comicId = logic.data.id;
+    final sourceKey = logic.data.sourceKey;
+    final specific = appdata.isComicSpecificSettingsEnabled(comicId, sourceKey);
+    // 单本设置启用时只写单本覆盖，避免污染全局 settings[9]。
+    appdata.setEffectiveReaderSetting(
+      comicId: specific ? comicId : null,
+      sourceKey: specific ? sourceKey : null,
+      index: ReaderSettingKeys.readingMethod,
+      value: value.toString(),
+    );
+    appdata.updateSettings();
     logic.tools = false;
     logic.showSettings = false;
-    logic.index = 1;
-    logic.pageController = logic._createPageController(1);
+    // 切换阅读模式保留当前页码，只重建 PageController 到对应页，不再归 1。
+    logic.replacePageController(logic.index);
     logic.clearPhotoViewControllers();
     logic.update();
   }
@@ -100,8 +112,10 @@ class _ReadingSettingsState extends State<ReadingSettings> {
     if (mounted) setState(() {});
   }
 
-  void _updateImageEnhance(ComicReadingPageLogic logic) {
-    appdata.updateSettings();
+  void _updateImageEnhance(ComicReadingPageLogic logic, {bool persist = false}) {
+    if (persist) {
+      appdata.updateSettings();
+    }
     logic.update();
     if (mounted) setState(() {});
   }
@@ -124,8 +138,13 @@ class _ReadingSettingsState extends State<ReadingSettings> {
         divisions: (max * 10).round(),
         value: value,
         onChanged: (value) {
+          // 拖动中只更新 UI 内存状态，松手落盘，避免高频写盘。
           appdata.settings[settingsIndex] = value.toStringAsFixed(1);
           _updateImageEnhance(logic);
+        },
+        onChangeEnd: (value) {
+          appdata.settings[settingsIndex] = value.toStringAsFixed(1);
+          _updateImageEnhance(logic, persist: true);
         },
       ),
       trailing: SizedBox(
@@ -203,6 +222,9 @@ class _ReadingSettingsState extends State<ReadingSettings> {
     var sourceKey = logic.data.sourceKey;
     var isEnabledSpecificSettings =
         appdata.isComicSpecificSettingsEnabled(comicId, sourceKey);
+    // 仅当启用单本设置时才传入漫画维度，否则回退到源级/全局，避免误写单本。
+    var effectiveComicId = isEnabledSpecificSettings ? comicId : null;
+    var effectiveSourceKey = isEnabledSpecificSettings ? sourceKey : null;
 
     return CustomScrollView(
       slivers: [
@@ -257,11 +279,13 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             title: Text("阅读模式".tl),
             trailing: Select(
               width: 148,
-              initialValue: int.parse(appdata.getReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    9,
-                  )) -
+              initialValue: (int.tryParse(appdata.getEffectiveReaderSetting(
+                          effectiveComicId,
+                          effectiveSourceKey,
+                          ReaderSettingKeys.readingMethod,
+                        )) ??
+                        1)
+                  .clamp(1, 6) -
                   1,
               values: [
                 "从左至右".tl,
@@ -272,13 +296,6 @@ class _ReadingSettingsState extends State<ReadingSettings> {
                 "双页(反向)".tl
               ],
               onChange: (i) {
-                appdata.setReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  9,
-                  (i + 1).toString(),
-                );
-                appdata.updateSettings();
                 setValue(i + 1);
               },
             ),
@@ -292,22 +309,19 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             subtitle: Text("居中或紧贴屏幕上/下边缘".tl),
             trailing: Select(
               width: 132,
-              initialValue: int.tryParse(appdata.getReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    113,
+              initialValue: int.tryParse(appdata.getEffectiveReaderSetting(
+                    effectiveComicId,
+                    effectiveSourceKey,
+                    ReaderSettingKeys.verticalAlignMode,
                   )) ??
                   0,
               values: ["居中".tl, "靠上贴边".tl, "靠下贴边".tl],
               onChange: (int i) {
-                while (appdata.settings.length <= 113) {
-                  appdata.settings.add("0");
-                }
-                appdata.setReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  113,
-                  i.toString(),
+                appdata.setEffectiveReaderSetting(
+                  comicId: effectiveComicId,
+                  sourceKey: effectiveSourceKey,
+                  index: ReaderSettingKeys.verticalAlignMode,
+                  value: i.toString(),
                 );
                 appdata.updateSettings();
                 logic.update();
@@ -348,18 +362,11 @@ class _ReadingSettingsState extends State<ReadingSettings> {
           ),
         ),
         // 首页显示单张图片（双页模式）
-        if (appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  9,
-                ) ==
-                "5" ||
-            appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  9,
-                ) ==
-                "6")
+        if (["5", "6"].contains(appdata.getEffectiveReaderSetting(
+              effectiveComicId,
+              effectiveSourceKey,
+              ReaderSettingKeys.readingMethod,
+            )))
           SliverToBoxAdapter(
             child: SwitchListTile(
               title: Text("首页显示单张图片".tl),
@@ -376,32 +383,26 @@ class _ReadingSettingsState extends State<ReadingSettings> {
         SliverToBoxAdapter(
           child: SwitchListTile(
             title: Text("显示章节评论".tl),
-            value: appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  92,
+            value: appdata.getEffectiveReaderSetting(
+                  effectiveComicId,
+                  effectiveSourceKey,
+                  ReaderSettingKeys.showChapterComments,
                 ) ==
                 "1",
             onChanged: (b) {
               setState(() {
-                while (appdata.settings.length <= 92) {
-                  appdata.settings.add("1");
-                }
-                appdata.setReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  92,
-                  b ? "1" : "0",
+                appdata.setEffectiveReaderSetting(
+                  comicId: effectiveComicId,
+                  sourceKey: effectiveSourceKey,
+                  index: ReaderSettingKeys.showChapterComments,
+                  value: b ? "1" : "0",
                 );
                 if (!b) {
-                  while (appdata.settings.length <= 99) {
-                    appdata.settings.add("0");
-                  }
-                  appdata.setReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    99,
-                    "0",
+                  appdata.setEffectiveReaderSetting(
+                    comicId: effectiveComicId,
+                    sourceKey: effectiveSourceKey,
+                    index: ReaderSettingKeys.showChapterCommentsAtEnd,
+                    value: "0",
                   );
                 }
               });
@@ -412,19 +413,29 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             },
           ),
         ),
-        if (appdata.settings.length > 92 ? appdata.settings[92] == "1" : true)
+        if (appdata.getEffectiveReaderSetting(
+              effectiveComicId,
+              effectiveSourceKey,
+              ReaderSettingKeys.showChapterComments,
+            ) ==
+            "1")
           SliverToBoxAdapter(
             child: SwitchListTile(
               title: Text("章节末尾显示评论".tl),
-              value: appdata.settings.length > 99
-                  ? appdata.settings[99] == "1"
-                  : false,
+              value: appdata.getEffectiveReaderSetting(
+                    effectiveComicId,
+                    effectiveSourceKey,
+                    ReaderSettingKeys.showChapterCommentsAtEnd,
+                  ) ==
+                  "1",
               onChanged: (b) {
                 setState(() {
-                  while (appdata.settings.length <= 99) {
-                    appdata.settings.add("0");
-                  }
-                  appdata.settings[99] = b ? "1" : "0";
+                  appdata.setEffectiveReaderSetting(
+                    comicId: effectiveComicId,
+                    sourceKey: effectiveSourceKey,
+                    index: ReaderSettingKeys.showChapterCommentsAtEnd,
+                    value: b ? "1" : "0",
+                  );
                 });
                 appdata.updateSettings();
                 try {
@@ -439,22 +450,19 @@ class _ReadingSettingsState extends State<ReadingSettings> {
           SliverToBoxAdapter(
             child: SwitchListTile(
               title: Text("在阅读器中显示时间和电量信息".tl),
-              value: appdata.getReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    98,
+              value: appdata.getEffectiveReaderSetting(
+                    effectiveComicId,
+                    effectiveSourceKey,
+                    ReaderSettingKeys.showClockAndBattery,
                   ) ==
                   "1",
               onChanged: (b) {
                 setState(() {
-                  while (appdata.settings.length <= 98) {
-                    appdata.settings.add("0");
-                  }
-                  appdata.setReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    98,
-                    b ? "1" : "0",
+                  appdata.setEffectiveReaderSetting(
+                    comicId: effectiveComicId,
+                    sourceKey: effectiveSourceKey,
+                    index: ReaderSettingKeys.showClockAndBattery,
+                    value: b ? "1" : "0",
                   );
                 });
                 appdata.updateSettings();
@@ -464,19 +472,19 @@ class _ReadingSettingsState extends State<ReadingSettings> {
         SliverToBoxAdapter(
           child: SwitchListTile(
             title: Text("宽屏时显示控制按钮".tl),
-            value: appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  4,
+            value: appdata.getEffectiveReaderSetting(
+                  effectiveComicId,
+                  effectiveSourceKey,
+                  ReaderSettingKeys.showButtonsInReader,
                 ) ==
                 "1",
             onChanged: (b) {
               setState(() {
-                appdata.setReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  4,
-                  b ? "1" : "0",
+                appdata.setEffectiveReaderSetting(
+                  comicId: effectiveComicId,
+                  sourceKey: effectiveSourceKey,
+                  index: ReaderSettingKeys.showButtonsInReader,
+                  value: b ? "1" : "0",
                 );
               });
               appdata.updateSettings();
@@ -566,31 +574,31 @@ class _ReadingSettingsState extends State<ReadingSettings> {
         SliverToBoxAdapter(
           child: SwitchListTile(
             title: Text("点按翻页".tl),
-            value: appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  0,
+            value: appdata.getEffectiveReaderSetting(
+                  effectiveComicId,
+                  effectiveSourceKey,
+                  ReaderSettingKeys.flipPageWithClick,
                 ) ==
                 "1",
             onChanged: (b) {
               setState(() {
-                appdata.setReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  0,
-                  b ? "1" : "0",
+                appdata.setEffectiveReaderSetting(
+                  comicId: effectiveComicId,
+                  sourceKey: effectiveSourceKey,
+                  index: ReaderSettingKeys.flipPageWithClick,
+                  value: b ? "1" : "0",
                 );
                 pageChangeValue = b;
               });
-              appdata.writeData();
+              appdata.updateSettings();
             },
           ),
         ),
         // 点按翻页识别范围
-        if (appdata.getReaderSetting(
-              isEnabledSpecificSettings ? comicId : null,
-              isEnabledSpecificSettings ? sourceKey : null,
-              0,
+        if (appdata.getEffectiveReaderSetting(
+              effectiveComicId,
+              effectiveSourceKey,
+              ReaderSettingKeys.flipPageWithClick,
             ) ==
             "1")
           SliverToBoxAdapter(
@@ -601,18 +609,21 @@ class _ReadingSettingsState extends State<ReadingSettings> {
                 max: 40,
                 min: 0,
                 divisions: 40,
-                value: int.parse(appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  40,
-                )).toDouble(),
+                value: (int.tryParse(appdata.getEffectiveReaderSetting(
+                          effectiveComicId,
+                          effectiveSourceKey,
+                          ReaderSettingKeys.tapPageTurnRange,
+                        )) ??
+                        25)
+                    .clamp(0, 40)
+                    .toDouble(),
                 onChanged: (v) {
                   if (v == 0) return;
-                  appdata.setReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    40,
-                    v.toInt().toString(),
+                  appdata.setEffectiveReaderSetting(
+                    comicId: effectiveComicId,
+                    sourceKey: effectiveSourceKey,
+                    index: ReaderSettingKeys.tapPageTurnRange,
+                    value: v.toInt().toString(),
                   );
                   appdata.updateSettings();
                   setState(() {});
@@ -621,10 +632,10 @@ class _ReadingSettingsState extends State<ReadingSettings> {
               trailing: SizedBox(
                 width: 40,
                 child: Text(
-                  "${appdata.getReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    40,
+                  "${appdata.getEffectiveReaderSetting(
+                    effectiveComicId,
+                    effectiveSourceKey,
+                    ReaderSettingKeys.tapPageTurnRange,
                   )}%",
                   style: const TextStyle(fontSize: 14),
                 ),
@@ -632,31 +643,28 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             ),
           ),
         // 点按翻页动效（默认开启，可关闭恢复瞬切）
-        if (appdata.getReaderSetting(
-              isEnabledSpecificSettings ? comicId : null,
-              isEnabledSpecificSettings ? sourceKey : null,
-              0,
+        if (appdata.getEffectiveReaderSetting(
+              effectiveComicId,
+              effectiveSourceKey,
+              ReaderSettingKeys.flipPageWithClick,
             ) ==
             "1") ...[
           SliverToBoxAdapter(
             child: SwitchListTile(
               title: Text("点按翻页动效".tl),
               subtitle: Text("丝滑缓动翻页，关闭后立即瞬切".tl),
-              value: appdata.getReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    115,
+              value: appdata.getEffectiveReaderSetting(
+                    effectiveComicId,
+                    effectiveSourceKey,
+                    ReaderSettingKeys.tapPageTurnAnimation,
                   ) !=
                   "0",
               onChanged: (b) => setState(() {
-                while (appdata.settings.length <= 115) {
-                  appdata.settings.add("1");
-                }
-                appdata.setReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  115,
-                  b ? "1" : "0",
+                appdata.setEffectiveReaderSetting(
+                  comicId: effectiveComicId,
+                  sourceKey: effectiveSourceKey,
+                  index: ReaderSettingKeys.tapPageTurnAnimation,
+                  value: b ? "1" : "0",
                 );
                 appdata.updateSettings();
               }),
@@ -666,21 +674,18 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             child: SwitchListTile(
               title: Text("左右点击均向下一页".tl),
               subtitle: Text("单手点屏幕左边或右边都翻下一页".tl),
-              value: appdata.getReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    114,
+              value: appdata.getEffectiveReaderSetting(
+                    effectiveComicId,
+                    effectiveSourceKey,
+                    ReaderSettingKeys.tapBothSidesNextPage,
                   ) ==
                   "1",
               onChanged: (b) => setState(() {
-                while (appdata.settings.length <= 114) {
-                  appdata.settings.add("0");
-                }
-                appdata.setReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  114,
-                  b ? "1" : "0",
+                appdata.setEffectiveReaderSetting(
+                  comicId: effectiveComicId,
+                  sourceKey: effectiveSourceKey,
+                  index: ReaderSettingKeys.tapBothSidesNextPage,
+                  value: b ? "1" : "0",
                 );
                 appdata.updateSettings();
               }),
@@ -691,18 +696,18 @@ class _ReadingSettingsState extends State<ReadingSettings> {
         SliverToBoxAdapter(
           child: SwitchListTile(
             title: Text("反转点按翻页".tl),
-            value: appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  70,
+            value: appdata.getEffectiveReaderSetting(
+                  effectiveComicId,
+                  effectiveSourceKey,
+                  ReaderSettingKeys.reverseTapPageTurn,
                 ) ==
                 "1",
             onChanged: (b) => setState(() {
-              appdata.setReaderSetting(
-                isEnabledSpecificSettings ? comicId : null,
-                isEnabledSpecificSettings ? sourceKey : null,
-                70,
-                b ? "1" : "0",
+              appdata.setEffectiveReaderSetting(
+                comicId: effectiveComicId,
+                sourceKey: effectiveSourceKey,
+                index: ReaderSettingKeys.reverseTapPageTurn,
+                value: b ? "1" : "0",
               );
               appdata.updateSettings();
             }),
@@ -712,23 +717,23 @@ class _ReadingSettingsState extends State<ReadingSettings> {
         SliverToBoxAdapter(
           child: SwitchListTile(
             title: Text("使用音量键翻页".tl),
-            value: appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  7,
+            value: appdata.getEffectiveReaderSetting(
+                  effectiveComicId,
+                  effectiveSourceKey,
+                  ReaderSettingKeys.useVolumeKeyChangePage,
                 ) ==
                 "1",
             onChanged: (b) {
               setState(() {
-                appdata.setReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  7,
-                  b ? "1" : "0",
+                appdata.setEffectiveReaderSetting(
+                  comicId: effectiveComicId,
+                  sourceKey: effectiveSourceKey,
+                  index: ReaderSettingKeys.useVolumeKeyChangePage,
+                  value: b ? "1" : "0",
                 );
                 useVolumeKeyChangePage = b;
               });
-              appdata.writeData();
+              appdata.updateSettings();
               logic.update();
             },
           ),
@@ -742,18 +747,21 @@ class _ReadingSettingsState extends State<ReadingSettings> {
               max: 20,
               min: 0,
               divisions: 20,
-              value: int.parse(appdata.getReaderSetting(
-                isEnabledSpecificSettings ? comicId : null,
-                isEnabledSpecificSettings ? sourceKey : null,
-                33,
-              )).toDouble(),
+              value: (int.tryParse(appdata.getEffectiveReaderSetting(
+                        effectiveComicId,
+                        effectiveSourceKey,
+                        ReaderSettingKeys.autoPageTurnInterval,
+                      )) ??
+                      5)
+                  .clamp(0, 20)
+                  .toDouble(),
               onChanged: (v) {
                 if (v == 0) return;
-                appdata.setReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  33,
-                  v.toInt().toString(),
+                appdata.setEffectiveReaderSetting(
+                  comicId: effectiveComicId,
+                  sourceKey: effectiveSourceKey,
+                  index: ReaderSettingKeys.autoPageTurnInterval,
+                  value: v.toInt().toString(),
                 );
                 appdata.updateSettings();
                 setState(() {});
@@ -762,10 +770,10 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             trailing: SizedBox(
               width: 40,
               child: Text(
-                "${appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  33,
+                "${appdata.getEffectiveReaderSetting(
+                  effectiveComicId,
+                  effectiveSourceKey,
+                  ReaderSettingKeys.autoPageTurnInterval,
                 )}s",
                 style: const TextStyle(fontSize: 14),
               ),
@@ -777,24 +785,24 @@ class _ReadingSettingsState extends State<ReadingSettings> {
           SliverToBoxAdapter(
             child: SwitchListTile(
               title: Text("保持屏幕常亮".tl),
-              value: appdata.getReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    14,
+              value: appdata.getEffectiveReaderSetting(
+                    effectiveComicId,
+                    effectiveSourceKey,
+                    ReaderSettingKeys.keepScreenOn,
                   ) ==
                   "1",
               onChanged: (b) {
                 b ? setKeepScreenOn() : cancelKeepScreenOn();
                 setState(() {
-                  appdata.setReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    14,
-                    b ? "1" : "0",
+                  appdata.setEffectiveReaderSetting(
+                    comicId: effectiveComicId,
+                    sourceKey: effectiveSourceKey,
+                    index: ReaderSettingKeys.keepScreenOn,
+                    value: b ? "1" : "0",
                   );
                   keepScreenOn = b;
                 });
-                appdata.writeData();
+                appdata.updateSettings();
               },
             ),
           ),
@@ -802,23 +810,23 @@ class _ReadingSettingsState extends State<ReadingSettings> {
         SliverToBoxAdapter(
           child: SwitchListTile(
             title: Text("深色模式下降低图片亮度".tl),
-            value: appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  18,
+            value: appdata.getEffectiveReaderSetting(
+                  effectiveComicId,
+                  effectiveSourceKey,
+                  ReaderSettingKeys.reduceBrightnessInDarkMode,
                 ) ==
                 "1",
             onChanged: (b) {
               setState(() {
-                appdata.setReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  18,
-                  b ? "1" : "0",
+                appdata.setEffectiveReaderSetting(
+                  comicId: effectiveComicId,
+                  sourceKey: effectiveSourceKey,
+                  index: ReaderSettingKeys.reduceBrightnessInDarkMode,
+                  value: b ? "1" : "0",
                 );
                 lowBrightness = b;
               });
-              appdata.writeData();
+              appdata.updateSettings();
               logic.update();
             },
           ),
@@ -830,22 +838,24 @@ class _ReadingSettingsState extends State<ReadingSettings> {
               leading: const Icon(Icons.screen_lock_rotation),
               title: Text("固定屏幕方向".tl),
               trailing: Select(
-                initialValue: int.parse(appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  76,
-                )),
+                initialValue: (int.tryParse(appdata.getEffectiveReaderSetting(
+                          effectiveComicId,
+                          effectiveSourceKey,
+                          ReaderSettingKeys.fixedScreenOrientation,
+                        )) ??
+                        0)
+                    .clamp(0, 2),
                 values: [
                   "禁用".tl,
                   "横屏".tl,
                   "竖屏".tl,
                 ],
                 onChange: (int i) {
-                  appdata.setReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    76,
-                    i.toString(),
+                  appdata.setEffectiveReaderSetting(
+                    comicId: effectiveComicId,
+                    sourceKey: effectiveSourceKey,
+                    index: ReaderSettingKeys.fixedScreenOrientation,
+                    value: i.toString(),
                   );
                   logic.update();
                   appdata.updateSettings();
@@ -875,18 +885,20 @@ class _ReadingSettingsState extends State<ReadingSettings> {
               leading: const Icon(Icons.fit_screen_outlined),
               title: Text("图片缩放".tl),
               trailing: Select(
-                initialValue: int.parse(appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  41,
-                )),
+                initialValue: (int.tryParse(appdata.getEffectiveReaderSetting(
+                          effectiveComicId,
+                          effectiveSourceKey,
+                          ReaderSettingKeys.imageBoxFit,
+                        )) ??
+                        0)
+                    .clamp(0, 2),
                 values: ["容纳".tl, "适应宽度".tl, "适应高度".tl],
                 onChange: (int i) {
-                  appdata.setReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    41,
-                    i.toString(),
+                  appdata.setEffectiveReaderSetting(
+                    comicId: effectiveComicId,
+                    sourceKey: effectiveSourceKey,
+                    index: ReaderSettingKeys.imageBoxFit,
+                    value: i.toString(),
                   );
                   appdata.updateSettings();
                   logic.photoViewController.resetWithNewBoxFit(switch (i) {
@@ -903,18 +915,18 @@ class _ReadingSettingsState extends State<ReadingSettings> {
         SliverToBoxAdapter(
           child: SwitchListTile(
             title: Text("双击缩放".tl),
-            value: appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  49,
+            value: appdata.getEffectiveReaderSetting(
+                  effectiveComicId,
+                  effectiveSourceKey,
+                  ReaderSettingKeys.doubleTapZoom,
                 ) ==
                 "1",
             onChanged: (value) {
-              appdata.setReaderSetting(
-                isEnabledSpecificSettings ? comicId : null,
-                isEnabledSpecificSettings ? sourceKey : null,
-                49,
-                value ? "1" : "0",
+              appdata.setEffectiveReaderSetting(
+                comicId: effectiveComicId,
+                sourceKey: effectiveSourceKey,
+                index: ReaderSettingKeys.doubleTapZoom,
+                value: value ? "1" : "0",
               );
               logic.update();
               appdata.updateSettings();
@@ -927,18 +939,18 @@ class _ReadingSettingsState extends State<ReadingSettings> {
           SliverToBoxAdapter(
             child: SwitchListTile(
               title: Text("限制图片最大显示宽度".tl),
-              value: appdata.getReaderSetting(
-                    isEnabledSpecificSettings ? comicId : null,
-                    isEnabledSpecificSettings ? sourceKey : null,
-                    43,
+              value: appdata.getEffectiveReaderSetting(
+                    effectiveComicId,
+                    effectiveSourceKey,
+                    ReaderSettingKeys.limitImageWidth,
                   ) ==
                   "1",
               onChanged: (b) => setState(() {
-                appdata.setReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
-                  43,
-                  b ? "1" : "0",
+                appdata.setEffectiveReaderSetting(
+                  comicId: effectiveComicId,
+                  sourceKey: effectiveSourceKey,
+                  index: ReaderSettingKeys.limitImageWidth,
+                  value: b ? "1" : "0",
                 );
                 appdata.updateSettings();
                 Future.microtask(() => logic.update());
@@ -949,18 +961,18 @@ class _ReadingSettingsState extends State<ReadingSettings> {
         SliverToBoxAdapter(
           child: SwitchListTile(
             title: Text("显示页面信息".tl),
-            value: appdata.getReaderSetting(
-                  isEnabledSpecificSettings ? comicId : null,
-                  isEnabledSpecificSettings ? sourceKey : null,
+            value: appdata.getEffectiveReaderSetting(
+                  effectiveComicId,
+                  effectiveSourceKey,
                   57,
                 ) ==
                 "1",
             onChanged: (b) => setState(() {
-              appdata.setReaderSetting(
-                isEnabledSpecificSettings ? comicId : null,
-                isEnabledSpecificSettings ? sourceKey : null,
-                57,
-                b ? "1" : "0",
+              appdata.setEffectiveReaderSetting(
+                comicId: effectiveComicId,
+                sourceKey: effectiveSourceKey,
+                index: 57,
+                value: b ? "1" : "0",
               );
               appdata.updateSettings();
               Future.microtask(() => logic.update());
@@ -971,9 +983,13 @@ class _ReadingSettingsState extends State<ReadingSettings> {
         SliverToBoxAdapter(
           child: Builder(
             builder: (context) {
-              final raw = appdata.settings.length > 18
-                  ? appdata.settings[18].trim()
-                  : "0";
+              final raw = appdata
+                  .getEffectiveReaderSetting(
+                    effectiveComicId,
+                    effectiveSourceKey,
+                    ReaderSettingKeys.reduceBrightnessInDarkMode,
+                  )
+                  .trim();
               final dimPercent = (raw.isEmpty || raw == "0")
                   ? 0
                   : (raw == "1" ? 20 : (int.tryParse(raw) ?? 0).clamp(0, 70));
@@ -1001,7 +1017,12 @@ class _ReadingSettingsState extends State<ReadingSettings> {
                       label: dimPercent == 0 ? "关闭" : "$dimPercent%",
                       onChanged: (v) {
                         final rounded = (v / 5).round() * 5;
-                        appdata.settings[18] = rounded.toString();
+                        appdata.setEffectiveReaderSetting(
+                          comicId: effectiveComicId,
+                          sourceKey: effectiveSourceKey,
+                          index: ReaderSettingKeys.reduceBrightnessInDarkMode,
+                          value: rounded.toString(),
+                        );
                         setState(() {});
                         logic.update();
                       },

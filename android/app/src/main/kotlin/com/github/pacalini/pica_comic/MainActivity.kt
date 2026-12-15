@@ -5,6 +5,8 @@ import android.app.NotificationManager
 import android.content.ActivityNotFoundException
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
+import android.view.Display
 import android.view.KeyEvent
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterFragmentActivity
@@ -25,6 +27,7 @@ import androidx.glance.appwidget.GlanceAppWidgetManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 class MainActivity: FlutterFragmentActivity() {
     var volumeListen = VolumeListen()
@@ -36,6 +39,8 @@ class MainActivity: FlutterFragmentActivity() {
     private var migrationChannel: MethodChannel? = null
     private var pendingIncomingBackupPath: String? = null
     private var animatedTextureManager: AnimatedTextureManager? = null
+    // 当前屏幕刷新率策略："auto"（同分辨率下取最高刷新率）或 "60"（锁定最接近 60Hz 的模式）
+    private var refreshRatePolicy: String = REFRESH_POLICY_AUTO
 
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -88,6 +93,33 @@ class MainActivity: FlutterFragmentActivity() {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+
+        //屏幕刷新率策略通道：仅使用 Android 标准 API，不支持或老机型自动降级
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            DISPLAY_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            try {
+                when (call.method) {
+                    "setRefreshRateMode" -> {
+                        val mode = normalizeRefreshPolicy(call.argument<String>("mode"))
+                        refreshRatePolicy = mode
+                        val applied = applyRefreshRatePolicy()
+                        result.success(applied)
+                    }
+                    "getRefreshRateInfo" -> result.success(collectRefreshRateInfo())
+                    else -> result.notImplemented()
+                }
+            } catch (error: Throwable) {
+                Log.w(TAG, "display channel failed: ${call.method}", error)
+                // 任何异常都静默降级，避免影响 Dart 侧业务
+                if (call.method == "getRefreshRateInfo") {
+                    result.success(collectRefreshRateInfo())
+                } else {
+                    result.success(false)
+                }
+            }
         }
 
         MethodChannel(
@@ -233,6 +265,130 @@ class MainActivity: FlutterFragmentActivity() {
         super.onCreate(savedInstanceState)
         handleWidgetIntent(intent)
         handleBackupIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // 回到前台时重新同步当前刷新率策略（部分 ROM 会在切后台后重置窗口属性）
+        applyRefreshRatePolicy()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // 仅在有焦点时同步，避免焦点丢失期间反复修改窗口属性
+        if (hasFocus) {
+            applyRefreshRatePolicy()
+        }
+    }
+
+    /** 归一化刷新率策略："60"/"lock60" -> "60"，其余 -> "auto"。 */
+    private fun normalizeRefreshPolicy(raw: String?): String {
+        val value = raw?.trim()?.lowercase() ?: ""
+        return when (value) {
+            "60", "lock60", "lock_60", "60hz" -> REFRESH_POLICY_60
+            else -> REFRESH_POLICY_AUTO
+        }
+    }
+
+    /** 获取当前 Activity 所在的 Display（API 30+ 使用 display 属性，低版本回退 defaultDisplay）。 */
+    private fun currentDisplay(): Display? {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            }
+        } catch (error: Throwable) {
+            Log.w(TAG, "currentDisplay failed", error)
+            null
+        }
+    }
+
+    /**
+     * 应用当前刷新率策略：
+     * - 只在与当前模式物理分辨率相同的模式中挑选，绝不切换分辨率；
+     * - "auto" 取同分辨率下刷新率最高的模式；
+     * - "60" 取同分辨率下最接近 60Hz 的模式，并写入 preferredRefreshRate = 60f。
+     */
+    private fun applyRefreshRatePolicy(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+            val display = currentDisplay() ?: return false
+            val modes = display.supportedModes
+            if (modes == null || modes.isEmpty()) return false
+            val currentMode = display.mode ?: return false
+            val width = currentMode.physicalWidth
+            val height = currentMode.physicalHeight
+            // 仅在同一物理分辨率下选择模式
+            val sameResolution = modes.filter {
+                it.physicalWidth == width && it.physicalHeight == height
+            }
+            if (sameResolution.isEmpty()) return false
+            val target = if (refreshRatePolicy == REFRESH_POLICY_60) {
+                sameResolution.minByOrNull { abs(it.refreshRate - 60f) }
+            } else {
+                sameResolution.maxByOrNull { it.refreshRate }
+            } ?: return false
+            val attrs = window.attributes
+            attrs.preferredDisplayModeId = target.modeId
+            attrs.preferredRefreshRate = if (refreshRatePolicy == REFRESH_POLICY_60) {
+                60f
+            } else {
+                target.refreshRate
+            }
+            window.attributes = attrs
+            true
+        } catch (error: Throwable) {
+            Log.w(TAG, "applyRefreshRatePolicy failed", error)
+            false
+        }
+    }
+
+    /** 汇总刷新率信息，供 Dart 侧调试与展示；任何字段获取失败都不抛异常。 */
+    private fun collectRefreshRateInfo(): Map<String, Any?> {
+        val info = mutableMapOf<String, Any?>(
+            "policy" to refreshRatePolicy,
+            "supported" to false,
+        )
+        try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return info
+            val display = currentDisplay() ?: return info
+            val modes = display.supportedModes
+            val currentMode = display.mode
+            val supported = modes != null && modes.isNotEmpty()
+            info["supported"] = supported
+            if (currentMode != null) {
+                info["width"] = currentMode.physicalWidth
+                info["height"] = currentMode.physicalHeight
+                info["refreshRate"] = currentMode.refreshRate.toDouble()
+                info["modeId"] = currentMode.modeId
+            }
+            if (modes != null) {
+                info["modeCount"] = modes.size
+                info["refreshRates"] = modes
+                    .map { Math.round(it.refreshRate * 100.0) / 100.0 }
+                    .distinct()
+                    .sorted()
+                if (currentMode != null) {
+                    // 与当前分辨率一致的模式列表（便于 Dart 侧判断可用刷新率）
+                    info["sameResolutionRefreshRates"] = modes
+                        .filter {
+                            it.physicalWidth == currentMode.physicalWidth &&
+                                it.physicalHeight == currentMode.physicalHeight
+                        }
+                        .map { Math.round(it.refreshRate * 100.0) / 100.0 }
+                        .distinct()
+                        .sorted()
+                }
+            }
+            val attrs = window.attributes
+            info["preferredRefreshRate"] = attrs.preferredRefreshRate.toDouble()
+            info["preferredDisplayModeId"] = attrs.preferredDisplayModeId
+        } catch (error: Throwable) {
+            Log.w(TAG, "collectRefreshRateInfo failed", error)
+        }
+        return info
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -646,6 +802,10 @@ class MainActivity: FlutterFragmentActivity() {
     }
 
     companion object {
+        private const val TAG = "PicaDisplayRefresh"
+        private const val DISPLAY_CHANNEL = "com.ikura.picacomic/display"
+        private const val REFRESH_POLICY_AUTO = "auto"
+        private const val REFRESH_POLICY_60 = "60"
         private const val DIRECTORY_CHANNEL = "ezvenera/directory"
         private const val MIGRATION_CHANNEL = "pica_comic/migration"
         private const val DOWNLOAD_SERVICE_CHANNEL =

@@ -128,7 +128,7 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
 
   static var _cacheSize = 0;
 
-  static var _cacheSizeLimit = 50 * 1024 * 1024;
+  static var _cacheSizeLimit = 32 * 1024 * 1024;
 
   static void _checkCacheSize(){
     while (_cacheSize > _cacheSizeLimit){

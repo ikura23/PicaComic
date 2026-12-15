@@ -998,6 +998,46 @@ class LocalComicMetadataStore {
   Future<void> save(String comicPath, LocalComicMetadata meta) async {
     await ensureLoaded();
     _map[_keyFor(comicPath)] = meta;
+    await _flush();
+  }
+
+  /// 仅移除单条元数据记录，绝不触碰磁盘上的漫画原件。
+  Future<bool> remove(String comicPath) async {
+    await ensureLoaded();
+    final key = _keyFor(comicPath);
+    if (_map.remove(key) == null) return false;
+    await _flush();
+    return true;
+  }
+
+  /// 移除位于 [directoryPath] 之下（含其自身）的所有元数据记录，绝不触碰磁盘原件。
+  Future<int> removeUnderDirectory(String directoryPath) async {
+    await ensureLoaded();
+    final trimmed = directoryPath.trim();
+    if (trimmed.isEmpty) return 0;
+    final normalizedRoot = p.normalize(p.absolute(trimmed));
+    final sep = Platform.pathSeparator;
+    final prefix = normalizedRoot.endsWith(sep)
+        ? normalizedRoot
+        : '$normalizedRoot$sep';
+    final lowerRoot = normalizedRoot.toLowerCase();
+    final lowerPrefix = prefix.toLowerCase();
+    final keysToRemove = <String>[];
+    for (final key in _map.keys) {
+      final normalizedKey = p.normalize(p.absolute(key)).toLowerCase();
+      if (normalizedKey == lowerRoot || normalizedKey.startsWith(lowerPrefix)) {
+        keysToRemove.add(key);
+      }
+    }
+    if (keysToRemove.isEmpty) return 0;
+    for (final key in keysToRemove) {
+      _map.remove(key);
+    }
+    await _flush();
+    return keysToRemove.length;
+  }
+
+  Future<void> _flush() async {
     try {
       _storeFile.parent.createSync(recursive: true);
       await _storeFile.writeAsString(
@@ -1451,4 +1491,296 @@ class LocalComicSourceEnricher {
       matchedAt: DateTime.now().millisecondsSinceEpoch,
     );
   }
+}
+
+/// 本地压缩包缓存（`local_archive_pages` / `local_archive_covers`）容量与残留清理管理器。
+///
+/// - `local_archive_pages`：默认容量上限 512 MB、最大文件数 2000，按 `mtime` 作为 LRU 时间戳，
+///   写入/命中时刷新 `mtime`，超限时按 `mtime` 升序淘汰最旧文件；
+/// - `local_archive_covers`：默认 30 天过期 + 128 MB 容量上限；
+/// - 两个目录都会清理残留的 `*.part` 临时文件；
+/// - 通过 [cleanupThrottled] 做节流，避免高频触发全目录扫描。
+class ArchiveCacheManager {
+  ArchiveCacheManager({
+    String? pagesDir,
+    String? coversDir,
+    this.maxPagesBytes = 512 * 1024 * 1024,
+    this.maxPagesFiles = 2000,
+    this.maxCoversBytes = 128 * 1024 * 1024,
+    this.coversMaxAge = const Duration(days: 30),
+    this.throttleInterval = const Duration(minutes: 10),
+  })  : pagesDir = pagesDir ??
+            '${App.cachePath}${Platform.pathSeparator}local_archive_pages',
+        coversDir = coversDir ??
+            '${App.cachePath}${Platform.pathSeparator}local_archive_covers';
+
+  static final ArchiveCacheManager instance = ArchiveCacheManager();
+
+  final String pagesDir;
+  final String coversDir;
+  final int maxPagesBytes;
+  final int maxPagesFiles;
+  final int maxCoversBytes;
+  final Duration coversMaxAge;
+  final Duration throttleInterval;
+
+  DateTime? _lastCleanupAt;
+
+  /// 刷新缓存文件 `mtime`，作为 LRU 时间戳（写入/命中时调用）。
+  void touch(String filePath) {
+    try {
+      final file = File(filePath);
+      if (file.existsSync()) {
+        file.setLastModifiedSync(DateTime.now());
+      }
+    } catch (_) {
+      // 文件可能已被清理或正在使用，忽略刷新失败。
+    }
+  }
+
+  /// 节流清理入口：距上次清理不足 [throttleInterval] 时直接跳过。
+  Future<void> cleanupThrottled() async {
+    final now = DateTime.now();
+    final last = _lastCleanupAt;
+    if (last != null && now.difference(last) < throttleInterval) {
+      return;
+    }
+    _lastCleanupAt = now;
+    await cleanup();
+  }
+
+  /// 完整清理：删除 `*.part` 残留、过期封面并按容量/数量上限淘汰最旧文件。
+  Future<void> cleanup() async {
+    await _cleanupPartFiles(pagesDir);
+    await _cleanupPartFiles(coversDir);
+    await _enforceCoversLimit();
+    await _enforcePagesLimit();
+  }
+
+  Future<void> _cleanupPartFiles(String dirPath) async {
+    final dir = Directory(dirPath);
+    try {
+      if (!await dir.exists()) return;
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        if (!entity.path.toLowerCase().endsWith('.part')) continue;
+        try {
+          await entity.delete();
+        } on FileSystemException {
+          // 文件可能正被写入或已删除。
+        }
+      }
+    } on FileSystemException {
+      // 目录不可访问时跳过。
+    }
+  }
+
+  Future<void> _enforceCoversLimit() async {
+    final entries = await _collectFiles(coversDir);
+    if (entries.isEmpty) return;
+    final cutoff = DateTime.now().subtract(coversMaxAge);
+
+    var totalBytes = 0;
+    final survivors = <_CacheFileEntry>[];
+    for (final entry in entries) {
+      if (entry.modified.isBefore(cutoff)) {
+        await _tryDelete(entry.file);
+        continue;
+      }
+      totalBytes += entry.size;
+      survivors.add(entry);
+    }
+
+    if (totalBytes <= maxCoversBytes) return;
+    survivors.sort((a, b) => a.modified.compareTo(b.modified));
+    var remaining = totalBytes;
+    for (final entry in survivors) {
+      if (remaining <= maxCoversBytes) break;
+      await _tryDelete(entry.file);
+      remaining -= entry.size;
+    }
+  }
+
+  Future<void> _enforcePagesLimit() async {
+    final entries = await _collectFiles(pagesDir);
+    if (entries.isEmpty) return;
+    entries.sort((a, b) => a.modified.compareTo(b.modified));
+
+    var totalBytes = entries.fold<int>(0, (acc, e) => acc + e.size);
+    var totalFiles = entries.length;
+    if (totalBytes <= maxPagesBytes && totalFiles <= maxPagesFiles) return;
+
+    for (final entry in entries) {
+      if (totalBytes <= maxPagesBytes && totalFiles <= maxPagesFiles) break;
+      await _tryDelete(entry.file);
+      totalBytes -= entry.size;
+      totalFiles -= 1;
+    }
+  }
+
+  Future<List<_CacheFileEntry>> _collectFiles(String dirPath) async {
+    final dir = Directory(dirPath);
+    final result = <_CacheFileEntry>[];
+    try {
+      if (!await dir.exists()) return result;
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        try {
+          final stat = await entity.stat();
+          result.add(
+            _CacheFileEntry(
+              file: entity,
+              size: stat.size,
+              modified: stat.modified,
+            ),
+          );
+        } on FileSystemException {
+          // 单个文件 stat 失败时跳过。
+        }
+      }
+    } on FileSystemException {
+      // 目录不可访问时返回已收集的结果。
+    }
+    return result;
+  }
+
+  Future<void> _tryDelete(File file) async {
+    try {
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } on FileSystemException {
+      // 文件可能正在使用或已被系统清除。
+    }
+  }
+}
+
+class _CacheFileEntry {
+  const _CacheFileEntry({
+    required this.file,
+    required this.size,
+    required this.modified,
+  });
+
+  final File file;
+  final int size;
+  final DateTime modified;
+}
+
+/// 规范化路径（尽量解析符号链接，失败时退化为绝对规范化路径）。
+String _resolveRealPathForSafety(String rawPath) {
+  final trimmed = rawPath.trim();
+  if (trimmed.isEmpty) return '';
+  try {
+    final file = File(trimmed);
+    if (file.existsSync()) {
+      return p.normalize(file.resolveSymbolicLinksSync());
+    }
+  } catch (_) {
+    // 符号链接解析失败时继续走目录/规范化路径兜底。
+  }
+  try {
+    final dir = Directory(trimmed);
+    if (dir.existsSync()) {
+      return p.normalize(dir.resolveSymbolicLinksSync());
+    }
+  } catch (_) {
+    // 继续走纯路径规范化兜底。
+  }
+  try {
+    return p.normalize(p.absolute(trimmed));
+  } catch (_) {
+    return p.normalize(trimmed);
+  }
+}
+
+/// 防绕过的托管路径安全判定：仅当 [targetPath] 严格位于 [managedRootPath] 内部时返回 `true`。
+///
+/// 会同时检查规范化路径与符号链接解析后的真实路径，杜绝 `..` 穿越与符号链接逃逸；
+/// 永远不会把 [managedRootPath] 本身或任何外部路径判为托管路径。
+bool isManagedLocalCopyPath(String targetPath, String managedRootPath) {
+  final rootRaw = managedRootPath.trim();
+  final targetRaw = targetPath.trim();
+  if (rootRaw.isEmpty || targetRaw.isEmpty) return false;
+
+  final sep = Platform.pathSeparator;
+  final caseInsensitive = Platform.isWindows || Platform.isMacOS;
+
+  String fold(String value) => caseInsensitive ? value.toLowerCase() : value;
+
+  bool strictlyInside(String root, String target) {
+    final foldedRoot = fold(root);
+    final foldedTarget = fold(target);
+    if (foldedTarget == foldedRoot) return false;
+    final prefix =
+        foldedRoot.endsWith(sep) ? foldedRoot : '$foldedRoot$sep';
+    if (!foldedTarget.startsWith(prefix)) return false;
+    // 目标不能等于前缀本身（即不能是 root 目录自身）。
+    final remainder = foldedTarget.substring(prefix.length);
+    return remainder.isNotEmpty && remainder != sep;
+  }
+
+  final normalizedRoot = p.normalize(p.absolute(rootRaw));
+  final normalizedTarget = p.normalize(p.absolute(targetRaw));
+  if (!strictlyInside(normalizedRoot, normalizedTarget)) return false;
+
+  final realRoot = _resolveRealPathForSafety(rootRaw);
+  final realTarget = _resolveRealPathForSafety(targetRaw);
+  if (realRoot.isEmpty || realTarget.isEmpty) return false;
+  return strictlyInside(realRoot, realTarget);
+}
+
+/// 仅清理 [LocalComicMetadataStore] 中的记录，100% 不触碰磁盘上的漫画原件。
+Future<void> removeLocalRecordOnly(String comicPath) async {
+  try {
+    await LocalComicMetadataStore.instance.remove(comicPath);
+    await LocalComicMetadataStore.instance.removeUnderDirectory(comicPath);
+  } catch (e, s) {
+    LogManager.addLog(
+      LogLevel.warning,
+      'LocalArchive',
+      'Failed to remove local metadata record for $comicPath: $e\n$s',
+    );
+  }
+}
+
+/// 安全删除托管本地副本：先经 [isManagedLocalCopyPath] 校验，未通过直接抛出 [StateError]；
+/// 通过后才删除磁盘上的托管副本并清理对应元数据记录。
+Future<bool> deleteManagedLocalCopy({
+  required String targetPath,
+  required String managedRootPath,
+}) async {
+  if (!isManagedLocalCopyPath(targetPath, managedRootPath)) {
+    LogManager.addLog(
+      LogLevel.error,
+      'LocalArchive',
+      'Refused to delete non-managed path: $targetPath (root: $managedRootPath)',
+    );
+    throw StateError(
+      'Refused to delete non-managed local copy path: $targetPath',
+    );
+  }
+
+  final trimmed = targetPath.trim();
+  final file = File(trimmed);
+  final dir = Directory(trimmed);
+  var deleted = false;
+  try {
+    if (file.existsSync()) {
+      await file.delete();
+      deleted = true;
+    } else if (dir.existsSync()) {
+      await dir.delete(recursive: true);
+      deleted = true;
+    }
+  } on FileSystemException catch (e) {
+    LogManager.addLog(
+      LogLevel.warning,
+      'LocalArchive',
+      'Failed to delete managed local copy $trimmed: $e',
+    );
+  }
+
+  await removeLocalRecordOnly(trimmed);
+  return deleted;
 }

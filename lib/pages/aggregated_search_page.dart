@@ -3,6 +3,9 @@ import 'package:shimmer_animation/shimmer_animation.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
+import 'package:pica_comic/foundation/image_loader/stream_image_provider.dart';
+import 'package:pica_comic/foundation/image_manager.dart';
+import 'package:pica_comic/foundation/source_health_manager.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/comic_page.dart';
@@ -38,7 +41,10 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
   @override
   void initState() {
     var all = ComicSource.sources
-        .where((e) => e.searchPageData != null)
+        .where(
+          (e) =>
+              e.searchPageData != null && e.searchPageData!.loadPage != null,
+        )
         .map((e) => e.key)
         .toList();
     sources = all.map((e) => ComicSource.find(e)!).toList();
@@ -82,7 +88,6 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
         body: _MergedSearchComicList(
           key: ValueKey(_keyword),
           keyword: _keyword,
-          header: const SliverToBoxAdapter(),
         ),
       );
     }
@@ -145,17 +150,174 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
   }
 }
 
-class _MergedSearchComicList extends ComicsPage<BaseComic> {
+String _shortSearchFailure(String? message) {
+  final text = (message ?? '').trim();
+  if (text.isEmpty) return '搜索失败';
+  final firstLine = text.split('\n').first.trim();
+  if (firstLine.length <= 26) return firstLine;
+  return '${firstLine.substring(0, 26)}…';
+}
+
+class _MergedSearchComicList extends StatefulWidget {
   _MergedSearchComicList({
     super.key,
     required this.keyword,
-    required this.header,
   });
 
   final String keyword;
 
   @override
-  final Widget header;
+  State<_MergedSearchComicList> createState() => _MergedSearchComicListState();
+}
+
+class _MergedSearchComicListState extends State<_MergedSearchComicList> {
+  final ValueNotifier<Map<String, String>> _failed =
+      ValueNotifier<Map<String, String>>(const {});
+  final ValueNotifier<Set<String>> _retrying =
+      ValueNotifier<Set<String>>(const {});
+  final Map<BaseComic, String> _comicSources = Map.identity();
+
+  @override
+  void dispose() {
+    _failed.dispose();
+    _retrying.dispose();
+    super.dispose();
+  }
+
+  void _applyFailures(Map<String, String> failures, {required bool replace}) {
+    if (!mounted) return;
+    final next = replace
+        ? <String, String>{}
+        : Map<String, String>.from(_failed.value);
+    next.addAll(failures);
+    _failed.value = Map.unmodifiable(next);
+  }
+
+  void _clearFailure(String key) {
+    if (!mounted) return;
+    if (!_failed.value.containsKey(key)) return;
+    final next = Map<String, String>.from(_failed.value)..remove(key);
+    _failed.value = Map.unmodifiable(next);
+  }
+
+  void _setFailure(String key, String reason) {
+    if (!mounted) return;
+    final next = Map<String, String>.from(_failed.value);
+    next[key] = reason;
+    _failed.value = Map.unmodifiable(next);
+  }
+
+  Future<void> _retrySource(String key) async {
+    if (_retrying.value.contains(key)) return;
+    _retrying.value = Set.unmodifiable({..._retrying.value, key});
+    final source = ComicSource.find(key);
+    final data = source?.searchPageData;
+    if (source == null || data == null || data.loadPage == null) {
+      _setFailure(key, '不支持搜索');
+      _retrying.value = Set.unmodifiable(
+        Set<String>.from(_retrying.value)..remove(key),
+      );
+      return;
+    }
+    final logic = StateController.findOrNull<ComicsPageLogic<BaseComic>>(
+      tag: _MergedComicsPage.tagName,
+    );
+    final page = logic?.current ?? 1;
+    try {
+      final options = (data.searchOptions ?? [])
+          .map((e) => e.defaultValue)
+          .toList();
+      final res = await loadSearchSource(
+        () => data.loadPage!(widget.keyword, page, options),
+      );
+      if (res.error) {
+        _setFailure(key, _shortSearchFailure(res.errorMessage));
+        return;
+      }
+      _clearFailure(key);
+      _mergeRetriedComics(key, res.data, logic);
+    } catch (e) {
+      _setFailure(key, _shortSearchFailure(e.toString()));
+    } finally {
+      if (mounted) {
+        _retrying.value = Set.unmodifiable(
+          Set<String>.from(_retrying.value)..remove(key),
+        );
+      }
+    }
+  }
+
+  void _mergeRetriedComics(
+    String key,
+    List<BaseComic> fresh,
+    ComicsPageLogic<BaseComic>? logic,
+  ) {
+    final existing = <String>{};
+    if (logic != null) {
+      final currentList =
+          logic.dividedComics?[logic.current] ?? logic.comics ?? const <BaseComic>[];
+      for (final c in currentList) {
+        existing.add('${_comicSources[c] ?? '__aggregated__'}:${c.id}');
+      }
+    }
+    final added = <BaseComic>[];
+    for (final comic in fresh) {
+      if (existing.add('$key:${comic.id}')) {
+        _comicSources[comic] = key;
+        added.add(comic);
+      }
+    }
+    if (added.isEmpty || logic == null) return;
+    if (logic.comics == null) {
+      final list = List<BaseComic>.from(added);
+      logic.comics = list;
+      logic.dividedComics = {logic.current: list};
+      logic.message = null;
+      logic.loading = false;
+    } else {
+      logic.comics!.addAll(added);
+      final pageList = logic.dividedComics?[logic.current];
+      if (pageList != null && !identical(pageList, logic.comics)) {
+        pageList.addAll(added);
+      }
+    }
+    logic.update();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _MergedComicsPage(
+      key: ValueKey(widget.keyword),
+      keyword: widget.keyword,
+      comicSources: _comicSources,
+      failed: _failed,
+      retrying: _retrying,
+      onFailures: _applyFailures,
+      onRetry: _retrySource,
+    );
+  }
+}
+
+class _MergedComicsPage extends ComicsPage<BaseComic> {
+  const _MergedComicsPage({
+    super.key,
+    required this.keyword,
+    required this.comicSources,
+    required this.failed,
+    required this.retrying,
+    required this.onFailures,
+    required this.onRetry,
+  });
+
+  static const tagName = "aggregated_merged";
+
+  final String keyword;
+  final Map<BaseComic, String> comicSources;
+  final ValueNotifier<Map<String, String>> failed;
+  final ValueNotifier<Set<String>> retrying;
+  final void Function(Map<String, String> failures, {required bool replace})
+      onFailures;
+  final void Function(String key) onRetry;
 
   @override
   String get sourceKey => "__aggregated__";
@@ -164,9 +326,16 @@ class _MergedSearchComicList extends ComicsPage<BaseComic> {
   String? get title => null;
 
   @override
-  String? get tag => "aggregated_merged";
+  String? get tag => tagName;
 
-  final Map<BaseComic, String> _comicSources = Map.identity();
+  @override
+  Widget get header => SliverToBoxAdapter(
+        child: _MergedFailedSourcesBar(
+          failed: failed,
+          retrying: retrying,
+          onRetry: onRetry,
+        ),
+      );
 
   @override
   Future<Res<List<BaseComic>>> getComics(int i) async {
@@ -175,6 +344,9 @@ class _MergedSearchComicList extends ComicsPage<BaseComic> {
           (e) => e.searchPageData != null && e.searchPageData!.loadPage != null,
         )
         .toList();
+    if (sources.isEmpty) {
+      return const Res.error('没有可用的搜索源');
+    }
 
     // Fetch all sources in parallel
     final results = await Future.wait(
@@ -191,23 +363,29 @@ class _MergedSearchComicList extends ComicsPage<BaseComic> {
 
     final pages = <String, List<BaseComic>>{};
     int? maxPages;
+    final failures = <String, String>{};
     for (final r in results) {
-      if (r.res.error) continue;
+      if (r.res.error) {
+        failures[r.source.key] = _shortSearchFailure(r.res.errorMessage);
+        continue;
+      }
       pages[r.source.key] = r.res.data;
       final count = r.res.subData;
       if (count is int && (maxPages == null || count > maxPages)) {
         maxPages = count;
       }
     }
+    onFailures(failures, replace: i == 1);
     if (pages.isEmpty && results.isNotEmpty) {
-      return const Res.error('所有来源搜索失败，请重试');
+      // 保留空列表而非整体错误页，让顶部「失败源提示条」可逐个重试。
+      return const Res<List<BaseComic>>([], subData: 1);
     }
     final merged = <BaseComic>[];
     for (final (key, comic) in interleaveSearchResults(
       pages,
       (item) => item.id,
     )) {
-      _comicSources[comic] = key;
+      comicSources[comic] = key;
       merged.add(comic);
     }
     return Res<List<BaseComic>>(merged, subData: maxPages);
@@ -218,8 +396,97 @@ class _MergedSearchComicList extends ComicsPage<BaseComic> {
     return buildComicTile(
       context,
       item,
-      _comicSources[item] ?? sourceKey,
+      comicSources[item] ?? sourceKey,
       addonMenuOptions: addonMenuOptions,
+    );
+  }
+}
+
+class _MergedFailedSourcesBar extends StatelessWidget {
+  const _MergedFailedSourcesBar({
+    required this.failed,
+    required this.retrying,
+    required this.onRetry,
+  });
+
+  final ValueNotifier<Map<String, String>> failed;
+  final ValueNotifier<Set<String>> retrying;
+  final void Function(String key) onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<Map<String, String>>(
+      valueListenable: failed,
+      builder: (context, failedMap, _) {
+        if (failedMap.isEmpty) return const SizedBox.shrink();
+        return ValueListenableBuilder<Set<String>>(
+          valueListenable: retrying,
+          builder: (context, retryingSet, _) {
+            final cs = Theme.of(context).colorScheme;
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.error_outline, size: 15, color: cs.error),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          '部分来源搜索失败，点击标签可单独重试'.tl,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: cs.error,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: failedMap.entries.map((entry) {
+                      final name =
+                          ComicSource.find(entry.key)?.name.tl ?? entry.key;
+                      final busy = retryingSet.contains(entry.key);
+                      return ActionChip(
+                        visualDensity: VisualDensity.compact,
+                        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        avatar: busy
+                            ? const SizedBox(
+                                width: 12,
+                                height: 12,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : Icon(
+                                Icons.refresh,
+                                size: 14,
+                                color: cs.error,
+                              ),
+                        label: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 220),
+                          child: Text(
+                            '$name：${entry.value}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                        onPressed: busy ? null : () => onRetry(entry.key),
+                      );
+                    }).toList(),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
     );
   }
 }
@@ -254,6 +521,11 @@ class _SearchResultItemState extends State<_SearchResultItem>
   String? error;
 
   int _request = 0;
+
+  bool get _hasFailed => !isLoading && error != null;
+
+  bool get _isEmptyResult =>
+      !isLoading && error == null && (comics == null || comics!.isEmpty);
 
   Future<void> load() async {
     final request = ++_request;
@@ -312,8 +584,18 @@ class _SearchResultItemState extends State<_SearchResultItem>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Expanded(
-            child: IgnorePointer(
-              child: buildComicTile(context, c, widget.source.key),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: AnimatedImage(
+                image: StreamImageProvider(
+                  () => ImageManager()
+                      .getCustomThumbnail(c.cover, widget.source.key),
+                  c.id,
+                ),
+                fit: BoxFit.cover,
+                width: double.infinity,
+                height: double.infinity,
+              ),
             ),
           ),
           Padding(
@@ -361,27 +643,30 @@ class _SearchResultItemState extends State<_SearchResultItem>
     return child.paddingLeft(_kLeftPadding).paddingBottom(2);
   }
 
+  void _retry() {
+    setState(() {
+      isLoading = true;
+      error = null;
+      comics = null;
+    });
+    load();
+  }
+
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    final cs = Theme.of(context).colorScheme;
+    final canRetry = widget.source.searchPageData?.loadPage != null;
     final content = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         ListTile(
           title: Text(widget.source.name.tl),
-          trailing:
-              error != null &&
-                  !isLoading &&
-                  widget.source.searchPageData?.loadPage != null
-              ? TextButton(
-                  onPressed: () {
-                    setState(() {
-                      isLoading = true;
-                      error = null;
-                    });
-                    load();
-                  },
-                  child: const Text('重试'),
+          trailing: _hasFailed && canRetry
+              ? TextButton.icon(
+                  onPressed: _retry,
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: Text('重试'.tl),
                 )
               : null,
         ),
@@ -413,20 +698,54 @@ class _SearchResultItemState extends State<_SearchResultItem>
               ),
             ),
           )
-        else if (error != null || comics == null || comics!.isEmpty)
+        else if (_hasFailed)
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 72),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: cs.errorContainer.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.cloud_off_rounded,
+                        size: 18, color: cs.error),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        formatDisplayErrorMessage(error!),
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: cs.onErrorContainer,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        else if (_isEmptyResult)
           SizedBox(
-            height: _kComicHeight,
+            height: 64,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(
                 children: [
-                  const Icon(Icons.error_outline),
+                  Icon(Icons.search_off, color: cs.onSurfaceVariant),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      error ?? "No search results found".tl,
-                      maxLines: 1,
+                      "No search results found".tl,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: cs.onSurfaceVariant),
                     ),
                   ),
                 ],

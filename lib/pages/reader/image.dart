@@ -89,12 +89,14 @@ class ComicImage extends StatefulWidget {
   State<ComicImage> createState() => _ComicImageState();
 }
 
-class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
+class _ComicImageState extends State<ComicImage> {
   ImageStream? _imageStream;
   ImageInfo? _imageInfo;
   final ValueNotifier<ImageInfo?> _frameNotifier = ValueNotifier<ImageInfo?>(null);
   bool _isAnimated = false;
-  ImageChunkEvent? _loadingProgress;
+  /// 下载/解压进度通过 ValueNotifier 局部刷新进度环，避免每收到一个 chunk 就整卡 setState。
+  final ValueNotifier<ImageChunkEvent?> _loadingProgress =
+      ValueNotifier<ImageChunkEvent?>(null);
   bool _isListeningToStream = false;
   late bool _invertColors;
   int? _frameNumber;
@@ -125,7 +127,6 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
     _scrollAwareContext = DisposableBuildContext<State<ComicImage>>(this);
     widget.onInit?.call(this);
   }
@@ -134,7 +135,6 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   void dispose() {
     // 原生直通模式下可能从未创建过 ImageStream，因此不能断言其非空。
     _nativeProbeToken++;
-    WidgetsBinding.instance.removeObserver(this);
     if (_imageStream != null) {
       _stopListeningToStream();
     }
@@ -142,6 +142,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     _scrollAwareContext.dispose();
     _replaceImage(info: null);
     _frameNotifier.dispose();
+    _loadingProgress.dispose();
     widget.onDispose?.call(this);
     super.dispose();
   }
@@ -171,14 +172,6 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
       _nativeProbeToken++;
       _resolveImage();
     }
-  }
-
-  @override
-  void didChangeAccessibilityFeatures() {
-    super.didChangeAccessibilityFeatures();
-    setState(() {
-      _updateInvertColors();
-    });
   }
 
   @override
@@ -259,7 +252,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     setState(() {
       _nativeAnimatedPath = path;
       _isAnimated = true;
-      _loadingProgress = null;
+      _loadingProgress.value = null;
       _lastException = null;
     });
 
@@ -324,7 +317,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     final isFirstFrame = _frameNumber == null || _imageInfo == null;
     final becameAnimated = !_isAnimated && _frameNumber != null;
     _replaceImage(info: imageInfo);
-    _loadingProgress = null;
+    _loadingProgress.value = null;
     _lastException = null;
     _frameNumber = _frameNumber == null ? 0 : _frameNumber! + 1;
     _wasSynchronouslyLoaded = _wasSynchronouslyLoaded | synchronousCall;
@@ -346,10 +339,11 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
   }
 
   void _handleImageChunk(ImageChunkEvent event) {
-    setState(() {
-      _loadingProgress = event;
+    // 仅更新进度容器，不触发整卡重建。
+    _loadingProgress.value = event;
+    if (_lastException != null) {
       _lastException = null;
-    });
+    }
   }
 
   void _replaceImage({required ImageInfo? info}) {
@@ -376,7 +370,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     }
 
     setState(() {
-      _loadingProgress = null;
+      _loadingProgress.value = null;
       _frameNumber = null;
       _isAnimated = false;
       _wasSynchronouslyLoaded = false;
@@ -426,7 +420,7 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
 
   void _retry() {
     setState(() {
-      _loadingProgress = null;
+      _loadingProgress.value = null;
       _lastException = null;
       _nativeAnimatedPath = null;
       _nativeFallback = false;
@@ -615,16 +609,22 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
           child: SizedBox(
             width: 24,
             height: 24,
-            child: CircularProgressIndicator(
-              backgroundColor: brightness == Brightness.dark
-                  ? Colors.white24
-                  : Colors.black12,
-              strokeWidth: 3,
-              value: (_loadingProgress != null &&
-                  _loadingProgress!.expectedTotalBytes!=null &&
-                  _loadingProgress!.expectedTotalBytes! != 0)
-                  ?_loadingProgress!.cumulativeBytesLoaded / _loadingProgress!.expectedTotalBytes!
-                  :0,
+            child: ValueListenableBuilder<ImageChunkEvent?>(
+              valueListenable: _loadingProgress,
+              builder: (context, progress, _) {
+                return CircularProgressIndicator(
+                  backgroundColor: brightness == Brightness.dark
+                      ? Colors.white24
+                      : Colors.black12,
+                  strokeWidth: 3,
+                  value: (progress != null &&
+                          progress.expectedTotalBytes != null &&
+                          progress.expectedTotalBytes! != 0)
+                      ? progress.cumulativeBytesLoaded /
+                          progress.expectedTotalBytes!
+                      : 0,
+                );
+              },
             ),
           ),
         ),
@@ -637,7 +637,8 @@ class _ComicImageState extends State<ComicImage> with WidgetsBindingObserver {
     super.debugFillProperties(description);
     description.add(DiagnosticsProperty<ImageStream>('stream', _imageStream));
     description.add(DiagnosticsProperty<ImageInfo>('pixels', _imageInfo));
-    description.add(DiagnosticsProperty<ImageChunkEvent>('loadingProgress', _loadingProgress));
+    description.add(DiagnosticsProperty<ImageChunkEvent>(
+        'loadingProgress', _loadingProgress.value));
     description.add(DiagnosticsProperty<int>('frameNumber', _frameNumber));
     description.add(DiagnosticsProperty<bool>('wasSynchronouslyLoaded', _wasSynchronouslyLoaded));
   }

@@ -81,7 +81,7 @@ class _SettingsSearchEntry {
   String? get section {
     if (category == 0) {
       return switch (title) {
-        '主题模式' || '主题颜色' || '语言' => '外观',
+        '主题模式' || '主题颜色' || '语言' || '刷新率策略' => '外观',
         _ => '布局与导航',
       };
     }
@@ -568,6 +568,24 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
 
   // --- 0: Appearance & layout ---
   _SettingsSearchEntry("语言", 0, keywords: ["locale", "language"]),
+  _SettingsSearchEntry(
+    "刷新率策略",
+    0,
+    keywords: [
+      "refresh rate",
+      "refresh",
+      "hz",
+      "60hz",
+      "高刷新率",
+      "高刷",
+      "60Hz 省电",
+      "省电",
+      "display",
+      "screen",
+      "battery",
+    ],
+    visible: () => App.isAndroid,
+  ),
 
   // --- 10: Privacy & device ---
   _SettingsSearchEntry(
