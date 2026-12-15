@@ -91,12 +91,13 @@ set_target_properties(${BINARY_NAME}
 include(flutter/generated_plugins.cmake)
 
 # 修复 Linux 端 libflutter_onnxruntime_plugin.so 继承 $ORIGIN/lib 导致与系统 libonnxruntime 冲突的问题
+# 仅设置安装期 INSTALL_RPATH，避免构建链接阶段丢掉构建目录中的 libonnxruntime.so.1 搜索路径
 if(TARGET flutter_onnxruntime_plugin)
   set_target_properties(flutter_onnxruntime_plugin PROPERTIES
     INSTALL_RPATH "$ORIGIN"
-    BUILD_WITH_INSTALL_RPATH TRUE
   )
 endif()
+target_link_options(${BINARY_NAME} PRIVATE "-Wl,--allow-shlib-undefined")
 
 
 # === Installation ===
