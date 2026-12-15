@@ -166,9 +166,9 @@ jobs:
   build-ios:
     name: Build iOS Unsigned IPA
     needs: test
-    runs-on: macos-14
+    runs-on: macos-latest
     continue-on-error: true
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
