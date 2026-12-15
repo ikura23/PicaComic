@@ -8,6 +8,8 @@ import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/network/webdav.dart';
 import 'package:pica_comic/pages/settings/app_updater.dart';
 import 'package:pica_comic/utils/app_links.dart';
+import 'package:pica_comic/utils/clipboard_sanitizer.dart';
+import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/utils/background_service.dart';
 import 'package:pica_comic/utils/history_reader_launcher.dart';
 import 'package:pica_comic/utils/android_widget.dart';
@@ -15,6 +17,7 @@ import 'package:pica_comic/utils/ohos_continuation.dart';
 import 'package:pica_comic/utils/ohos_widget.dart';
 import 'package:pica_comic/utils/translations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/tools.dart';
 
 import 'category_page.dart';
@@ -34,12 +37,36 @@ import 'reader/comic_reading_page.dart';
 
 bool _haveClipboardDialog = false;
 
+/// 上一次已弹窗提示过的 JM 车牌剪贴板文本，用于去重避免重复打扰。
+String? _lastPromptedJmClipboardText;
+
 void checkClipboard() async {
-  if (appdata.settings[61] == "0") {
+  // 仅在应用处于前台且没有正在展示的剪贴板弹窗时执行
+  if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
     return;
   }
-  var data = await Clipboard.getData(Clipboard.kTextPlain);
-  if (data?.text != null && canHandle(data!.text!)) {
+  if (_haveClipboardDialog) {
+    return;
+  }
+
+  final checkLink = appdata.settings[61] == "1";
+  // 自动识别 JM 号默认开启，仅当用户显式设为 "0" 时关闭
+  final autoDetectJm =
+      appdata.settings.length > 116 ? appdata.settings[116] != "0" : true;
+
+  // 两个开关都关闭时直接返回，不读取剪贴板（零隐私弹窗）
+  if (!checkLink && !autoDetectJm) {
+    return;
+  }
+
+  // 只读取一次剪贴板，合并 URL 识别与 JM 号识别，避免重复触发系统提示
+  final data = await Clipboard.getData(Clipboard.kTextPlain);
+  final text = data?.text;
+  if (text == null || text.trim().isEmpty) {
+    return;
+  }
+
+  if (checkLink && canHandle(text)) {
     await Future.delayed(const Duration(milliseconds: 200));
     if (_haveClipboardDialog) {
       return;
@@ -49,12 +76,12 @@ void checkClipboard() async {
       context: App.globalContext!,
       builder: (context) => ContentDialog(
         title: "发现剪切板中的链接".tl,
-        content: Text(data.text!),
+        content: Text(text),
         actions: [
           TextButton(
             onPressed: () {
               App.globalContext!.pop();
-              handleAppLinks(Uri.parse(data.text!));
+              handleAppLinks(Uri.parse(text));
             },
             child: Text("打开".tl),
           ),
@@ -62,7 +89,56 @@ void checkClipboard() async {
       ),
     );
     _haveClipboardDialog = false;
+    return;
   }
+
+  if (!autoDetectJm) {
+    return;
+  }
+
+  final jmId = extractStrictJmId(text);
+  if (jmId == null) {
+    return;
+  }
+  if (ComicSource.find('jm') == null) {
+    return;
+  }
+  // 同一剪贴板文本已经提示过（无论打开还是取消），直到内容变化前不再重复弹出
+  if (_lastPromptedJmClipboardText == text) {
+    return;
+  }
+
+  await Future.delayed(const Duration(milliseconds: 200));
+  if (_haveClipboardDialog) {
+    return;
+  }
+  _haveClipboardDialog = true;
+  _lastPromptedJmClipboardText = text;
+  await showDialog(
+    context: App.globalContext!,
+    builder: (context) => ContentDialog(
+      title: "发现禁漫车牌号".tl,
+      content: Text("检测到剪贴板中的 JM$jmId，是否立即打开？"),
+      actions: [
+        TextButton(
+          onPressed: () {
+            App.globalContext!.pop();
+          },
+          child: Text("取消".tl),
+        ),
+        TextButton(
+          onPressed: () {
+            App.globalContext!.pop();
+            App.globalContext?.to(
+              () => ComicPage(sourceKey: 'jm', id: jmId),
+            );
+          },
+          child: Text("打开".tl),
+        ),
+      ],
+    ),
+  );
+  _haveClipboardDialog = false;
 }
 
 class MainPage extends StatefulWidget {

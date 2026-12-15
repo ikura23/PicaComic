@@ -522,6 +522,10 @@ Future<String> exportDataToFile(
 }) async {
   var path = App.dataPath;
   try {
+    // 导出前确保搜索历史已加载，避免内存中尚未读取导致备份缺失历史搜索
+    if (appdata.searchHistory.isEmpty) {
+      await appdata.readSearchHistory();
+    }
     final payload = appdata.toJson();
     payload['backupFormat'] = 1;
     payload['animatedLoopMode'] =
@@ -955,6 +959,18 @@ Future<MigrationImportResult> importBackupFileSafe(
       throw Exception('解析 appdata 设置数据失败，已自动回滚原数据。');
     }
 
+    // 若备份包内附带了 searchHistory.txt，自动读取并合并补导历史搜索记录
+    final backupSearchHistoryFile =
+        File('$tempDirPath${pathSep}searchHistory.txt');
+    if (backupSearchHistoryFile.existsSync()) {
+      try {
+        final rawSearchHistory = await backupSearchHistoryFile.readAsString();
+        await importSearchHistoryFromText(rawSearchHistory);
+      } catch (e, s) {
+        Log.warning('importData', 'searchHistory.txt merge failed: $e\n$s');
+      }
+    }
+
     await ComicSource.reload(resetBuiltInData: true);
     SingleInstanceCookieJar.instance?.init();
     await DownloadManager().init();
@@ -1037,12 +1053,34 @@ Future<bool> importData([String? filePath, bool? checkTimestamp]) async {
     targetPath,
     checkTimestamp: checkTimestamp ?? false,
   );
-  if (result.success) {
-    // 非引导导入入口同样重载漫画源与 Cookie，确保导入的源数据与登录态立即生效
-    await ComicSource.reload(resetBuiltInData: true);
-    SingleInstanceCookieJar.instance?.init();
-  }
   return result.success;
+}
+
+/// 解析 `searchHistory.txt` 文本内容：按行拆分、trim 并过滤空串，去重保序。
+List<String> parseSearchHistoryText(String rawText) {
+  final entries = <String>[];
+  for (final line in rawText.split(RegExp(r'\r?\n'))) {
+    final trimmed = line.trim();
+    if (trimmed.isNotEmpty) entries.add(trimmed);
+  }
+  final result = <String>[];
+  final seen = <String>{};
+  for (var i = entries.length - 1; i >= 0; i--) {
+    if (seen.add(entries[i])) result.add(entries[i]);
+  }
+  return result.reversed.toList();
+}
+
+/// 将文本形式的历史搜索合并进本机搜索历史并落盘，返回新增条数。
+Future<int> importSearchHistoryFromText(String rawText) async {
+  final incoming = parseSearchHistoryText(rawText);
+  if (incoming.isEmpty) return 0;
+  final existing = appdata.searchHistory.toSet();
+  final merged = Appdata.mergeSearchHistory(appdata.searchHistory, incoming);
+  appdata.searchHistory = merged;
+  final added = merged.where((e) => !existing.contains(e)).length;
+  await appdata.writeSearchHistory();
+  return added;
 }
 
 void saveLog(String log) async {

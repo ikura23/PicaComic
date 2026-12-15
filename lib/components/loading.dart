@@ -149,7 +149,7 @@ class NetworkError extends StatelessWidget {
                     if (isNetworkHint && cfe == null)
                       OutlinedButton.icon(
                         onPressed: () =>
-                            App.globalTo(() => const SettingsPage(initialPage: 8)),
+                            App.globalTo(() => const SettingsPage(initialPage: 7)),
                         icon: const Icon(Icons.tune_rounded, size: 17),
                         label: Text('网络设置'.tl),
                       ),

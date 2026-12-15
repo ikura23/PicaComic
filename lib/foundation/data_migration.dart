@@ -16,6 +16,7 @@ class BackupInspection {
     this.favoriteFolderCount = 0,
     this.favoriteComicCount = 0,
     this.historyCount = 0,
+    this.searchHistoryCount = 0,
     this.imageFavoriteCount = 0,
     this.comicSourceCount = 0,
     this.comicSourceNames = const [],
@@ -42,6 +43,7 @@ class BackupInspection {
   final int favoriteFolderCount;
   final int favoriteComicCount;
   final int historyCount;
+  final int searchHistoryCount;
   final int imageFavoriteCount;
   final int comicSourceCount;
   final List<String> comicSourceNames;
@@ -457,6 +459,7 @@ Future<BackupInspection> inspectBackupFile(String filePath) async {
     archive.ArchiveFile? localFavoriteDbEntry;
     archive.ArchiveFile? legacyFavoriteEntry;
     archive.ArchiveFile? historyDbEntry;
+    archive.ArchiveFile? searchHistoryTxtEntry;
 
     for (final entry in zipArchive) {
       if (!entry.isFile) continue;
@@ -474,6 +477,8 @@ Future<BackupInspection> inspectBackupFile(String filePath) async {
         isLegacyFavoriteFormat = true;
       } else if (rel == 'history.db') {
         historyDbEntry = entry;
+      } else if (rel == 'searchHistory.txt') {
+        searchHistoryTxtEntry = entry;
       } else if (rel == 'cookies.db') {
         hasCookies = entry.size > 0;
       } else if (rel == 'image_translation.db') {
@@ -551,6 +556,37 @@ Future<BackupInspection> inspectBackupFile(String filePath) async {
       imageFavCount = stats.$2;
     }
 
+    // 统计备份中的历史搜索记录数：优先 appdata JSON 的 searchHistory / search，
+    // 若为 0 则回退统计包内 searchHistory.txt 的有效行数。
+    int searchHistoryCount = 0;
+    for (final key in const ['searchHistory', 'search']) {
+      final value = appdataJson[key];
+      if (value is List) {
+        searchHistoryCount = value
+            .map((e) => e.toString().trim())
+            .where((e) => e.isNotEmpty)
+            .length;
+      }
+      if (searchHistoryCount > 0) break;
+    }
+    if (searchHistoryCount == 0 &&
+        searchHistoryTxtEntry != null &&
+        searchHistoryTxtEntry.size > 0) {
+      try {
+        final rawText = utf8.decode(
+          searchHistoryTxtEntry.content as List<int>,
+          allowMalformed: true,
+        );
+        searchHistoryCount = rawText
+            .split(RegExp(r'\r?\n'))
+            .map((e) => e.trim())
+            .where((e) => e.isNotEmpty)
+            .length;
+      } catch (_) {
+        searchHistoryCount = 0;
+      }
+    }
+
     // 检测原备份中的外部自定义下载目录是否可零拷贝复用
     String? detectedExtPath;
     bool extUsable = false;
@@ -584,6 +620,7 @@ Future<BackupInspection> inspectBackupFile(String filePath) async {
       favoriteFolderCount: favFolders,
       favoriteComicCount: favComics,
       historyCount: historyCount,
+      searchHistoryCount: searchHistoryCount,
       imageFavoriteCount: imageFavCount,
       comicSourceCount: comicSourceNames.length,
       comicSourceNames: comicSourceNames,

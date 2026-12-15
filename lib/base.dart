@@ -176,6 +176,7 @@ class Appdata {
     "0", //113 阅读器画面垂直对齐: 0-居中, 1-靠上贴边, 2-靠下贴边
     "0", //114 点按翻页左右点击均向下一页: 0-关, 1-开
     "1", //115 点按翻页动效（EhViewer 丝滑缓动风格）: 1-开, 0-关
+    "1", //116 自动识别剪贴板 JM 车牌号（默认开启）
   ];
 
   /// 隐式数据, 用于存储一些不需要用户设置的数据, 此数据通常为某些组件的状态, 此设置不应当被同步
@@ -396,7 +397,34 @@ class Appdata {
     }
   }
 
-  void writeSearchHistory() async {
+  /// 保序去重合并搜索历史：去除空白项，重复项保留最新出现的位置。
+  static List<String> mergeSearchHistory(
+    Iterable<String> existing,
+    Iterable<String> incoming,
+  ) {
+    final merged = <String>[];
+    for (final item in existing) {
+      final trimmed = item.trim();
+      if (trimmed.isNotEmpty) merged.add(trimmed);
+    }
+    for (final item in incoming) {
+      final trimmed = item.trim();
+      if (trimmed.isNotEmpty) merged.add(trimmed);
+    }
+    final result = <String>[];
+    final seen = <String>{};
+    for (var i = merged.length - 1; i >= 0; i--) {
+      final item = merged[i];
+      if (seen.add(item)) result.add(item);
+    }
+    return result.reversed.toList();
+  }
+
+  Future<void> writeSearchHistory() async {
+    final data = searchHistory
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
     if (Platform.isAndroid) {
       try {
         var externalDirectory = await getExternalStorageDirectory();
@@ -405,7 +433,7 @@ class Appdata {
           if (!await file.exists()) {
             await file.create();
           }
-          await file.writeAsString(searchHistory.join('\n'));
+          await file.writeAsString(data.join('\n'));
         }
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.writeSearchHistory",
@@ -413,31 +441,38 @@ class Appdata {
       }
     } else {
       var s = await SharedPreferences.getInstance();
-      await s.setStringList("search", searchHistory);
+      await s.setStringList("search", data);
     }
   }
 
-  void readSearchHistory() async {
+  Future<void> readSearchHistory() async {
     if (Platform.isAndroid) {
       try {
         var externalDirectory = await getExternalStorageDirectory();
         if (externalDirectory != null) {
           var file = File("${externalDirectory.path}/searchHistory.txt");
           if (await file.exists()) {
-            var data = (await file.readAsString()).split('\n');
+            var data = (await file.readAsString())
+                .split('\n')
+                .map((e) => e.trim())
+                .where((e) => e.isNotEmpty)
+                .toList();
             searchHistory = data;
           } else {
-            writeSearchHistory();
+            await writeSearchHistory();
           }
         }
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readSearchHistory",
             "Failed to read search history: $e");
-        writeSearchHistory();
+        await writeSearchHistory();
       }
     } else {
       var s = await SharedPreferences.getInstance();
-      searchHistory = s.getStringList("search") ?? [];
+      searchHistory = (s.getStringList("search") ?? [])
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
     }
   }
 
@@ -861,7 +896,7 @@ class Appdata {
 
       readFavoriteTags();
 
-      readSearchHistory();
+      await readSearchHistory();
 
       readBlockingKeyword();
 
@@ -1027,12 +1062,15 @@ class Appdata {
           ...blockedCommentWords,
         }.toList();
       }
-      if (json["searchHistory"] is List) {
-        searchHistory = (json["searchHistory"] as List)
-            .map((e) => e.toString())
-            .where((e) => e.isNotEmpty)
-            .toList();
-      }
+      // 兼容新旧备份键名（searchHistory / search），保序去重合并，
+      // 绝不用空列表清空本机已有搜索历史
+      final incomingSearchHistory = <String>[
+        if (json["searchHistory"] is List)
+          ...(json["searchHistory"] as List).map((e) => e.toString()),
+        if (json["search"] is List)
+          ...(json["search"] as List).map((e) => e.toString()),
+      ];
+      searchHistory = mergeSearchHistory(searchHistory, incomingSearchHistory);
       if (json['comicSpecificSettings'] is Map) {
         _comicSpecificSettings = Map<String, Map<String, dynamic>>.from(
           (json['comicSpecificSettings'] as Map).map(
@@ -1059,7 +1097,7 @@ class Appdata {
       writeFavoriteTags();
       writeJmBlockingKeyword();
       writeBlockedCommentWords();
-      writeSearchHistory();
+      await writeSearchHistory();
       _saveComicSpecificSettings();
       return true;
     } catch (e, s) {
@@ -1656,6 +1694,19 @@ class _Settings {
       appdata.settings.add("0");
     }
     appdata.settings[13] = v ? "1" : "0";
+  }
+
+  /// 自动识别剪贴板 JM 车牌号，未初始化或越界时默认开启
+  bool get autoDetectClipboardJm {
+    if (appdata.settings.length <= 116) return true;
+    return appdata.settings[116] != "0";
+  }
+
+  set autoDetectClipboardJm(bool v) {
+    while (appdata.settings.length <= 116) {
+      appdata.settings.add("0");
+    }
+    appdata.settings[116] = v ? "1" : "0";
   }
 }
 

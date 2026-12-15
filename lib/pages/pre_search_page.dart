@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
@@ -15,6 +16,7 @@ import 'package:pica_comic/pages/search_result_page.dart';
 import 'package:pica_comic/pages/settings/settings_page.dart';
 import 'package:pica_comic/pages/aggregated_search_page.dart';
 import 'package:pica_comic/utils/app_links.dart';
+import 'package:pica_comic/utils/clipboard_sanitizer.dart';
 import 'package:pica_comic/utils/extensions.dart';
 import 'package:pica_comic/utils/tags_translation.dart';
 import 'package:pica_comic/utils/translations.dart';
@@ -28,6 +30,7 @@ class _FloatingSearchBar extends StatefulWidget {
       required this.supportingText,
       required this.onFinish,
       required this.controller,
+      required this.onPaste,
       this.onChanged,
       this.focusNode})
       : super(key: key);
@@ -35,6 +38,7 @@ class _FloatingSearchBar extends StatefulWidget {
   final void Function(String) onFinish;
   final String supportingText;
   final TextEditingController controller;
+  final Future<void> Function() onPaste;
   final void Function(String)? onChanged;
   final FocusNode? focusNode;
 
@@ -104,6 +108,19 @@ class _FloatingSearchBarState extends State<_FloatingSearchBar> {
             ),
           ),
         Tooltip(
+          message: "一键粘贴".tl,
+          child: IconButton(
+            icon: const Icon(Icons.content_paste_rounded),
+            iconSize: 20,
+            onPressed: () async {
+              await widget.onPaste();
+              if (mounted) {
+                setState(() {});
+              }
+            },
+          ),
+        ),
+        Tooltip(
           message: "search",
           child: IconButton(
             icon: const Icon(Icons.search),
@@ -122,6 +139,7 @@ class _GlassFloatingSearchBar extends StatelessWidget {
     required this.supportingText,
     required this.onFinish,
     required this.controller,
+    required this.onPaste,
     this.onChanged,
     this.focusNode,
   });
@@ -129,6 +147,7 @@ class _GlassFloatingSearchBar extends StatelessWidget {
   final void Function(String) onFinish;
   final String supportingText;
   final TextEditingController controller;
+  final Future<void> Function() onPaste;
   final void Function(String)? onChanged;
   final FocusNode? focusNode;
 
@@ -184,17 +203,28 @@ class _GlassFloatingSearchBar extends StatelessWidget {
               hintStyle: textTheme.bodyLarge?.apply(
                 color: colorScheme.onSurfaceVariant,
               ),
-              trailingBuilder: (_) => IconButton(
-                icon: Icon(hasText ? Icons.clear_rounded : Icons.search),
-                iconSize: hasText ? 18 : 22,
-                onPressed: () {
-                  if (hasText) {
-                    controller.clear();
-                    onChanged?.call('');
-                  } else {
-                    onFinish(controller.text);
-                  }
-                },
+              trailingBuilder: (_) => Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.content_paste_rounded),
+                    iconSize: 18,
+                    tooltip: "一键粘贴".tl,
+                    onPressed: onPaste,
+                  ),
+                  IconButton(
+                    icon: Icon(hasText ? Icons.clear_rounded : Icons.search),
+                    iconSize: hasText ? 18 : 22,
+                    onPressed: () {
+                      if (hasText) {
+                        controller.clear();
+                        onChanged?.call('');
+                      } else {
+                        onFinish(controller.text);
+                      }
+                    },
+                  ),
+                ],
               ),
             ),
             showIndicator: false,
@@ -239,6 +269,12 @@ class PreSearchController extends StateController {
     int aggregatedSearchMode = 0; // 0: disabled, 1: separate, 2: merged
 
   Timer? _suggestionsDebounce;
+
+  /// 一键粘贴清洗后是否显示「已清理占位符」提示条。
+  bool showPasteCleanedTip = false;
+
+  /// 一键粘贴时的原始剪贴板文本，用于「还原原文」。
+  String pastedRawText = '';
 
   void debounceSuggestions(void Function() callback) {
     _suggestionsDebounce?.cancel();
@@ -343,12 +379,22 @@ class PreSearchPage extends StatelessWidget {
 
     suggestions.clear();
 
+    // 输入内容能识别出 6~7 位 JM 车牌号时，在建议列表首位提供直达入口
+    final jmDirectId = normalizeJmIdInput(controller.text);
+    if (jmDirectId != null && ComicSource.find('jm') != null) {
+      suggestions.add(Pair("**JM_DIRECT**", TranslationType.other));
+    }
+
     if (canHandle(controller.text)) {
       suggestions.add(Pair("**URL**", TranslationType.other));
     } else {
       var text = controller.text;
 
       for (var comicSource in ComicSource.sources) {
+        // jm 已由上方「直达禁漫」入口统一处理，避免重复显示与带前缀 id
+        if (comicSource.key == 'jm') {
+          continue;
+        }
         if (comicSource.idMatcher?.hasMatch(text) ?? false) {
           suggestions
               .add(Pair("**${comicSource.key}**", TranslationType.other));
@@ -396,6 +442,81 @@ class PreSearchPage extends StatelessWidget {
     find(TagsTranslation.cosplayerTags, TranslationType.cosplayer);
   }
 
+  /// 一键粘贴：读取剪贴板并按防和谐规则清洗后写入输入框。
+  Future<void> handlePaste() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final rawText = data?.text;
+    if (rawText == null || rawText.trim().isEmpty) {
+      showToast(message: "剪贴板为空".tl);
+      return;
+    }
+    final result = sanitizePastedSearchText(rawText);
+    controller.text = result.cleanedText;
+    controller.selection = TextSelection.collapsed(
+      offset: controller.text.length,
+    );
+    searchController.pastedRawText = result.rawText;
+    searchController.showPasteCleanedTip = result.wasCleaned;
+    findSuggestions();
+    searchController.update([1, 100]);
+  }
+
+  /// 搜索页顶部（建议区上方）的「已清理占位符」提示条。
+  Widget buildPasteCleanedTip() {
+    return StateBuilder<PreSearchController>(
+      id: 100,
+      builder: (logic) {
+        if (!logic.showPasteCleanedTip) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Row(
+            children: [
+              const Icon(Icons.auto_fix_high, size: 16),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  "已清理占位符".tl,
+                  style: const TextStyle(fontSize: 13),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 28),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  visualDensity: VisualDensity.compact,
+                ),
+                onPressed: () {
+                  controller.text = logic.pastedRawText.trim();
+                  controller.selection = TextSelection.collapsed(
+                    offset: controller.text.length,
+                  );
+                  logic.showPasteCleanedTip = false;
+                  findSuggestions();
+                  logic.update([1, 100]);
+                },
+                child: Text("还原原文".tl, style: const TextStyle(fontSize: 13)),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close, size: 16),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  logic.showPasteCleanedTip = false;
+                  logic.update([1, 100]);
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (App.isFluent) {
@@ -413,6 +534,7 @@ class PreSearchPage extends StatelessWidget {
                   search();
                 },
                 controller: controller,
+                onPaste: handlePaste,
                 onChanged: (s) {
                   searchController.debounceSuggestions(() {
                     findSuggestions();
@@ -425,6 +547,7 @@ class PreSearchPage extends StatelessWidget {
             const SizedBox(
               height: 8,
             ),
+            buildPasteCleanedTip(),
             buildBody(context)
           ],
         ),
@@ -455,6 +578,7 @@ class PreSearchPage extends StatelessWidget {
                       search();
                     },
                     controller: controller,
+                    onPaste: handlePaste,
                     onChanged: (s) {
                       findSuggestions();
                       searchController.update([1, 100]);
@@ -468,6 +592,7 @@ class PreSearchPage extends StatelessWidget {
                       search();
                     },
                     controller: controller,
+                    onPaste: handlePaste,
                     onChanged: (s) {
                       findSuggestions();
                       searchController.update([1, 100]);
@@ -478,6 +603,7 @@ class PreSearchPage extends StatelessWidget {
           const SizedBox(
             height: 8,
           ),
+          buildPasteCleanedTip(),
           buildBody(context)
         ],
       ),
@@ -648,6 +774,31 @@ class PreSearchPage extends StatelessWidget {
                 trailing: const Icon(Icons.arrow_right),
                 onTap: () {
                   handleAppLinks(Uri.parse(controller.text));
+                },
+              );
+            }
+
+            if (value.left == "**JM_DIRECT**") {
+              final jmId = normalizeJmIdInput(controller.text);
+              if (jmId == null) {
+                return const SizedBox();
+              }
+              return ListTile(
+                leading: const Icon(Icons.directions_run),
+                title: Text("直达禁漫：JM$jmId"),
+                subtitle: Text(
+                  "打开漫画".tl,
+                  maxLines: 1,
+                  overflow: TextOverflow.fade,
+                ),
+                trailing: const Icon(Icons.arrow_right),
+                onTap: () {
+                  context.to(
+                    () => ComicPage(
+                      sourceKey: 'jm',
+                      id: jmId,
+                    ),
+                  );
                 },
               );
             }

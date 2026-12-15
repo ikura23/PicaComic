@@ -715,7 +715,7 @@ class _ComicSourceSettingsState extends State<ComicSourceSettings> {
 
   Future<void> addSource(String js, String fileName) async {
     var comicSource = await ComicSourceParser().createAndParse(js, fileName);
-    ComicSource.sources.add(comicSource);
+    // createAndParse() 内部调用 parse() 已按 key 注册完毕，此处重复追加会导致同 key 重复
     _addAllPagesWithComicSource(comicSource);
     appdata.updateSettings();
     if (mounted) setState(() {});

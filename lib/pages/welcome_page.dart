@@ -887,7 +887,7 @@ class _ComicSourceState extends State<_ComicSource>
         script.data!,
         Uri.parse(url).pathSegments.last,
       );
-      ComicSource.sources.add(source);
+      // createAndParse() 内部调用 parse() 已按 key 注册完毕，此处重复追加会导致同 key 重复
       appdata.appSettings.explorePages = {
         ...appdata.appSettings.explorePages,
         ...source.explorePages.map((page) => page.title),

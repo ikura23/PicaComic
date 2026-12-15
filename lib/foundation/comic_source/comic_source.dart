@@ -116,12 +116,59 @@ class ComicSource {
   static ComicSource? fromIntKey(int key) =>
       sources.firstWhereOrNull((element) => element.key.hashCode == key);
 
+  /// 漫画源加载/重载的串行互斥队列。
+  /// 并发调用 [init] 与 [reload] 时，后一次调用会排队等待前一次完成，
+  /// 避免内置源与脚本源被重复追加到 [sources]。
+  static Future<void> _loadQueue = Future.value();
+
+  /// 以串行方式执行漫画源加载任务，禁止重入。
+  static Future<void> _serialize(Future<void> Function() task) {
+    final next = _loadQueue.then((_) => task());
+    // 无论任务成功或失败，队列都不能被中断，否则后续加载永远不会执行。
+    _loadQueue = next.then<void>((_) {}, onError: (_) {});
+    return next;
+  }
+
+  /// 按 key 对列表去重，同 key 仅保留最后一个实例，并保持原有顺序。
+  static List<ComicSource> deduplicateSourcesByKey(List<ComicSource> list) {
+    final result = <ComicSource>[];
+    final lastIndex = <String, int>{};
+    for (var i = 0; i < list.length; i++) {
+      final key = list[i].key;
+      final previous = lastIndex[key];
+      if (previous != null) {
+        // 后出现的同 key 实例覆盖先出现的实例
+        result[previous] = list[i];
+      } else {
+        lastIndex[key] = result.length;
+        result.add(list[i]);
+      }
+    }
+    return result;
+  }
+
+  /// 将漫画源注册到 [sources]，同 key 时原地替换，保证不会出现重复 key。
+  static void registerOrReplaceSource(ComicSource source) {
+    final existingIndex = sources.indexWhere((e) => e.key == source.key);
+    if (existingIndex < 0) {
+      sources.add(source);
+    } else {
+      sources[existingIndex] = source;
+      // 兜底：若历史数据中已存在同 key 的重复项，一并清除
+      sources.removeWhere((e) => e.key == source.key && !identical(e, source));
+    }
+  }
+
   static Future<void> init() async {
+    return _serialize(_init);
+  }
+
+  static Future<void> _init() async {
     for (var source in builtInSources) {
       if (appdata.appSettings.isComicSourceEnabled(source)) {
         try {
           var s = builtIn.firstWhere((e) => e.key == source);
-          sources.add(s);
+          registerOrReplaceSource(s);
           await s.loadData();
           s.initData?.call(s);
         } catch (e, s) {
@@ -133,31 +180,38 @@ class ComicSource {
     final path = "${App.dataPath}/comic_source";
     if (!(await Directory(path).exists())) {
       Directory(path).create();
+      // 兜底去重，保证 sources 中不会出现同 key 的重复项
+      sources = deduplicateSourcesByKey(sources);
       return;
     }
     await for (var entity in Directory(path).list()) {
       if (entity is File && entity.path.endsWith(".js")) {
         try {
-          var source = await ComicSourceParser()
+          // parse() 内部已按 key 原子插入或替换 ComicSource.sources，此处无需再追加
+          await ComicSourceParser()
               .parse(await entity.readAsString(), entity.absolute.path);
-          sources.add(source);
         } catch (e, s) {
           log("Failed to load comic source ${entity.path}\n$e\n$s",
               "ComicSource", LogLevel.error);
         }
       }
     }
+    // 兜底去重，保证 sources 中不会出现同 key 的重复项
+    sources = deduplicateSourcesByKey(sources);
   }
 
   static Future reload({bool resetBuiltInData = false}) async {
-    if (resetBuiltInData) {
-      for (final source in builtIn) {
-        source.data = <String, dynamic>{};
+    return _serialize(() async {
+      if (resetBuiltInData) {
+        for (final source in builtIn) {
+          source.data = <String, dynamic>{};
+        }
       }
-    }
-    sources.clear();
-    JsEngine().runCode("ComicSource.sources = {};");
-    await init();
+      sources.clear();
+      JsEngine().runCode("ComicSource.sources = {};");
+      // 已在互斥队列内部，直接执行内部实现避免再次入队
+      await _init();
+    });
   }
 
   /// Name of this source.
@@ -660,7 +714,7 @@ class ComicChapters {
   Iterable<String> get groups => _groupedChapters?.keys ?? [];
 
   Map<String, String> get allChapters {
-    if (_chapters != null) return _chapters!;
+    if (_chapters != null) return _chapters;
     var res = <String, String>{};
     for (var entry in _groupedChapters!.values) {
       res.addAll(entry);

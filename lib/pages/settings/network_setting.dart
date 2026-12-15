@@ -38,73 +38,79 @@ class _NetworkSettingsState extends State<NetworkSettings> {
             );
           },
         ),
-        // 新增DNS覆写设置
-        ListTile(
-          title: Row(
-            children: [
-              const Text("Hosts"),
-              const SizedBox(
-                width: 2,
-              ),
-              InkWell(
-                borderRadius: const BorderRadius.all(Radius.circular(18)),
-                onTap: () => showDialog(
-                  context: context,
-                  builder: (context) => ContentDialog(
-                    title: "警告".tl,
-                    content: Text("${"此功能已不再受支持".tl}\n${"请勿反馈相关问题".tl}").paddingHorizontal(16).paddingVertical(8),
-                    actions: [
-                      Button.filled(
-                        onPressed: () => context.pop(),
-                        child: Text("了解".tl),
-                      ),
-                    ],
+        // 高级 / 已废弃设置收纳在页面底部，默认折叠
+        ExpansionTile(
+          leading: const Icon(Icons.extension_outlined),
+          title: Text("高级 / 已废弃".tl),
+          children: [
+            // 新增DNS覆写设置（已废弃，仅保留兼容）
+            ListTile(
+              title: Row(
+                children: [
+                  const Text("Hosts"),
+                  const SizedBox(
+                    width: 2,
                   ),
-                ),
-                child: const Icon(
-                  Icons.warning_amber_rounded,
-                  color: Colors.red,
-                  size: 18,
-                ),
+                  InkWell(
+                    borderRadius: const BorderRadius.all(Radius.circular(18)),
+                    onTap: () => showDialog(
+                      context: context,
+                      builder: (context) => ContentDialog(
+                        title: "警告".tl,
+                        content: Text("${"此功能已不再受支持".tl}\n${"请勿反馈相关问题".tl}").paddingHorizontal(16).paddingVertical(8),
+                        actions: [
+                          Button.filled(
+                            onPressed: () => context.pop(),
+                            child: Text("了解".tl),
+                          ),
+                        ],
+                      ),
+                    ),
+                    child: const Icon(
+                      Icons.warning_amber_rounded,
+                      color: Colors.red,
+                      size: 18,
+                    ),
+                  )
+                ]
               )
-            ]
-          )
+            ),
+            ListTile(
+              leading: const Icon(Icons.dns),
+              title: Text("启用".tl),
+              trailing: AdaptiveSwitch(
+                value: appdata.settings[58] == "1",
+                onChanged: (value){
+                  setState(() {
+                    appdata.settings[58] = value ? "1" : "0";
+                    appdata.writeData();
+                  });
+                  appdata.updateSettings();
+                  if(value){
+                    HttpProxyServer.reload();
+                  }
+                },
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.rule),
+              title: Text("规则".tl),
+              trailing: const Icon(Icons.arrow_right),
+              onTap: (){
+                App.globalTo(() => const EditRuleView());
+              },
+            ),
+            // ListTile(
+            //   leading: const Icon(Icons.help),
+            //   title: Text("帮助".tl),
+            //   trailing: const Icon(Icons.arrow_right),
+            //   onTap: (){
+            //     launchUrlString(" `https://github.com/user/repo/blob/master/help.md` ");
+            //   },
+            // ),
+          ],
         ),
-        ListTile(
-          leading: const Icon(Icons.dns),
-          title: Text("启用".tl),
-          trailing: AdaptiveSwitch(
-            value: appdata.settings[58] == "1",
-            onChanged: (value){
-              setState(() {
-                appdata.settings[58] = value ? "1" : "0";
-                appdata.writeData();
-              });
-              appdata.updateSettings();
-              if(value){
-                HttpProxyServer.reload();
-              }
-            },
-          ),
-        ),
-        ListTile(
-          leading: const Icon(Icons.rule),
-          title: Text("规则".tl),
-          trailing: const Icon(Icons.arrow_right),
-          onTap: (){
-            App.globalTo(() => const EditRuleView());
-          },
-        ),
-        // ListTile(
-        //   leading: const Icon(Icons.help),
-        //   title: Text("帮助".tl),
-        //   trailing: const Icon(Icons.arrow_right),
-        //   onTap: (){
-        //     launchUrlString(" `https://github.com/user/repo/blob/master/help.md` ");
-        //   },
-        // ),
-        // 下载线程设置
-        _DownloadThreadsSetting(),
+        // 下载线程设置已移至「存储、下载与同步」页，此处保留类供外部引用
         Padding(padding: EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom))
       ],
     );
@@ -748,15 +754,16 @@ class _ProxySettingViewState extends State<_ProxySettingView> {
 
 
 
-// 下载线程设置
-class _DownloadThreadsSetting extends StatefulWidget {
-  const _DownloadThreadsSetting();
+// 下载线程设置（已移至「存储、下载与同步」页，此处保留公开类供外部引用）
+class DownloadThreadsSetting extends StatefulWidget {
+  const DownloadThreadsSetting({super.key});
 
   @override
-  State<_DownloadThreadsSetting> createState() => __DownloadThreadsSettingState();
+  State<DownloadThreadsSetting> createState() =>
+      _DownloadThreadsSettingState();
 }
 
-class __DownloadThreadsSettingState extends State<_DownloadThreadsSetting> {
+class _DownloadThreadsSettingState extends State<DownloadThreadsSetting> {
   // 预定义的下载线程选项
   final List<String> threadOptions = ["1", "2", "4", "6", "8", "16"];
   int currentIndex = 2; // 默认为"4"，在数组中的索引是2

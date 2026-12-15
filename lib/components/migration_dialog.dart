@@ -321,6 +321,8 @@ Future<_ConfirmChoice?> _showInspectionConfirmDialog(
   return showDialog<_ConfirmChoice>(
     context: context,
     builder: (dialogContext) {
+      // 记录本次弹窗内通过文件补导新增的历史搜索条数
+      var importedSearchCount = 0;
       return StatefulBuilder(
         builder: (ctx, setState) {
           final tsText =
@@ -363,6 +365,24 @@ Future<_ConfirmChoice?> _showInspectionConfirmDialog(
                       '阅读历史',
                       '${info.historyCount} 条${info.imageFavoriteCount > 0 ? '（含图片收藏 ${info.imageFavoriteCount} 张）' : ''}',
                     ),
+                    _summaryRow(
+                      ctx,
+                      Icons.search,
+                      '历史搜索',
+                      '${info.searchHistoryCount + importedSearchCount} 条',
+                    ),
+                    if (info.searchHistoryCount == 0 && importedSearchCount == 0)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 26, bottom: 4),
+                        child: Text(
+                          ('说明：旧版备份未包含历史搜索记录，收藏夹/阅读历史/设置将完整迁移；'
+                                  '如需补导可点击下方导入 searchHistory.txt。')
+                              .tl,
+                          style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                            color: Theme.of(ctx).colorScheme.outline,
+                          ),
+                        ),
+                      ),
                     _summaryRow(
                       ctx,
                       Icons.extension_outlined,
@@ -408,6 +428,35 @@ Future<_ConfirmChoice?> _showInspectionConfirmDialog(
                         ),
                       ),
                     ],
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () async {
+                          try {
+                            final rawText = await getDataFromUserSelectedFile(
+                              const ['txt'],
+                            );
+                            if (rawText == null) return;
+                            final added =
+                                await importSearchHistoryFromText(rawText);
+                            final parsed =
+                                parseSearchHistoryText(rawText).length;
+                            setState(() => importedSearchCount += added);
+                            showToast(
+                              message: added > 0
+                                  ? '已从文件补导历史搜索：新增 $added 条'.tl
+                                  : parsed > 0
+                                      ? '文件中的历史搜索均已存在，无新增'.tl
+                                      : '所选文件中没有有效的历史搜索记录'.tl,
+                            );
+                          } catch (e) {
+                            showToast(message: '读取历史搜索文件失败：$e');
+                          }
+                        },
+                        icon: const Icon(Icons.file_open_outlined, size: 18),
+                        label: Text('从文件补导历史搜索'.tl),
+                      ),
+                    ),
                     const SizedBox(height: 8),
                     Text(
                       '安全保障：导入前会自动创建本机快照，若过程中出现异常将自动还原原有数据。',

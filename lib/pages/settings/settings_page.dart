@@ -963,35 +963,27 @@ class _OhosPlatformPainter extends CustomPainter {
 */
 
 const categories = <String>[
-  "浏览",
+  "外观与交互",
+  "浏览与过滤",
+  "阅读设置",
+  "收藏与历史",
   "漫画源",
-  "阅读",
   "AI 翻译",
-  "图片处理 / 增强",
-  "外观",
-  "本地收藏",
-  "APP",
-  "网络",
-  "关于与帮助",
-  "历史版本",
-  "文件管理器",
-  "Debug",
+  "存储、下载与同步",
+  "网络与安全",
+  "关于与诊断",
 ];
 
 const icons = <IconData>[
-  Icons.explore,
-  Icons.source,
-  Icons.book,
-  Icons.translate,
-  Icons.auto_fix_high,
   Icons.color_lens,
+  Icons.explore,
+  Icons.book,
   Icons.collections_bookmark_rounded,
-  Icons.apps,
+  Icons.source,
+  Icons.translate,
+  Icons.storage,
   Icons.public,
   Icons.info,
-  Icons.history,
-  Icons.folder_open,
-  Icons.bug_report,
 ];
 
 class SettingsPage extends StatefulWidget {
@@ -1009,12 +1001,15 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> implements PopEntry {
-  static const int _aiTranslationPageIndex = 3;
-  static const int _imageEnhancePageIndex = 4;
-  static const int _aboutPageIndex = 9;
-  static const int _appUpdaterHistoryIndex = 10;
-  static const int _fileManagerIndex = 11;
-  static const int _debugPageIndex = 12;
+  static const int _appearancePageIndex = 0;
+  static const int _browsePageIndex = 1;
+  static const int _readingPageIndex = 2;
+  static const int _favoritesPageIndex = 3;
+  static const int _comicSourcePageIndex = 4;
+  static const int _aiTranslationPageIndex = 5;
+  static const int _storagePageIndex = 6;
+  static const int _networkSecurityPageIndex = 7;
+  static const int _aboutPageIndex = 8;
 
   int currentPage = -1;
 
@@ -1076,25 +1071,21 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
       appdata.settings.length > 103 && appdata.settings[103] == "1";
 
   final _categoryDescriptions = <String>[
-    "漫画列表、内容源与筛选",
-    "管理漫画源插件",
-    "页面布局、手势与阅读显示",
-    "翻译服务、语言与模型",
-    "图片增强、锐化与色彩调整",
-    "主题、语言与界面",
+    "主题、字体、语言与界面",
+    "初始页面、搜索源与内容过滤",
+    "阅读模式、手势与阅读显示",
     "收藏文件夹与本地内容",
-    "应用设置与数据管理",
-    "代理与网络连接",
-    "版本、更新与帮助",
-    "查看历史版本更新",
-    "本地文件管理",
-    "日志与调试工具",
+    "管理漫画源插件",
+    "翻译服务、语言与模型",
+    "存储路径、下载、缓存与同步",
+    "代理、网络连接与应用安全",
+    "版本、更新、诊断与帮助",
   ];
 
   final _clusters = <(String, List<int>)>[
-    ("浏览", [0, 1, 2, 3, 4]),
-    ("外观与数据", [5, 6, 7, 8]),
-    ("更多", [9, 11]),
+    ("常用", [0, 1, 2, 3]),
+    ("扩展与数据", [4, 5, 6, 7]),
+    ("更多", [8]),
   ];
 
   final _searchController = TextEditingController();
@@ -1246,14 +1237,14 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
     );
   }
 
-  /// Fluent 模式的面板包装: 完整 Scaffold 页面 (漫画源/文件管理器) 不能放入
+  /// Fluent 模式的面板包装: 完整 Scaffold 页面 (漫画源) 不能放入
   /// scrollable (ListView 给子项无界高度, 会导致 infinite size 崩溃),
   /// 需改用有界约束的 ScaffoldPage.content
   Widget _buildFluentPane(int index) => _secondarySettingsNavigation(
     'fluent-$index',
     (context) {
       final content = buildFluentRight(index, context);
-      if (index == 1 || index == _fileManagerIndex) {
+      if (index == _comicSourcePageIndex) {
         return fluent.ScaffoldPage(content: content);
       }
       return fluent.ScaffoldPage.scrollable(children: [content]);
@@ -1262,32 +1253,24 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
 
   Widget buildFluentRight(int index, BuildContext context) {
     switch (index) {
-      case 0:
+      case _appearancePageIndex:
+        return buildFluentAppearanceSettings(context);
+      case _browsePageIndex:
         return buildExploreSettings(context, false);
-      case 1:
-        return const ComicSourceSettings(showHeader: false);
-      case 2:
+      case _readingPageIndex:
         return const ReadingSettings(false);
-      case _debugPageIndex:
-        return const DebugPage();
+      case _favoritesPageIndex:
+        return const LocalFavoritesSettings();
+      case _comicSourcePageIndex:
+        return const ComicSourceSettings(showHeader: false);
       case _aiTranslationPageIndex:
         return const AiTranslationSettingsPage(embedded: true);
-      case _imageEnhancePageIndex:
-        return const ImageEnhanceSettings();
-      case 5:
-        return buildFluentAppearanceSettings(context);
-      case 6:
-        return const LocalFavoritesSettings();
-      case 7:
+      case _storagePageIndex:
         return buildFluentAppSettings(context);
-      case 8:
-        return const NetworkSettings();
+      case _networkSecurityPageIndex:
+        return buildNetworkAndSecuritySettings(context);
       case _aboutPageIndex:
         return buildFluentAbout();
-      case _appUpdaterHistoryIndex:
-        return const AppUpdaterHistoryPage(embedded: true);
-      case _fileManagerIndex:
-        return const FileManagerPage();
       default:
         return const SizedBox();
     }
@@ -1866,6 +1849,8 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             height: 4,
           ),
           buildSearchField(),
+          if (!enableTwoViews && _searchQuery.trim().isEmpty)
+            _buildQuickSettingChips(),
           Expanded(
             child: _searchQuery.trim().isEmpty
                 ? buildCategories()
@@ -1929,6 +1914,33 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
       _searchQuery = '';
       currentPage = target;
     });
+  }
+
+  /// 手机端设置首页常用快捷直达标签，点击直接进入高频分类。
+  Widget _buildQuickSettingChips() {
+    final shortcuts = <(String, int, IconData)>[
+      ("阅读设置", _readingPageIndex, Icons.book_outlined),
+      ("外观与高刷", _appearancePageIndex, Icons.speed_outlined),
+      ("网络与代理", _networkSecurityPageIndex, Icons.public_outlined),
+      ("存储与缓存", _storagePageIndex, Icons.storage_outlined),
+      ("漫画源", _comicSourcePageIndex, Icons.source_outlined),
+    ];
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 6,
+        children: [
+          for (final (label, pageIndex, icon) in shortcuts)
+            ActionChip(
+              visualDensity: VisualDensity.compact,
+              avatar: Icon(icon, size: 16),
+              label: Text(label.tl, style: const TextStyle(fontSize: 12)),
+              onPressed: () => setState(() => currentPage = pageIndex),
+            ),
+        ],
+      ),
+    );
   }
 
   Widget buildCategories() {
@@ -2585,131 +2597,6 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
             child: _themeModes(),
           ),
-          ListTile(
-            leading: const Icon(Icons.window),
-            title: const Text("Fluent UI"),
-            subtitle: Text("实验性功能,注目前这ui比较多bug，而且对手机不太友好".tl),
-            trailing: AdaptiveSwitch(
-              value: appdata.settings.length > 91
-                  ? appdata.settings[91] == "1"
-                  : false,
-              onChanged: (b) {
-                setState(() {
-                  while (appdata.settings.length <= 91) {
-                    appdata.settings.add("0");
-                  }
-                  appdata.settings[91] = b ? "1" : "0";
-                  if (b) {
-                    while (appdata.settings.length <= 103) {
-                      appdata.settings.add("0");
-                    }
-                    appdata.settings[103] = "0";
-                  }
-                });
-                appdata.updateSettings();
-                MyApp.updater?.call();
-              },
-            ),
-          ),
-          //if (PlatformUtils.isOhos)
-          ListTile(
-            leading: const Icon(Icons.water_drop_outlined),
-            title: Text("液态玻璃效果和导航栏".tl),
-            subtitle: Text("实验性功能,可能存在性能或点击区域问题".tl),
-            trailing: AdaptiveSwitch(
-              value: (() {
-                while (appdata.settings.length <= 103) {
-                  appdata.settings.add("0");
-                }
-                final fluentEnabled =
-                    appdata.settings.length > 91 && appdata.settings[91] == "1";
-                if (fluentEnabled && appdata.settings[103] == "1") {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (!mounted) return;
-                    setState(() {
-                      appdata.settings[103] = "0";
-                    });
-                    appdata.updateSettings();
-                    MyApp.updater?.call();
-                  });
-                  return false;
-                }
-                return appdata.settings[103] == "1";
-              })(),
-              onChanged: (b) {
-                setState(() {
-                  while (appdata.settings.length <= 103) {
-                    appdata.settings.add("0");
-                  }
-                  appdata.settings[103] = b ? "1" : "0";
-                  if (b &&
-                      appdata.settings.length > 91 &&
-                      appdata.settings[91] == "1") {
-                    appdata.settings[91] = "0";
-                  }
-                });
-                appdata.updateSettings();
-                MyApp.updater?.call();
-              },
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.comment),
-            title: Text("显示章节评论".tl),
-            trailing: AdaptiveSwitch(
-              value: appdata.settings.length > 92
-                  ? appdata.settings[92] == "1"
-                  : true,
-              onChanged: (b) {
-                setState(() {
-                  while (appdata.settings.length <= 92) {
-                    appdata.settings.add("1");
-                  }
-                  appdata.settings[92] = b ? "1" : "0";
-                });
-                appdata.updateSettings();
-              },
-            ),
-          ),
-
-          ListTile(
-            leading: const Icon(Icons.save),
-            title: Text("下载时保存章节评论".tl),
-            subtitle: Text("断网时也可查看已保存的章节评论".tl),
-            trailing: AdaptiveSwitch(
-              value: appdata.settings.length > 102
-                  ? appdata.settings[102] == "1"
-                  : false,
-              onChanged: (b) {
-                setState(() {
-                  while (appdata.settings.length <= 102) {
-                    appdata.settings.add("0");
-                  }
-                  appdata.settings[102] = b ? "1" : "0";
-                });
-                appdata.updateSettings();
-              },
-            ),
-          ),
-          ListTile(
-            leading: const Icon(Icons.comment_bank),
-            title: Text("下载漫画时保存普通评论".tl),
-            subtitle: Text("断网时也可查看已保存的漫画评论, 联网时会自动更新".tl),
-            trailing: AdaptiveSwitch(
-              value: appdata.settings.length > 104
-                  ? appdata.settings[104] == "1"
-                  : false,
-              onChanged: (b) {
-                setState(() {
-                  while (appdata.settings.length <= 104) {
-                    appdata.settings.add("0");
-                  }
-                  appdata.settings[104] = b ? "1" : "0";
-                });
-                appdata.updateSettings();
-              },
-            ),
-          ),
           if (appdata.settings[32] == "0" || appdata.settings[32] == "2")
             ListTile(
               leading: const Icon(Icons.remove_red_eye),
@@ -2725,6 +2612,22 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
                 },
               ),
             ),
+          ListTile(
+            leading: const Icon(Icons.language),
+            title: Text("语言".tl),
+            trailing: components.Select(
+              initialValue: (() {
+                final idx = ["", "cn", "tw", "en"].indexOf(appdata.settings[50]);
+                return idx < 0 ? 0 : idx;
+              })(),
+              values: const ["System", "中文(简体)", "中文(繁體)", "English"],
+              onChange: (value) {
+                appdata.settings[50] = ["", "cn", "tw", "en"][value];
+                appdata.updateSettings();
+                MyApp.updater?.call();
+              },
+            ),
+          ),
           if (App.isAndroid)
             ListTile(
               leading: const Icon(Icons.smart_screen_outlined),
@@ -2781,7 +2684,82 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
                 },
                 width: 160,
               ),
-            )
+            ),
+          // 实验性外观默认折叠，避免干扰常规手机端设置体验。
+          ExpansionTile(
+            leading: const Icon(Icons.science_outlined),
+            title: Text("实验性外观".tl),
+            subtitle: Text("Fluent UI 与液态玻璃导航栏（不建议日常手机开启）".tl),
+            children: [
+              ListTile(
+                leading: const Icon(Icons.window),
+                title: const Text("Fluent UI"),
+                subtitle: Text("实验性功能,注目前这ui比较多bug，而且对手机不太友好".tl),
+                trailing: AdaptiveSwitch(
+                  value: appdata.settings.length > 91
+                      ? appdata.settings[91] == "1"
+                      : false,
+                  onChanged: (b) {
+                    setState(() {
+                      while (appdata.settings.length <= 91) {
+                        appdata.settings.add("0");
+                      }
+                      appdata.settings[91] = b ? "1" : "0";
+                      if (b) {
+                        while (appdata.settings.length <= 103) {
+                          appdata.settings.add("0");
+                        }
+                        appdata.settings[103] = "0";
+                      }
+                    });
+                    appdata.updateSettings();
+                    MyApp.updater?.call();
+                  },
+                ),
+              ),
+              ListTile(
+                leading: const Icon(Icons.water_drop_outlined),
+                title: Text("液态玻璃效果和导航栏".tl),
+                subtitle: Text("实验性功能,可能存在性能或点击区域问题".tl),
+                trailing: AdaptiveSwitch(
+                  value: (() {
+                    while (appdata.settings.length <= 103) {
+                      appdata.settings.add("0");
+                    }
+                    final fluentEnabled = appdata.settings.length > 91 &&
+                        appdata.settings[91] == "1";
+                    if (fluentEnabled && appdata.settings[103] == "1") {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (!mounted) return;
+                        setState(() {
+                          appdata.settings[103] = "0";
+                        });
+                        appdata.updateSettings();
+                        MyApp.updater?.call();
+                      });
+                      return false;
+                    }
+                    return appdata.settings[103] == "1";
+                  })(),
+                  onChanged: (b) {
+                    setState(() {
+                      while (appdata.settings.length <= 103) {
+                        appdata.settings.add("0");
+                      }
+                      appdata.settings[103] = b ? "1" : "0";
+                      if (b &&
+                          appdata.settings.length > 91 &&
+                          appdata.settings[91] == "1") {
+                        appdata.settings[91] = "0";
+                      }
+                    });
+                    appdata.updateSettings();
+                    MyApp.updater?.call();
+                  },
+                ),
+              ),
+            ],
+          ),
         ],
       );
 
@@ -2815,6 +2793,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
               child: Text('设置'.tl),
             ),
           ),
+        const DownloadThreadsSetting(),
         ListTile(
           title: Text("缓存大小".tl),
           subtitle: Text(bytesToReadableString(CacheManager().currentSize)),
@@ -2897,10 +2876,36 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             child: Text('同步'.tl),
           ),
         ),
+        Padding(
+            padding:
+                EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom))
+      ],
+    );
+  }
 
+  /// 网络与安全：集中展示网络诊断、代理、应用锁、防截屏与系统集成项。
+  Widget buildNetworkAndSecuritySettings(BuildContext context) {
+    return Column(
+      children: [
+        const NetworkSettings(),
+        const Divider(height: 24),
+        ListTile(
+          title: Text("安全与系统".tl),
+          leading: const Icon(Icons.shield_outlined),
+        ),
+        SwitchListTile(
+          title: Text("需要身份验证".tl),
+          subtitle: Text("如果系统中未设置任何认证方法请勿开启".tl),
+          value: appdata.settings[13] == "1",
+          onChanged: (b) {
+            setState(() {
+              appdata.settings[13] = b ? "1" : "0";
+            });
+            appdata.updateSettings();
+          },
+        ),
         if (App.isAndroid)
           ListTile(
-            //  leading: const Icon(Icons.screenshot),
             title: Text("阻止屏幕截图".tl),
             subtitle: const Text("开启后禁止截屏与录屏，关闭后立即生效"),
             trailing: AdaptiveSwitch(
@@ -2917,41 +2922,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
               },
             ),
           ),
-
-        ListTile(
-          title: Text("用户".tl),
-          leading: const Icon(Icons.person_outline),
-        ),
-
         if (App.isAndroid) const _BatteryOptimizationSetting(),
-
-        ListTile(
-          title: Text("语言".tl),
-          //leading: const Icon(Icons.language),
-          trailing: components.Select(
-            initialValue: ["", "cn", "tw", "en"].indexOf(appdata.settings[50]),
-            values: const ["System", "中文(简体)", "中文(繁體)", "English"],
-            onChange: (value) {
-              appdata.settings[50] = ["", "cn", "tw", "en"][value];
-              appdata.updateSettings();
-              MyApp.updater?.call();
-            },
-          ),
-        ),
-
-        SwitchListTile(
-          title: Text("需要身份验证".tl),
-          subtitle: Text("如果系统中未设置任何认证方法请勿开启".tl),
-          value: appdata.settings[13] == "1",
-          onChanged: (b) {
-            setState(() {
-              appdata.settings[13] = b ? "1" : "0";
-            });
-            appdata.updateSettings();
-          },
-          //icon: const Icon(Icons.security),
-        ),
-
         if (App.isAndroid)
           ListTile(
             title: Text("应用链接".tl),
@@ -2962,14 +2933,10 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
               const MethodChannel("pica_comic/settings").invokeMethod("link");
             },
           ),
-        //if (kDebugMode)
-        //  const ListTile(
-        //   title: Text("De.bug"),
-        //     onTap: debug,
-        //   ),
         Padding(
-            padding:
-                EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom))
+          padding:
+              EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom),
+        ),
       ],
     );
   }
@@ -2980,37 +2947,31 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
   );
 
   Widget _buildRightPage(BuildContext context) {
-    if (currentPage == _fileManagerIndex) {
-      return const FileManagerPage();
-    }
-
     // 漫画源设置自带 Scaffold + CustomScrollView, 不能嵌入 SliverToBoxAdapter
     // (无界高度约束会导致 "infinite size during layout" 崩溃)
-    if (currentPage == 1) {
+    if (currentPage == _comicSourcePageIndex) {
       return ComicSourceSettings(
         onBack: () => setState(() => currentPage = -1),
       );
     }
 
-    // 关于页面自带 SmoothCustomScrollView + Appbar, 同样不能嵌入 SliverToBoxAdapter
+    // 关于与诊断页面自带 SmoothCustomScrollView + Appbar（内含历史版本、应用日志与 Debug 入口）
     if (currentPage == _aboutPageIndex) {
       return AboutSettings(onBack: () => setState(() => currentPage = -1));
     }
 
     final Widget body = switch (currentPage) {
       -1 => const SizedBox(),
-      0 => buildExploreSettings(context, false),
-      1 => const SizedBox(),
-      2 => const ReadingSettings(false),
-      _imageEnhancePageIndex => const ImageEnhanceSettings(),
-      5 => buildAppearanceSettings(context),
-      6 => const LocalFavoritesSettings(),
-      7 => buildAppSettings(context),
-      8 => const NetworkSettings(),
-      _appUpdaterHistoryIndex => const AppUpdaterHistoryPage(embedded: true),
-      _debugPageIndex => const DebugPage(),
+      _appearancePageIndex => buildAppearanceSettings(context),
+      _browsePageIndex => buildExploreSettings(context, false),
+      _readingPageIndex => const ReadingSettings(false),
+      _favoritesPageIndex => const LocalFavoritesSettings(),
+      _comicSourcePageIndex => const SizedBox(),
       _aiTranslationPageIndex =>
         const AiTranslationSettingsPage(embedded: true),
+      _storagePageIndex => buildAppSettings(context),
+      _networkSecurityPageIndex => buildNetworkAndSecuritySettings(context),
+      _aboutPageIndex => const SizedBox(),
       _ => throw UnimplementedError()
     };
 

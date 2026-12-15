@@ -152,11 +152,9 @@ class _AiTranslationSettingsPageState extends State<AiTranslationSettingsPage> {
   }
 
   Widget _translationGroup() {
-    return _TranslationExpansionTile(
-      expansionKey: const PageStorageKey('readerTranslationGroup'),
-      initiallyExpanded: true,
-      icon: Icons.translate,
-      title: 'AI 翻译（实验性）'.tl,
+    // 直接展示开关与配置项，不再使用最外层折叠壳
+    return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
         _TranslationCallbackSetting(
           title: 'AI 翻译怎么用'.tl,
@@ -452,35 +450,6 @@ class _TranslationCallbackSetting extends StatelessWidget {
       subtitle: subtitle == null ? null : Text(subtitle!),
       trailing: TextButton(onPressed: callback, child: Text(actionTitle)),
       onTap: callback,
-    );
-  }
-}
-
-class _TranslationExpansionTile extends StatelessWidget {
-  const _TranslationExpansionTile({
-    this.expansionKey,
-    required this.title,
-    required this.icon,
-    required this.children,
-    this.initiallyExpanded = false,
-  });
-
-  final Key? expansionKey;
-  final String title;
-  final IconData icon;
-  final List<Widget> children;
-  final bool initiallyExpanded;
-
-  @override
-  Widget build(BuildContext context) {
-    return ExpansionTile(
-      key: expansionKey,
-      initiallyExpanded: initiallyExpanded,
-      tilePadding: const EdgeInsets.symmetric(horizontal: 16),
-      childrenPadding: const EdgeInsets.only(bottom: 8),
-      leading: Icon(icon),
-      title: Text(title, style: ts.bold.s18),
-      children: children,
     );
   }
 }
