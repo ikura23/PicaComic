@@ -179,6 +179,20 @@ jobs:
           cache: true
       - name: Get dependencies
         run: flutter pub get
+      - name: Preload verified Apple ONNX SwiftPM cache
+        run: |
+          set -euo pipefail
+          CACHE_DIR="$HOME/Library/Caches/org.swift.swiftpm/artifacts"
+          mkdir -p "$CACHE_DIR"
+          MIRROR="https://github.com/Kyosee/flutter_onnxruntime/releases/download/apple-onnxruntime-1.23.0-extensions-0.13.0-r1"
+          ORT_FILE="$CACHE_DIR/https___github_com_masicai_onnxruntime_swift_package_manager_releases_download_1_23_1_onnxruntime_libs_1_23_0_zip"
+          EXT_FILE="$CACHE_DIR/https___download_onnxruntime_ai_pod_archive_onnxruntime_extensions_c_0_13_0_zip"
+          curl --fail --silent --show-error --location --retry 3 -o "$ORT_FILE" "$MIRROR/onnxruntime-libs-1.23.0.zip"
+          curl --fail --silent --show-error --location --retry 3 -o "$EXT_FILE" "$MIRROR/pod-archive-onnxruntime-extensions-c-0.13.0.zip"
+          printf '%s  %s\n%s  %s\n' \
+            "4bd86356e2d5aab1b8ece609bb9caa63161a6d79d21244da007f9fda6830ff3b" "$ORT_FILE" \
+            "346522d1171d4c99cb0908fa8e4e9330a4a6aad39cd83ce36eb654437b33e6b5" "$EXT_FILE" \
+            | shasum -a 256 -c -
       - name: Build iOS release (no codesign)
         run: flutter build ios --release --no-codesign
       - name: Package unsigned IPA & checksum
@@ -188,7 +202,7 @@ jobs:
           mkdir -p dist-ios Payload
           cp -R build/ios/iphoneos/Runner.app Payload/
           zip -qr "dist-ios/${OUT}" Payload
-          (cd dist-ios && sha256sum "${OUT}" > SHA256SUMS-ios.txt)
+          (cd dist-ios && shasum -a 256 "${OUT}" > SHA256SUMS-ios.txt)
           cat dist-ios/SHA256SUMS-ios.txt
       - uses: actions/upload-artifact@v4
         with:
