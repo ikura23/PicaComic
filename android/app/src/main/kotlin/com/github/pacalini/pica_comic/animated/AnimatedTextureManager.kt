@@ -644,7 +644,7 @@ internal class AnimatedTextureSession(
                                 )
                             }
                             presentInFlight = false
-                            if (playing && clock.finished) {
+                            if (this.playing && clock.finished) {
                                 stopVsync()
                             }
                         }
