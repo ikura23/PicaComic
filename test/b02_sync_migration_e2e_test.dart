@@ -23,7 +23,7 @@ import 'package:sqlite3/sqlite3.dart';
 Directory _buildBackupDir(Directory root) {
   root.createSync(recursive: true);
   final files = <String, File>{};
-  File _write(String relative, Object content) {
+  File writeFixture(String relative, Object content) {
     final f = File(p.join(root.path, relative));
     f.parent.createSync(recursive: true);
     if (content is List<int>) {
@@ -35,15 +35,15 @@ Directory _buildBackupDir(Directory root) {
     return f;
   }
 
-  _write('appdata', jsonEncode({'backupFormat': 1, 'settings': []}));
-  _write('local_favorite.db', 'FAV');
-  _write('history.db', 'HIST');
-  _write('cookies.db', 'COOKIE');
-  _write('download.db', 'DL');
-  _write('details_cache.db', 'CACHE');
-  _write('image_translation.db', 'TRANS');
-  _write('local_comic_folders.json', '{}');
-  _write('chapter_comments/1.json', '{"a":1}');
+  writeFixture('appdata', jsonEncode({'backupFormat': 1, 'settings': []}));
+  writeFixture('local_favorite.db', 'FAV');
+  writeFixture('history.db', 'HIST');
+  writeFixture('cookies.db', 'COOKIE');
+  writeFixture('download.db', 'DL');
+  writeFixture('details_cache.db', 'CACHE');
+  writeFixture('image_translation.db', 'TRANS');
+  writeFixture('local_comic_folders.json', '{}');
+  writeFixture('chapter_comments/1.json', '{"a":1}');
   return root;
 }
 
@@ -326,7 +326,7 @@ void main() {
     });
 
     test('clampSyncTimestamp 钳位超前时钟，避免永久压制其他设备', () {
-      final now = 1000000;
+      const now = 1000000;
       expect(clampSyncTimestamp(0, now), 0);
       expect(clampSyncTimestamp(-5, now), -5);
       expect(clampSyncTimestamp(now - 100, now), now - 100);

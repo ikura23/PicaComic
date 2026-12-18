@@ -1,5 +1,6 @@
 #pragma comment(lib, "winhttp.lib")
 #include "flutter_window.h"
+#include "utils.h"
 #include <dwmapi.h>
 #include <flutter/method_channel.h>
 #include <flutter/event_channel.h>
@@ -13,32 +14,21 @@
 #include <winbase.h>
 #define _CRT_SECURE_NO_WARNINGS
 
-std::unique_ptr<flutter::EventSink<flutter::EncodableValue>>&& mouseEvents = nullptr;
+namespace {
+std::unique_ptr<flutter::EventSink<flutter::EncodableValue>> mouseEvents;
 
-char* wideCharToMultiByte(wchar_t* pWCStrKey)
-{
-    size_t pSize = WideCharToMultiByte(CP_OEMCP, 0, pWCStrKey, wcslen(pWCStrKey), NULL, 0, NULL, NULL);
-    char* pCStrKey = new char[pSize + 1];
-    WideCharToMultiByte(CP_OEMCP, 0, pWCStrKey, wcslen(pWCStrKey), pCStrKey, pSize, NULL, NULL);
-    pCStrKey[pSize] = '\0';
-    GlobalFree(pWCStrKey);
-    return pCStrKey;
-}
-
-char* getProxy() {
-    _WINHTTP_CURRENT_USER_IE_PROXY_CONFIG net;
-    WinHttpGetIEProxyConfigForCurrentUser(&net);
-    if (net.lpszProxy == nullptr) {
-        GlobalFree(net.lpszAutoConfigUrl);
-        GlobalFree(net.lpszProxyBypass);
-        return nullptr;
+std::string getProxy() {
+    WINHTTP_CURRENT_USER_IE_PROXY_CONFIG net{};
+    if (!WinHttpGetIEProxyConfigForCurrentUser(&net)) {
+        return "No Proxy";
     }
-    else {
-        GlobalFree(net.lpszAutoConfigUrl);
-        GlobalFree(net.lpszProxyBypass);
-        return wideCharToMultiByte(net.lpszProxy);
-    }
+    const auto proxy = Utf8FromUtf16(net.lpszProxy);
+    if (net.lpszAutoConfigUrl) GlobalFree(net.lpszAutoConfigUrl);
+    if (net.lpszProxyBypass) GlobalFree(net.lpszProxyBypass);
+    if (net.lpszProxy) GlobalFree(net.lpszProxy);
+    return proxy.empty() ? "No Proxy" : proxy;
 }
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -70,14 +60,7 @@ bool FlutterWindow::OnCreate() {
     );
     channel.SetMethodCallHandler(
       [](const flutter::MethodCall<>& call,const std::unique_ptr<flutter::MethodResult<>>& result) {
-          const auto res = getProxy();
-          if (res != nullptr){
-              std::string s = res;
-              result->Success(s);
-          }
-          else
-              result->Success(flutter::EncodableValue("No Proxy"));
-          delete(res);
+          result->Success(flutter::EncodableValue(getProxy()));
     });
 
     //监听鼠标侧键的EventChannel
@@ -109,7 +92,14 @@ bool FlutterWindow::OnCreate() {
     );
     channel3.SetMethodCallHandler(
         [this](const flutter::MethodCall<>& call, const std::unique_ptr<flutter::MethodResult<>>& result) {
-            auto value = static_cast<COLORREF>(std::get<int64_t>(*call.arguments()));
+            const auto* args = call.arguments();
+            const auto* color64 = std::get_if<int64_t>(args);
+            const auto* color32 = std::get_if<int32_t>(args);
+            if (!color64 && !color32) {
+                result->Error("invalid_color", "Expected an integer color");
+                return;
+            }
+            const auto value = static_cast<COLORREF>(color64 ? *color64 : *color32);
             COLORREF color = RGB(GetRValue(value), GetGValue(value), GetBValue(value));
             DwmSetWindowAttribute(GetHandle(), DWMWA_CAPTION_COLOR,
             &color, sizeof(color));
@@ -123,7 +113,16 @@ bool FlutterWindow::OnCreate() {
     );
     channel4.SetMethodCallHandler(
         [this](const flutter::MethodCall<>& call, const std::unique_ptr<flutter::MethodResult<>>& result) {
-            if (std::get<bool>(*call.arguments())) {
+            const auto* enabled = std::get_if<bool>(call.arguments());
+            if (!enabled) {
+                result->Error("invalid_mode", "Expected a boolean");
+                return;
+            }
+            if (*enabled == fullscreen_) {
+                result->Success();
+                return;
+            }
+            if (*enabled) {
                 GetWindowRect(GetHandle(), &windowRect);
                 int screenWidth = GetSystemMetrics(SM_CXSCREEN);
                 int screenHeight = GetSystemMetrics(SM_CYSCREEN);
@@ -134,6 +133,7 @@ bool FlutterWindow::OnCreate() {
                 SetWindowLong(GetHandle(), GWL_STYLE, WS_OVERLAPPEDWINDOW);
                 SetWindowPos(GetHandle(), HWND_TOP, windowRect.left, windowRect.top, windowRect.right - windowRect.left, windowRect.bottom - windowRect.top, SWP_SHOWWINDOW);
             }
+            fullscreen_ = *enabled;
             result->Success();
         });
     
@@ -147,6 +147,7 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  mouseEvents.reset();
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -167,12 +168,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
   // Give Flutter, including plugins, an opportunity to handle window messages.
-    UINT button = GET_XBUTTON_WPARAM(wparam);  
-    if (button == XBUTTON1 && message == 528)
+    const UINT button = LOWORD(wparam) == WM_XBUTTONDOWN ? HIWORD(wparam) : 0;
+    if (button == XBUTTON1 && message == WM_PARENTNOTIFY)
     {
         mouse_side_button_listener(0);
     }
-    else if (button == XBUTTON2 && message == 528)
+    else if (button == XBUTTON2 && message == WM_PARENTNOTIFY)
     {
         mouse_side_button_listener(1);
     }
@@ -187,7 +188,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
     switch (message) {
       case WM_FONTCHANGE:
-          flutter_controller_->engine()->ReloadSystemFonts();
+          if (flutter_controller_) flutter_controller_->engine()->ReloadSystemFonts();
           break;
     }
 

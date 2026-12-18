@@ -246,7 +246,7 @@ class _HitomiSearchGridDelegate extends SliverGridDelegate {
 class _HitomiSearchComicTile extends ComicTile {
   final HitomiComicBrief comic;
 
-  const _HitomiSearchComicTile(this.comic, {super.key}) : super(sourceKey: 'hitomi');
+  const _HitomiSearchComicTile(this.comic) : super(sourceKey: 'hitomi');
 
   @override
   String get description => "${comic.type}    ${comic.lang}";

@@ -9,8 +9,8 @@ String generateDandanSignature(String path, int timestamp) {
   //final id = dandanCredentials['id']!;
   //final value = dandanCredentials['value']!;
   // 临时使用空字符串，等待凭证配置恢复
-  final id = '';
-  final value = '';
+  const id = '';
+  const value = '';
   final data = id + timestamp.toString() + path + value;
   final bytes = utf8.encode(data);
   final digest = sha256.convert(bytes);
@@ -27,8 +27,8 @@ String generateBangumiMirrorSearchSignature({
   //final value = bangumiMirrorCredentials['value']!;
   final bodyDigest = sha256.convert(utf8.encode(body)).toString();
   // 临时使用空字符串，等待凭证配置恢复
-  final id = '';
-  final value = '';
+  const id = '';
+  const value = '';
   final data = id + timestamp.toString() + method + path + bodyDigest + value;
   final digest = sha256.convert(utf8.encode(data));
   return base64Encode(digest.bytes);

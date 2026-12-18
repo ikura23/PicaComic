@@ -230,24 +230,34 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
     );
   }
 
+  int _request = 0;
+
   void retry() {
+    if (isLoading) return;
     setState(() {
       isLoading = true;
       error = null;
     });
-    loadData().then((value) {
-      if (value.success) {
-        setState(() {
-          isLoading = false;
-          data = value.data;
-        });
-      } else {
-        setState(() {
-          isLoading = false;
-          error = value.errorMessage!;
-        });
-      }
-    });
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final request = ++_request;
+    try {
+      final result = await Future.sync(loadData);
+      if (!mounted || request != _request) return;
+      setState(() {
+        data = result.dataOrNull;
+        error = result.errorMessage;
+        isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted || request != _request) return;
+      setState(() {
+        error = formatFriendlyNetworkError(e);
+        isLoading = false;
+      });
+    }
   }
 
   Widget buildError() {
@@ -262,7 +272,7 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
           const SizedBox(height: 12),
           Button.text(
             onPressed: retry,
-            child: const Text("Retry"),
+            child: Text("重试".tl),
           )
         ],
       ),
@@ -272,23 +282,11 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
   @override
   @mustCallSuper
   void initState() {
-    isLoading = true;
-    Future.microtask(() {
-      loadData().then((value) {
-        if (value.success) {
-          setState(() {
-            isLoading = false;
-            data = value.data;
-          });
-        } else {
-          setState(() {
-            isLoading = false;
-            error = value.errorMessage!;
-          });
-        }
-      });
-    });
     super.initState();
+    isLoading = true;
+    scheduleMicrotask(() {
+      if (mounted) unawaited(_load());
+    });
   }
 
   @override
@@ -333,70 +331,67 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
 
   bool get haveNextPage => _page <= _maxPage;
 
+  int _generation = 0;
+
   void nextPage() {
-    if (_page > _maxPage) return;
-    if (_isLoading) return;
-    _isLoading = true;
-    loadData(_page).then((value) {
-      _isLoading = false;
-      if (mounted) {
-        if (value.success) {
-          _page++;
-          if (value.subData is int) {
-            _maxPage = value.subData as int;
-          }
-          setState(() {
-            data!.addAll(value.data);
-          });
-        } else {
-          var message = value.errorMessage ?? "Network Error";
-          if (message.length > 20) {
-            message = "${message.substring(0, 20)}...";
-          }
-          context.showMessage(message: message);
-        }
-      }
-    });
+    if (!mounted || !haveNextPage || isLoading || _error != null) return;
+    unawaited(_loadPage());
   }
 
   void reset() {
+    if (!mounted) return;
+    _generation++;
     setState(() {
       _isFirstLoading = true;
       _isLoading = false;
       data = null;
       _error = null;
       _page = 1;
+      _maxPage = 1;
     });
     firstLoad();
   }
 
   void firstLoad() {
-    Future.microtask(() {
-      loadData(_page).then((value) {
-        if (!mounted) return;
-        if (value.success) {
-          _page++;
-          if (value.subData is int) {
-            _maxPage = value.subData as int;
-          }
-          setState(() {
-            _isFirstLoading = false;
-            data = value.data;
-          });
-        } else {
-          setState(() {
-            _isFirstLoading = false;
-            _error = value.errorMessage!;
-          });
-        }
-      });
+    final request = _generation;
+    scheduleMicrotask(() {
+      if (mounted && request == _generation && !_isLoading && _isFirstLoading) {
+        unawaited(_loadPage());
+      }
+    });
+  }
+
+  Future<void> _loadPage() async {
+    final request = _generation;
+    final page = _page;
+    _isLoading = true;
+    Res<List<S>> result;
+    try {
+      result = await loadData(page);
+    } catch (e) {
+      result = Res.error(formatFriendlyNetworkError(e));
+    }
+    if (!mounted || request != _generation) return;
+    _isLoading = false;
+    if (result.error && !_isFirstLoading) {
+      context.showMessage(message: formatDisplayErrorMessage(result.errorMessageWithoutNull));
+      return;
+    }
+    setState(() {
+      _isFirstLoading = false;
+      _error = result.errorMessage;
+      if (result.success) {
+        _page = page + 1;
+        if (result.subData is int) _maxPage = result.subData as int;
+        (data ??= <S>[]).addAll(result.data);
+      }
     });
   }
 
   @override
   void initState() {
-    firstLoad();
     super.initState();
+    firstLoad();
   }
 
   Widget buildLoading(BuildContext context) {
@@ -423,7 +418,7 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
             onPressed: () {
               reset();
             },
-            child: const Text("Retry"),
+            child: Text("重试".tl),
           )
         ],
       ),
@@ -441,8 +436,9 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
     } else {
       child = NotificationListener<ScrollNotification>(
         onNotification: (notification) {
-          if (notification.metrics.pixels ==
-              notification.metrics.maxScrollExtent) {
+          if (notification.depth == 0 &&
+              notification.metrics.axis == Axis.vertical &&
+              notification.metrics.extentAfter < 160) {
             nextPage();
           }
           return false;

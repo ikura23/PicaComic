@@ -121,8 +121,9 @@ class DirectoryPickerHandler: NSObject, UIDocumentPickerDelegate {
     }
     // 切换到新目录前，释放上一个目录的访问权限
     stopAccessing()
-    _ = url.startAccessingSecurityScopedResource()
-    currentURL = url
+    if url.startAccessingSecurityScopedResource() {
+      currentURL = url
+    }
     finish(url.path)
   }
 
@@ -131,8 +132,9 @@ class DirectoryPickerHandler: NSObject, UIDocumentPickerDelegate {
   }
 
   private func finish(_ value: Any?) {
-    result?(value)
+    let pending = result
     result = nil
+    pending?(value)
   }
 
   func stopAccessing() {

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
-import 'package:pica_comic/utils/channel.dart';
+import 'package:pica_comic/foundation/source_health_manager.dart';
 
 class ComicUpdateResult {
   final bool updated;
@@ -11,22 +11,28 @@ class ComicUpdateResult {
 }
 
 Future<ComicUpdateResult> updateComic(
-    FavoriteItemWithUpdateInfo c, String folder) async {
+  FavoriteItemWithUpdateInfo c,
+  String folder,
+) async {
+  final source = c.type.comicSourceOrNull;
+  if (source == null) {
+    return ComicUpdateResult(false, '未添加对应漫画源');
+  }
+  final load = source.loadComicInfo;
+  if (load == null) {
+    return ComicUpdateResult(false, '该漫画源不支持检查更新');
+  }
   int retries = 3;
   while (true) {
     try {
-      var comicSource = c.type.comicSource;
-      if (comicSource == null) {
-        return ComicUpdateResult(false, "Comic source not found");
+      final res = await load(c.target).timeout(const Duration(seconds: 30));
+      if (res.error) {
+        return ComicUpdateResult(
+          false,
+          formatFriendlyNetworkError(res.errorMessage, sourceName: source.name),
+        );
       }
-      if (comicSource.loadComicInfo == null) {
-        return ComicUpdateResult(false, "Comic source does not support loading comic info");
-      }
-      var res = await comicSource.loadComicInfo!(c.target);
-      if (res.data == null) {
-        return ComicUpdateResult(false, "Failed to load comic info");
-      }
-      var newInfo = res.data!;
+      final newInfo = res.data;
 
       var newTags = <String>[];
       for (var entry in newInfo.tags.entries) {
@@ -44,9 +50,8 @@ Future<ComicUpdateResult> updateComic(
         target: c.target,
         name: newInfo.title,
         coverPath: newInfo.cover,
-        author: newInfo.subTitle ??
-            newInfo.tags['author']?.firstOrNull ??
-            c.author,
+        author:
+            newInfo.subTitle ?? newInfo.tags['author']?.firstOrNull ?? c.author,
         type: c.type,
         tags: newTags,
       );
@@ -69,11 +74,13 @@ Future<ComicUpdateResult> updateComic(
       return ComicUpdateResult(updated, null);
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Check Updates", "$e\n$s");
-      await Future.delayed(const Duration(seconds: 2));
-      retries--;
-      if (retries == 0) {
-        return ComicUpdateResult(false, e.toString());
+      if (--retries == 0) {
+        return ComicUpdateResult(
+          false,
+          formatFriendlyNetworkError(e, sourceName: source.name),
+        );
       }
+      await Future.delayed(const Duration(seconds: 2));
     }
   }
 }
@@ -86,94 +93,68 @@ class UpdateProgress {
   final FavoriteItemWithUpdateInfo? comic;
   final String? errorMessage;
 
-  UpdateProgress(this.total, this.current, this.errors, this.updated,
-      [this.comic, this.errorMessage]);
+  UpdateProgress(
+    this.total,
+    this.current,
+    this.errors,
+    this.updated, [
+    this.comic,
+    this.errorMessage,
+  ]);
+  double get fraction => total == 0 ? 1 : current / total;
 }
 
-void updateFolderBase(
+Stream<UpdateProgress> updateFolder(
   String folder,
-  StreamController<UpdateProgress> stream,
   bool ignoreCheckTime,
-) async {
-  var comics = LocalFavoritesManager().getComicsWithUpdatesInfo(folder);
-  int total = comics.length;
-  int current = 0;
-  int errors = 0;
-  int updated = 0;
+) async* {
+  final comics = LocalFavoritesManager().getComicsWithUpdatesInfo(folder);
+  final now = DateTime.now();
+  final pending = comics.where((comic) {
+    final checked = comic.lastCheckTime;
+    return ignoreCheckTime ||
+        checked == null ||
+        now.difference(checked).inDays >= 1;
+  }).toList();
+  final total = comics.length;
+  var current = total - pending.length;
+  var errors = 0;
+  var updated = 0;
+  yield UpdateProgress(total, current, errors, updated);
 
-  stream.add(UpdateProgress(total, current, errors, updated));
-
-  var comicsToUpdate = <FavoriteItemWithUpdateInfo>[];
-
-  for (var comic in comics) {
-    if (!ignoreCheckTime) {
-      var lastCheckTime = comic.lastCheckTime;
-      if (lastCheckTime != null &&
-          DateTime.now().difference(lastCheckTime).inDays < 1) {
+  // Keep the original request spacing, but never sleep after the last batch.
+  const batchSize = 5;
+  try {
+    for (int start = 0; start < pending.length; start += batchSize) {
+      final timer = Stopwatch()..start();
+      final batch = pending.getRange(
+        start,
+        (start + batchSize).clamp(0, pending.length),
+      );
+      final results = Stream.fromFutures(
+        batch.map((comic) async => (comic, await updateComic(comic, folder))),
+      );
+      await for (final (comic, result) in results) {
         current++;
-        stream.add(UpdateProgress(total, current, errors, updated));
-        continue;
+        if (result.updated) updated++;
+        if (result.errorMessage != null) errors++;
+        yield UpdateProgress(
+          total,
+          current,
+          errors,
+          updated,
+          comic,
+          result.errorMessage,
+        );
+      }
+      final end = start + batchSize;
+      if (end < pending.length) {
+        final interval = Duration(seconds: (end % 100 + 1).clamp(1, 10));
+        final wait = interval - timer.elapsed;
+        if (!wait.isNegative) await Future<void>.delayed(wait);
       }
     }
-    comicsToUpdate.add(comic);
+  } finally {
+    if (updated > 0) LocalFavoritesManager().updateUI();
   }
-
-  total = comicsToUpdate.length;
-  current = 0;
-  stream.add(UpdateProgress(total, current, errors, updated));
-
-  var channel = Channel<FavoriteItemWithUpdateInfo>(10);
-
-  () async {
-    var c = 0;
-    for (var comic in comicsToUpdate) {
-      await channel.push(comic);
-      c++;
-      if (c % 5 == 0) {
-        var delay = c % 100 + 1;
-        if (delay > 10) {
-          delay = 10;
-        }
-        await Future.delayed(Duration(seconds: delay));
-      }
-    }
-    channel.close();
-  }();
-
-  var updateFutures = <Future>[];
-  for (var i = 0; i < 5; i++) {
-    var f = () async {
-      while (true) {
-        var comic = await channel.pop();
-        if (comic == null) {
-          break;
-        }
-        var result = await updateComic(comic, folder);
-        current++;
-        if (result.updated) {
-          updated++;
-        }
-        if (result.errorMessage != null) {
-          errors++;
-        }
-        stream.add(UpdateProgress(
-            total, current, errors, updated, comic, result.errorMessage));
-      }
-    }();
-    updateFutures.add(f);
-  }
-
-  await Future.wait(updateFutures);
-
-  if (updated > 0) {
-    LocalFavoritesManager().updateUI();
-  }
-
-  stream.close();
-}
-
-Stream<UpdateProgress> updateFolder(String folder, bool ignoreCheckTime) {
-  var stream = StreamController<UpdateProgress>();
-  updateFolderBase(folder, stream, ignoreCheckTime);
-  return stream.stream;
 }

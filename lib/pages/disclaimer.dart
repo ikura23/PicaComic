@@ -96,7 +96,7 @@ void showDisclaimerDialog(BuildContext context) {
                 kDisclaimerTitle.tl,
                 style: Theme.of(context).textTheme.titleLarge,
               ),
-              Text('v$kDisclaimerVersion · $kDisclaimerDate'),
+              const Text('v$kDisclaimerVersion · $kDisclaimerDate'),
               const SizedBox(height: 12),
               const Expanded(
                 child: SingleChildScrollView(child: DisclaimerBody()),

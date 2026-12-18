@@ -61,7 +61,9 @@ class ComicSourceParser {
     );
   }
 
-  Future<ComicSource> createAndParse(String js, String fileName) async{
+  Future<ComicSource> createAndParse(String js, String fileName,
+      {String? expectedKey, String? expectedVersion}) async {
+    await Directory("${App.dataPath}/comic_source").create(recursive: true);
     if(!fileName.endsWith("js")){
       fileName = "$fileName.js";
     }
@@ -75,7 +77,8 @@ class ComicSourceParser {
     }
     await file.writeAsString(js);
     try{
-      return await parse(js, file.path);
+      return await parse(js, file.path,
+          expectedKey: expectedKey, expectedVersion: expectedVersion);
     } catch (e) {
       // 仅清理本次写入的脚本文件，避免解析失败时残留无效源文件
       try {
@@ -342,7 +345,7 @@ class ComicSourceParser {
           if (success != true) return;
           final source = ComicSource.find(key)!;
           source.data["account"] = 'ok';
-          await source.saveData();
+          await source.saveDataAfterLoginSuccess();
           // Legacy native pages share the script source's login state.
           if (key == 'nhentai') {
             NhentaiNetwork().logged = true;
@@ -398,7 +401,7 @@ class ComicSourceParser {
           if (success != true) return;
           final source = ComicSource.find(key)!;
           source.data["account"] = 'ok';
-          await source.saveData();
+          await source.saveDataAfterLoginSuccess();
         },
         logout: () {
           JsEngine().runCode("ComicSource.sources.$key.account.logout()");
@@ -417,7 +420,7 @@ class ComicSourceParser {
         var source = ComicSource.sources
             .firstWhere((element) => element.key == _key);
         source.data["account"] = <String>[account, pwd];
-        await source.saveData();
+        await source.saveDataAfterLoginSuccess();
         return const Res(true);
       } catch (e, s) {
         // 异常日志严格脱敏：绝不记录账号、密码原文或完整 Cookie
@@ -574,7 +577,7 @@ class ComicSourceParser {
             var res = await JsEngine()
                 .runCode("ComicSource.sources.$_key.explore[$i].load()");
             if (res == null || res is! Map) {
-              return Res.error("Invalid response from explore load");
+              return const Res.error("Invalid response from explore load");
             }
             var keys = res.keys.toList();
             return Res(List.from(keys.map((e) {
@@ -653,7 +656,7 @@ class ComicSourceParser {
             var res = await JsEngine()
                 .runCode("ComicSource.sources.$_key.explore[$i].load()");
             if (res == null || res is! List) {
-              return Res.error("Invalid response from explore load");
+              return const Res.error("Invalid response from explore load");
             }
             return Res(List.from(res.map((e) {
               var comics = e['comics'];
@@ -677,12 +680,12 @@ class ComicSourceParser {
             var res = await JsEngine()
                 .runCode("ComicSource.sources.$_key.explore[$i].load(${jsonEncode(index)})");
             if (res == null || res is! Map) {
-              return Res.error("Invalid response from explore load");
+              return const Res.error("Invalid response from explore load");
             }
             var list = <Object>[];
             var data = res['data'];
             if (data == null || data is! List) {
-              return Res.error("Invalid data from explore load");
+              return const Res.error("Invalid data from explore load");
             }
             for (var item in data) {
               if (item is List) {
@@ -847,11 +850,11 @@ class ComicSourceParser {
               ${jsonEncode(category)}, ${jsonEncode(param)})
           """);
           if (res is! List) {
-            return Res.error("Invalid category options: expected a list");
+            return const Res.error("Invalid category options: expected a list");
           }
           final result = <CategoryComicsOptions>[];
           for (final element in res) {
-            final map = LinkedHashMap<String, String>();
+            final LinkedHashMap<String, String> map = LinkedHashMap();
             for (final option in element["options"]) {
               final separator = (option as String).indexOf("-");
               if (separator < 0) continue;
@@ -859,7 +862,7 @@ class ComicSourceParser {
                   option.substring(separator + 1);
             }
             if (map.isEmpty) {
-              return Res.error("No category options available");
+              return const Res.error("No category options available");
             }
             result.add(CategoryComicsOptions.named(
               label: element["label"] ?? "",
@@ -1045,7 +1048,7 @@ class ComicSourceParser {
           ComicSource.sources.$_key.comic.loadInfo(${jsonEncode(id)})
         """);
         if (res == null || res is! Map) {
-          return Res.error("Invalid response from loadInfo");
+          return const Res.error("Invalid response from loadInfo");
         }
         var tags = <String, List<String>>{};
         var tagsData = res["tags"];
@@ -1196,11 +1199,11 @@ class ComicSourceParser {
           ComicSource.sources.$_key.comic.loadEp(${jsonEncode(id)}, ${jsonEncode(ep)})
         """);
         if (res == null || res is! Map) {
-          return Res.error("Invalid response from loadEp");
+          return const Res.error("Invalid response from loadEp");
         }
         var images = res["images"];
         if (images == null || images is! List) {
-          return Res.error("No images found");
+          return const Res.error("No images found");
         }
         return Res(List<String>.from(images));
       } catch (e, s) {
@@ -1395,11 +1398,11 @@ class ComicSourceParser {
             ${jsonEncode(id)}, ${jsonEncode(subId)}, ${jsonEncode(page)}, ${jsonEncode(replyTo)})
         """);
         if (res == null || res is! Map) {
-          return Res.error("Invalid response from loadComments");
+          return const Res.error("Invalid response from loadComments");
         }
         var comments = res["comments"];
         if (comments == null || comments is! List) {
-          return Res([]);
+          return const Res([]);
         }
         return Res(
           comments.map((e) {
@@ -1531,11 +1534,11 @@ class ComicSourceParser {
             ${jsonEncode(comicId)}, ${jsonEncode(epId)}, ${jsonEncode(page)}, ${jsonEncode(replyTo)})
         """);
         if (res == null || res is! Map) {
-          return Res.error("Invalid response from loadChapterComments");
+          return const Res.error("Invalid response from loadChapterComments");
         }
         var comments = res["comments"];
         if (comments == null || comments is! List) {
-          return Res([]);
+          return const Res([]);
         }
         return Res(
             comments.map((e) => Comment(
@@ -1561,7 +1564,7 @@ class ComicSourceParser {
             ${jsonEncode(comicId)}, ${jsonEncode(epId)}, ${jsonEncode(content)}, ${jsonEncode(replyTo)})
         """);
         if (res == null) {
-          return Res.error("Invalid response from sendChapterComment");
+          return const Res.error("Invalid response from sendChapterComment");
         }
         return const Res(true);
       } catch (e, s) {

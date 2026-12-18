@@ -92,6 +92,8 @@ class ComicImage extends StatefulWidget {
 class _ComicImageState extends State<ComicImage> {
   ImageStream? _imageStream;
   ImageInfo? _imageInfo;
+  /// 当前 [_imageInfo] 对应的图片提供者，避免切换图片时复用上一张静图的比例。
+  ImageProvider? _imageInfoProvider;
   final ValueNotifier<ImageInfo?> _frameNotifier = ValueNotifier<ImageInfo?>(null);
   bool _isAnimated = false;
   /// 下载/解压进度通过 ValueNotifier 局部刷新进度环，避免每收到一个 chunk 就整卡 setState。
@@ -152,7 +154,7 @@ class _ComicImageState extends State<ComicImage> {
     _updateInvertColors();
     _resolveImage();
 
-    if (TickerMode.of(context)) {
+    if (TickerMode.valuesOf(context).enabled) {
       _listenToStream();
     } else {
       _stopListeningToStream(keepStreamAlive: true);
@@ -170,7 +172,19 @@ class _ComicImageState extends State<ComicImage> {
       _probedAfterFirstFrame = false;
       _awaitingNativeProbe = false;
       _nativeProbeToken++;
+      // 先彻底解绑旧图片流，避免新图原生探测期间旧流继续解码或回调旧帧。
+      if (_isListeningToStream) {
+        _stopListeningToStream();
+      }
+      _completerHandle?.dispose();
+      _completerHandle = null;
+      _imageStream = null;
       _resolveImage();
+      if (!_awaitingNativeProbe &&
+          _imageStream != null &&
+          TickerMode.valuesOf(context).enabled) {
+        _listenToStream();
+      }
     }
   }
 
@@ -225,7 +239,7 @@ class _ComicImageState extends State<ComicImage> {
       if (deferFlutterStream && _awaitingNativeProbe) {
         _awaitingNativeProbe = false;
         _resolveFlutterImageStream();
-        if (TickerMode.of(context)) {
+        if (TickerMode.valuesOf(context).enabled) {
           _listenToStream();
         }
       }
@@ -241,7 +255,7 @@ class _ComicImageState extends State<ComicImage> {
       if (deferFlutterStream && _awaitingNativeProbe) {
         _awaitingNativeProbe = false;
         _resolveFlutterImageStream();
-        if (TickerMode.of(context)) {
+        if (TickerMode.valuesOf(context).enabled) {
           _listenToStream();
         }
       }
@@ -254,6 +268,10 @@ class _ComicImageState extends State<ComicImage> {
       _isAnimated = true;
       _loadingProgress.value = null;
       _lastException = null;
+      // 原生纹理接管后释放上一张图片遗留的 Flutter 解码帧，避免长期多保留一帧。
+      if (_imageInfo != null && _imageInfoProvider != widget.image) {
+        _replaceImage(info: null);
+      }
     });
 
     // 彻底释放 Flutter 动图 ui.Codec，停止双解码。
@@ -316,6 +334,7 @@ class _ComicImageState extends State<ComicImage> {
   void _handleImageFrame(ImageInfo imageInfo, bool synchronousCall) {
     final isFirstFrame = _frameNumber == null || _imageInfo == null;
     final becameAnimated = !_isAnimated && _frameNumber != null;
+    _imageInfoProvider = widget.image;
     _replaceImage(info: imageInfo);
     _loadingProgress.value = null;
     _lastException = null;
@@ -350,6 +369,9 @@ class _ComicImageState extends State<ComicImage> {
     final ImageInfo? oldImageInfo = _imageInfo;
     SchedulerBinding.instance.addPostFrameCallback((_) => oldImageInfo?.dispose());
     _imageInfo = info;
+    if (info == null) {
+      _imageInfoProvider = null;
+    }
     _frameNotifier.value = info;
   }
 
@@ -484,11 +506,32 @@ class _ComicImageState extends State<ComicImage> {
     var width = widget.width??MediaQuery.of(context).size.width;
     double? height = widget.height;
 
-    Size? cacheSize = _cache[widget.image.hashCode];
-    if(height == null && cacheSize != null){
-      height = cacheSize.height * (width / cacheSize.width);
-      height = height.ceilToDouble();
+    // 记录当前解码尺寸，供未指定高度的静图/Flutter 动图按实际比例展开。
+    // 只接受当前图片提供者的解码结果，防止切换图片时把旧静图比例写入新图。
+    final decodedInfo = _imageInfoProvider == widget.image ? _imageInfo : null;
+    final decoded = decodedInfo?.image;
+    if (decoded != null) {
+      _cache[widget.image.hashCode] = Size(
+        decoded.width.toDouble(),
+        decoded.height.toDouble(),
+      );
     }
+
+    // 连续居中阅读的宽度约束模式：动图按真实长宽比铺满给定宽度，
+    // 原生纹理由 handle 自身计算高度，不复用可能过期的静图缓存比例。
+    final nativeContinuous = _nativeAnimatedPath != null &&
+        widget.width != null &&
+        widget.height == null;
+    if (height == null && !nativeContinuous) {
+      final size = _cache[widget.image.hashCode];
+      if (size != null && size.width > 0 && size.height > 0) {
+        // 连续阅读按真实比例展开：不得向上取整，否则 contain 居中会把
+        // 不足 1 逻辑像素的余量分摊到上下，相邻页叠加后形成可见黑缝。
+        height = width * size.height / size.width;
+      }
+    }
+    final BoxFit? effectiveFit = widget.fit;
+    final AlignmentGeometry effectiveAlignment = widget.alignment;
 
     var brightness = Theme.of(context).brightness;
     if(appdata.appSettings.useDarkBackground) {
@@ -501,8 +544,8 @@ class _ComicImageState extends State<ComicImage> {
         filePath: _nativeAnimatedPath!,
         width: width,
         height: height,
-        fit: widget.fit,
-        alignment: widget.alignment,
+        fit: effectiveFit,
+        alignment: effectiveAlignment,
         filterQuality: widget.filterQuality,
         semanticLabel: widget.semanticLabel,
         excludeFromSemantics: widget.excludeFromSemantics,
@@ -519,29 +562,23 @@ class _ComicImageState extends State<ComicImage> {
             _isAnimated = false;
           });
           _resolveImage();
-          if (TickerMode.of(context)) {
+          if (TickerMode.valuesOf(context).enabled) {
             _listenToStream();
           }
         },
-        placeholder: _imageInfo != null
+        placeholder: decodedInfo != null
             ? RawImage(
-                image: _imageInfo!.image,
+                image: decodedInfo.image,
                 width: width,
                 height: height,
-                fit: widget.fit,
-                alignment: widget.alignment,
+                fit: effectiveFit,
+                alignment: effectiveAlignment,
               )
             : null,
       );
     }
 
     if (_imageInfo != null) {
-      // Record the height and the width of the image
-      _cache[widget.image.hashCode] = Size(
-        _imageInfo!.image.width.toDouble(),
-        _imageInfo!.image.height.toDouble(),
-      );
-
       Widget paint(ui.Image image, ImageInfo? info) => RawImage(
             // Do not clone the image, because RawImage is a stateless wrapper.
             // The image will be disposed by this state object when it is not needed
@@ -555,8 +592,8 @@ class _ComicImageState extends State<ComicImage> {
             color: widget.color,
             opacity: widget.opacity,
             colorBlendMode: widget.colorBlendMode,
-            fit: widget.fit,
-            alignment: widget.alignment,
+            fit: effectiveFit,
+            alignment: effectiveAlignment,
             repeat: widget.repeat,
             centerSlice: widget.centerSlice,
             matchTextDirection: widget.matchTextDirection,
@@ -565,23 +602,59 @@ class _ComicImageState extends State<ComicImage> {
             filterQuality: widget.filterQuality,
           );
 
-      // 动图跳过画质增强 Shader（防止每帧离屏 GPU 重烘培），并通过 RepaintBoundary + ValueListenableBuilder 局部刷新
-      Widget result = RepaintBoundary(
-        child: ValueListenableBuilder<ImageInfo?>(
-          valueListenable: _frameNotifier,
-          builder: (context, currentInfo, _) {
-            final active = currentInfo ?? _imageInfo;
-            if (active == null) return const SizedBox.shrink();
-            if (!_isAnimated && ImageEnhanceShader.instance.isEnabled) {
-              return EnhancedComicImage(
-                image: active.image,
-                builder: (img) => paint(img, active),
-              );
-            }
-            return paint(active.image, active);
-          },
-        ),
-      );
+      final stripPlan = decoded == null
+          ? null
+          : computeLongImageStripPlan(
+              width: decoded.width,
+              height: decoded.height,
+            );
+      final canUseStrip = !_isAnimated &&
+          stripPlan != null &&
+          stripPlan.isLongImage &&
+          widget.width != null &&
+          widget.height == null &&
+          effectiveFit == BoxFit.contain &&
+          effectiveAlignment == Alignment.center &&
+          height != null &&
+          height.isFinite &&
+          height > 0 &&
+          widget.color == null &&
+          widget.opacity == null &&
+          widget.colorBlendMode == null &&
+          widget.repeat == ImageRepeat.noRepeat &&
+          widget.centerSlice == null &&
+          !widget.matchTextDirection &&
+          !widget.isAntiAlias &&
+          !_invertColors &&
+          !ImageEnhanceShader.instance.isEnabled;
+
+      Widget result;
+      if (canUseStrip) {
+        result = ReaderStripImage(
+          image: decoded!,
+          width: width,
+          height: height,
+          filterQuality: widget.filterQuality,
+        );
+      } else {
+        // 动图跳过画质增强 Shader（防止每帧离屏 GPU 重烘培），并通过 RepaintBoundary + ValueListenableBuilder 局部刷新
+        result = RepaintBoundary(
+          child: ValueListenableBuilder<ImageInfo?>(
+            valueListenable: _frameNotifier,
+            builder: (context, currentInfo, _) {
+              final active = currentInfo ?? _imageInfo;
+              if (active == null) return const SizedBox.shrink();
+              if (!_isAnimated && ImageEnhanceShader.instance.isEnabled) {
+                return EnhancedComicImage(
+                  image: active.image,
+                  builder: (img) => paint(img, active),
+                );
+              }
+              return paint(active.image, active);
+            },
+          ),
+        );
+      }
 
       if (!widget.excludeFromSemantics) {
         result = Semantics(
@@ -595,7 +668,7 @@ class _ComicImageState extends State<ComicImage> {
         width: width,
         height: height,
         child: Align(
-          alignment: widget.alignment,
+          alignment: effectiveAlignment,
           child: result,
         ),
       );

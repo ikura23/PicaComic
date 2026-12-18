@@ -187,6 +187,165 @@ class TranslationStore with ChangeNotifier {
     return merged;
   }
 
+  static const int _projectMaxBytes = 32 * 1024 * 1024;
+  static const int _projectVersion = 1;
+  static const Set<String> _projectRootKeys = {'version', 'pages'};
+  static const Set<String> _projectPageKeys = {'cacheKey', 'regions', 'time'};
+  static const Set<String> _projectRegionKeys = {
+    'l', 't', 'r', 'b', 'text', 'bg', 'fg',
+    'el', 'et', 'er', 'eb', 'es', 'lh',
+  };
+
+  static bool _isSafeProjectKey(String key) {
+    if (key.isEmpty || key.length > 4096) return false;
+    // Old cache keys can end in an image URL or file path. Only the stable
+    // chapter prefix plus a page number can be transferred between devices.
+    if (RegExp(r'[:/\\?&\x00-\x1f]').hasMatch(key)) return false;
+    final prefix = _currentKeyPattern.firstMatch(key);
+    return prefix != null &&
+        RegExp(r'^p[0-9]+@$').hasMatch(key.substring(prefix.end));
+  }
+
+  /// Serializes every safe translated page into the strict project format.
+  static String encodeProject(Database db) {
+    final pages = <Map<String, Object?>>[];
+    for (final row in db.select(
+      'select cache_key, regions, time from translated_page order by cache_key;',
+    )) {
+      final cacheKey = row['cache_key'];
+      final time = row['time'];
+      if (cacheKey is! String || time is! int || time < 0) continue;
+      if (!_isSafeProjectKey(cacheKey)) continue;
+      final regions = decodeStoredRegions(row['regions']);
+      if (regions == null) continue;
+      pages.add({
+        'cacheKey': cacheKey,
+        'regions': [for (final region in regions) region.toJson()],
+        'time': time,
+      });
+    }
+    final encoded = jsonEncode({'version': _projectVersion, 'pages': pages});
+    if (utf8.encode(encoded).length > _projectMaxBytes) {
+      throw const FormatException('翻译工程超过 32 MiB 限制');
+    }
+    return encoded;
+  }
+
+  /// Validates the whole project before merging pages with INSERT OR IGNORE.
+  static int decodeProject(Database db, String json) {
+    if (utf8.encode(json).length > _projectMaxBytes) {
+      throw const FormatException('翻译工程超过 32 MiB 限制');
+    }
+    Object? raw;
+    try {
+      raw = jsonDecode(json);
+    } catch (_) {
+      throw const FormatException('翻译工程不是有效的 JSON');
+    }
+    if (raw is! Map) throw const FormatException('翻译工程根节点必须是对象');
+    final root = Map<String, dynamic>.from(raw);
+    if (root.length != _projectRootKeys.length ||
+        !_projectRootKeys.every(root.containsKey)) {
+      throw const FormatException('翻译工程包含未知或缺失字段');
+    }
+    if (root['version'] is! int || root['version'] != _projectVersion) {
+      throw const FormatException('不支持的翻译工程版本');
+    }
+    final rawPages = root['pages'];
+    if (rawPages is! List) throw const FormatException('翻译工程 pages 必须是列表');
+    final entries = <({String key, String regions, int time})>[];
+    for (var i = 0; i < rawPages.length; i++) {
+      final item = rawPages[i];
+      if (item is! Map) throw FormatException('pages[$i] 必须是对象');
+      final page = Map<String, dynamic>.from(item);
+      if (page.length != _projectPageKeys.length ||
+          !_projectPageKeys.every(page.containsKey)) {
+        throw FormatException('pages[$i] 包含未知或缺失字段');
+      }
+      final cacheKey = page['cacheKey'];
+      final time = page['time'];
+      final rawRegions = page['regions'];
+      if (cacheKey is! String || !_isSafeProjectKey(cacheKey)) {
+        throw FormatException('pages[$i].cacheKey 无效');
+      }
+      if (time is! int || time < 0) throw FormatException('pages[$i].time 无效');
+      if (rawRegions is! List) {
+        throw FormatException('pages[$i].regions 必须是列表');
+      }
+      final regions = <Map<String, dynamic>>[];
+      for (var j = 0; j < rawRegions.length; j++) {
+        final rawRegion = rawRegions[j];
+        if (rawRegion is! Map) {
+          throw FormatException('pages[$i].regions[$j] 必须是对象');
+        }
+        final region = Map<String, dynamic>.from(rawRegion);
+        if (region.keys.any((key) => !_projectRegionKeys.contains(key))) {
+          throw FormatException('pages[$i].regions[$j] 包含未知字段');
+        }
+        try {
+          regions.add(TranslatedRegion.fromJson(region).toJson());
+        } catch (e) {
+          throw FormatException('pages[$i].regions[$j] 无效: $e');
+        }
+      }
+      entries.add((
+        key: cacheKey,
+        regions: jsonEncode(regions),
+        time: time,
+      ));
+    }
+    var imported = 0;
+    db.execute('BEGIN TRANSACTION;');
+    try {
+      for (final entry in entries) {
+        db.execute(_insertIgnoreSql, [entry.key, entry.regions, entry.time]);
+        final changes = db.select('select changes();').first[0] as int? ?? 0;
+        if (changes > 0) imported++;
+      }
+      _backfillChapterIndex(db);
+      _recountIndex(db);
+      db.execute('COMMIT;');
+    } catch (_) {
+      db.execute('ROLLBACK;');
+      rethrow;
+    }
+    return imported;
+  }
+
+  Future<String> exportProject() async {
+    if (!isInitialized) {
+      throw StateError("TranslationStore is not initialized; cannot export");
+    }
+    try {
+      return await DatabaseGateway.instance.isolateOp(
+        _dbPath,
+        (db) => encodeProject(db),
+      );
+    } catch (e, s) {
+      Log.error("TranslationStore", "export failed: $e\n$s");
+      rethrow;
+    }
+  }
+
+  Future<int> importProject(String json) async {
+    if (!isInitialized) {
+      throw StateError("TranslationStore is not initialized; cannot import");
+    }
+    var imported = 0;
+    try {
+      imported = await DatabaseGateway.instance.isolateOp(
+        _dbPath,
+        (db) => decodeProject(db, json),
+      );
+      await _refreshSnapshot();
+    } catch (e, s) {
+      Log.error("TranslationStore", "import failed: $e\n$s");
+      rethrow;
+    }
+    if (isInitialized) _notifyChanged();
+    return imported;
+  }
+
   Future<void> _refreshSnapshot() async {
     while (isInitialized) {
       final version = _snapshotVersion;
@@ -312,12 +471,22 @@ class TranslationStore with ChangeNotifier {
         }
       }
       for (final row in rows) {
+        final cacheKey = row["cache_key"];
+        final regions = row["regions"];
+        final time = row["time"];
+        if (cacheKey is! String ||
+            cacheKey.isEmpty ||
+            time is! int ||
+            decodeStoredRegions(regions) == null) {
+          continue;
+        }
         db.execute(_insertIgnoreSql, [
-          row["cache_key"],
-          row["regions"],
-          row["time"],
+          cacheKey,
+          regions,
+          time,
         ]);
-        merged++;
+        final changes = db.select('select changes();').first[0] as int? ?? 0;
+        if (changes > 0) merged++;
       }
       if (indexRows != null) {
         for (final row in indexRows) {
@@ -822,9 +991,10 @@ class TranslationStore with ChangeNotifier {
       int updatedAt
     })>{};
     for (var row in db.select(
-      'select cache_key, time from translated_page;',
+      'select cache_key, regions, time from translated_page;',
     )) {
       var cacheKey = row['cache_key'] as String? ?? '';
+      if (decodeStoredRegions(row['regions']) == null) continue;
       var match = _currentKeyPattern.firstMatch(cacheKey);
       if (match == null) continue;
       var scopePrefix = match.group(0)!;
@@ -1050,17 +1220,33 @@ class TranslationStore with ChangeNotifier {
   void _applySnapshot(_TranslationStoreSnapshot snapshot) {
     _pages.clear();
     for (final row in snapshot.pages) {
+      if (row.length < 3) continue;
       final cacheKey = row[0];
-      if (cacheKey is! String) continue;
-      _pages[cacheKey] = _TranslationPageSnapshot(row[1], row[2] as int?);
+      if (cacheKey is! String || cacheKey.isEmpty) continue;
+      final regions = row[1];
+      if (decodeStoredRegions(regions) == null) continue;
+      _pages[cacheKey] = _TranslationPageSnapshot(
+        regions,
+        row[2] is int ? row[2] as int : null,
+      );
     }
     _chapterIndex.clear();
     for (final row in snapshot.chapters) {
       final chapter = _chapterFromValues(row);
+      if (chapter == null) continue;
       _chapterIndex[chapter.identity.scopePrefix] = chapter;
     }
     _pageCounts.clear();
     for (final row in snapshot.pageCounts) {
+      if (row.length < 5) continue;
+      if (row[0] is! String ||
+          row[1] is! String ||
+          row[2] is! String ||
+          row[3] is! int ||
+          (row[3] as int) <= 0 ||
+          row[4] is! int) {
+        continue;
+      }
       final count = _ChapterPageCountSnapshot(
         row[0] as String,
         row[1] as String,
@@ -1076,7 +1262,17 @@ class TranslationStore with ChangeNotifier {
     }
   }
 
-  static StoredTranslationChapter _chapterFromValues(List<Object?> row) {
+  static StoredTranslationChapter? _chapterFromValues(List<Object?> row) {
+    if (row.length < 11 ||
+        row[0] is! String ||
+        row[1] is! String ||
+        row[2] is! String ||
+        row[3] is! String ||
+        row[4] is! String ||
+        row[5] is! String ||
+        (row[0] as String).isEmpty) {
+      return null;
+    }
     return StoredTranslationChapter(
       identity: TranslationChapterIdentity(
         scopePrefix: row[0] as String,
@@ -1089,8 +1285,10 @@ class TranslationStore with ChangeNotifier {
         comicCover: row[7] as String? ?? '',
         chapterTitle: row[8] as String? ?? '',
       ),
-      pageCount: row[9] as int? ?? 0,
-      updatedAt: DateTime.fromMillisecondsSinceEpoch(row[10] as int? ?? 0),
+      pageCount: row[9] is int && (row[9] as int) > 0 ? row[9] as int : 0,
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(
+        row[10] is int ? row[10] as int : 0,
+      ),
     );
   }
 
@@ -1098,19 +1296,45 @@ class TranslationStore with ChangeNotifier {
   /// An empty list means "translated, nothing to render" (the page has no text).
   List<TranslatedRegion>? get(String cacheKey) {
     if (!isInitialized) return null;
+    final page = _pages[cacheKey];
+    if (page == null) return null;
+    return decodeStoredRegions(page.regions);
+  }
+
+  /// Decodes one stored page's region list. Corrupt or foreign data returns
+  /// null instead of an empty list: an empty list means "this page has no
+  /// translatable text" and must never be inferred from damaged input, or the
+  /// page would be suppressed instead of keeping its original image and being
+  /// eligible for a fresh translation.
+  @visibleForTesting
+  static List<TranslatedRegion>? decodeStoredRegions(Object? raw) {
+    if (raw is! String) return null;
     try {
-      final page = _pages[cacheKey];
-      if (page == null) return null;
-      var data = jsonDecode(page.regions as String);
-      if (data is! List) return const [];
+      final data = jsonDecode(raw);
+      if (data is! List) return null;
       return [
         for (var item in data)
-          TranslatedRegion.fromJson(Map<String, dynamic>.from(item)),
+          if (item is Map)
+            TranslatedRegion.fromJson(Map<String, dynamic>.from(item))
+          else
+            throw const FormatException('Invalid translated region entry'),
       ];
     } catch (e, s) {
-      Log.error("TranslationStore", "get failed: $e\n$s");
+      Log.error("TranslationStore", "decode failed: $e\n$s");
       return null;
     }
+  }
+
+  /// Applies snapshot rows without touching SQLite, for corruption tests.
+  @visibleForTesting
+  void applySnapshotForTest({
+    required List<List<Object?>> pages,
+    required List<List<Object?>> chapters,
+    required List<List<Object?>> pageCounts,
+  }) {
+    _applySnapshot(
+      (pages: pages, chapters: chapters, pageCounts: pageCounts),
+    );
   }
 
   static void _adoptLegacyKeyInDatabase(

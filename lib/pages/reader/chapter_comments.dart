@@ -40,12 +40,65 @@ class ChapterCommentsPage extends StatefulWidget {
   State<ChapterCommentsPage> createState() => _ChapterCommentsPageState();
 }
 
-class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
+/// Both the full page and the embedded reader append to a single page at a time.
+mixin _ChapterCommentPages<T extends StatefulWidget> on State<T> {
   bool _loading = true;
   List<Comment>? _comments;
   String? _error;
   int _page = 1;
+  bool _loadingMore = false;
+  bool _nextFailed = false;
   int? maxPage;
+
+  Future<Res<List<Comment>>> _requestComments(int page);
+  void _afterAppend() {}
+
+  Widget _commentsFooter() {
+    if (maxPage != null && _page >= maxPage!) return const SizedBox();
+    if (_nextFailed) {
+      return Center(
+        child: TextButton(
+          onPressed: () => setState(() => _nextFailed = false),
+          child: Text('下一页加载失败，点此重试'.tl),
+        ),
+      );
+    }
+    _loadMore();
+    return const ListLoadingIndicator();
+  }
+
+  Future<void> _loadMore() async {
+    if (_loadingMore || _loading || _comments == null) return;
+    _loadingMore = true;
+    final previous = _comments;
+    final page = _page + 1;
+    try {
+      final res = await Future.sync(() => _requestComments(page));
+      if (!mounted || _loading || !identical(_comments, previous)) return;
+      if (res.error) {
+        setState(() => _nextFailed = true);
+        return;
+      }
+      final filtered = res.data.where((c) => !_shouldBlockComment(c)).toList();
+      setState(() {
+        _comments!.addAll(filtered);
+        _page = page;
+        if (res.subData is int) maxPage = res.subData;
+        if (res.data.isEmpty) maxPage = page;
+      });
+      _afterAppend();
+    } catch (e) {
+      if (mounted && !_loading && identical(_comments, previous)) {
+        setState(() => _nextFailed = true);
+      }
+    } finally {
+      _loadingMore = false;
+    }
+  }
+}
+
+class _ChapterCommentsPageState extends State<ChapterCommentsPage>
+    with _ChapterCommentPages<ChapterCommentsPage> {
   var controller = TextEditingController();
   bool sending = false;
   bool _isOfflineMode = false;
@@ -68,6 +121,7 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
       widget.comicId,
       widget.epId,
     );
+    if (!mounted || _loading || _comments == null) return;
     if (isLocked) return; // 已锁定，不保存
     
     ChapterCommentsStorage.saveComments(
@@ -88,6 +142,7 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
       widget.epId,
     );
     
+    if (!mounted) return;
     // 如果锁定且本地有保存的评论，直接显示本地评论
     if (isLocked) {
       var saved = await ChapterCommentsStorage.loadComments(
@@ -95,6 +150,7 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
         widget.comicId,
         widget.epId,
       );
+      if (!mounted) return;
       if (saved != null && saved.isNotEmpty) {
         if (mounted) {
           setState(() {
@@ -114,12 +170,14 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
       1,
       widget.replyComment?.id,
     );
+    if (!mounted) return;
     if (res.error) {
       var saved = await ChapterCommentsStorage.loadComments(
         widget.source.key,
         widget.comicId,
         widget.epId,
       );
+      if (!mounted) return;
       if (saved != null && saved.isNotEmpty) {
         if (mounted) {
           setState(() {
@@ -155,10 +213,9 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
       widget.comicId,
       widget.epId,
     );
+    if (!mounted || _isUpdating) return;
     if (isLocked) {
-      if (mounted) {
-        context.showMessage(message: "该章节评论已锁定，无法更新".tl);
-      }
+      context.showMessage(message: "该章节评论已锁定，无法更新".tl);
       return;
     }
     
@@ -185,6 +242,7 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
         _loading = false;
         _isOfflineMode = false;
         _page = 1;
+        _nextFailed = false;
         maxPage = res.subData;
         _isUpdating = false;
       });
@@ -195,27 +253,14 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
     }
   }
 
-  void loadMore() async {
-    var res = await widget.source.chapterCommentsLoader!(
-      widget.comicId,
-      widget.epId,
-      _page + 1,
-      widget.replyComment?.id,
-    );
-    if (res.error) {
-      context.showMessage(message: res.errorMessage ?? "Unknown Error");
-    } else {
-      var filteredComments = res.data.where((c) => !_shouldBlockComment(c)).toList();
-      setState(() {
-        _comments!.addAll(filteredComments);
-        _page++;
-        if (maxPage == null && res.data.isEmpty) {
-          maxPage = _page;
-        }
-      });
-      _saveCommentsToLocal();
-    }
-  }
+  @override
+  Future<Res<List<Comment>>> _requestComments(int page) =>
+      widget.source.chapterCommentsLoader!(
+        widget.comicId, widget.epId, page, widget.replyComment?.id,
+      );
+
+  @override
+  void _afterAppend() => _saveCommentsToLocal();
 
   @override
   Widget build(BuildContext context) {
@@ -355,12 +400,7 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
                     index--;
 
                     if (index == _comments!.length) {
-                      if (_page < (maxPage ?? _page + 1)) {
-                        loadMore();
-                        return const ListLoadingIndicator();
-                      } else {
-                        return const SizedBox();
-                      }
+                      return _commentsFooter();
                     }
 
                     return _ChapterCommentTile(
@@ -437,6 +477,7 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
                     controller.text,
                     widget.replyComment?.id,
                   );
+                  if (!mounted || !context.mounted) return;
                   if (!b.error) {
                     controller.text = "";
                     setState(() {
@@ -444,6 +485,7 @@ class _ChapterCommentsPageState extends State<ChapterCommentsPage> {
                       _loading = true;
                       _comments?.clear();
                       _page = 1;
+                      _nextFailed = false;
                       maxPage = null;
                     });
                   } else {
@@ -631,6 +673,7 @@ class _ChapterCommentTileState extends State<_ChapterCommentTile> {
             widget.comment.id!,
             !isLiked,
           );
+          if (!mounted || !context.mounted) return;
           if (res.success) {
             isLiked = !isLiked;
             likes += isLiked ? 1 : -1;
@@ -687,6 +730,7 @@ class _ChapterCommentTileState extends State<_ChapterCommentTile> {
       isUp,
       isCancel,
     );
+    if (!mounted) return;
     if (res.success) {
       if (isCancel) {
         voteStatus = 0;
@@ -772,11 +816,9 @@ class _CommentContent extends StatelessWidget {
 class _RichCommentContent extends StatefulWidget {
   const _RichCommentContent({
     required this.text,
-    this.showImages = true,
   });
 
   final String text;
-  final bool showImages;
 
   @override
   State<_RichCommentContent> createState() => _RichCommentContentState();
@@ -1004,7 +1046,7 @@ class _RichCommentContentState extends State<_RichCommentContent> {
     Widget content = NonScrollableSelectableRichText(
       TextSpan(style: DefaultTextStyle.of(context).style, children: textSpan),
     );
-    if (images.isNotEmpty && widget.showImages) {
+    if (images.isNotEmpty) {
       content = Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1066,12 +1108,8 @@ class _EmbeddedChapterCommentsPage extends StatefulWidget {
 }
 
 class _EmbeddedChapterCommentsPageState
-    extends State<_EmbeddedChapterCommentsPage> {
-  bool _loading = true;
-  List<Comment>? _comments;
-  String? _error;
-  int _page = 1;
-  int? maxPage;
+    extends State<_EmbeddedChapterCommentsPage>
+    with _ChapterCommentPages<_EmbeddedChapterCommentsPage> {
   var textController = TextEditingController();
   bool sending = false;
 
@@ -1106,29 +1144,11 @@ class _EmbeddedChapterCommentsPageState
     }
   }
 
-  void loadMore() async {
-    var res = await widget.source.chapterCommentsLoader!(
-      widget.comicId,
-      widget.epId,
-      _page + 1,
-      null,
-    );
-    if (res.error) {
-      if (mounted) {
-        context.showMessage(message: res.errorMessage ?? "Unknown Error");
-      }
-    } else if (mounted) {
-      var filteredComments =
-          res.data.where((c) => !_shouldBlockComment(c)).toList();
-      setState(() {
-        _comments!.addAll(filteredComments);
-        _page++;
-        if (maxPage == null && res.data.isEmpty) {
-          maxPage = _page;
-        }
-      });
-    }
-  }
+  @override
+  Future<Res<List<Comment>>> _requestComments(int page) =>
+      widget.source.chapterCommentsLoader!(
+        widget.comicId, widget.epId, page, null,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -1169,7 +1189,7 @@ class _EmbeddedChapterCommentsPageState
             tooltip: "返回".tl,
           ),
           const SizedBox(width: 4),
-          Icon(Icons.comment, size: 24),
+          const Icon(Icons.comment, size: 24),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -1229,12 +1249,7 @@ class _EmbeddedChapterCommentsPageState
         itemCount: _comments!.length + 1,
         itemBuilder: (context, index) {
           if (index == _comments!.length) {
-            if (_page < (maxPage ?? _page + 1)) {
-              loadMore();
-              return const ListLoadingIndicator();
-            } else {
-              return const SizedBox();
-            }
+            return _commentsFooter();
           }
           return _ChapterCommentTile(
             comment: _comments![index],
@@ -1304,6 +1319,7 @@ class _EmbeddedChapterCommentsPageState
                     textController.text,
                     null,
                   );
+                  if (!mounted || !context.mounted) return;
                   if (!b.error) {
                     textController.text = "";
                     setState(() {
@@ -1311,6 +1327,7 @@ class _EmbeddedChapterCommentsPageState
                       _loading = true;
                       _comments?.clear();
                       _page = 1;
+                      _nextFailed = false;
                       maxPage = null;
                     });
                   } else {

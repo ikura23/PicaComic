@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -877,12 +878,63 @@ List<ProbedArchiveChapter> _groupArchiveEntriesIntoChapters(
 
 final _archiveGate = ConcurrencyGate((_) => 2);
 
+final Map<String, Future<File>> _inflightExtractions = <String, Future<File>>{};
+
+String _extractionDestinationKey(String destinationFilePath) {
+  final normalized = p.normalize(p.absolute(destinationFilePath.trim()));
+  return Platform.isWindows || Platform.isMacOS
+      ? normalized.toLowerCase()
+      : normalized;
+}
+
 /// 按需从 `.cbz`/`.zip` 提取单个条目到指定目标文件（先写临时 `.part` 再原子重命名，防并发读到半截文件）。
 Future<File> extractSingleArchiveEntry({
   required String archivePath,
   required String entryName,
   required String destinationFilePath,
   bool usePortableDecoder = false,
+}) {
+  // 以目标文件规范路径做单飞合并：同一页的重复请求（包括进入 Isolate 前）
+  // 共享同一个提取 Future，避免多个任务同时重命名同一目标而互相失败或覆盖缓存。
+  final key = _extractionDestinationKey(destinationFilePath);
+  final pending = _inflightExtractions[key];
+  if (pending != null) return pending;
+
+  final completer = Completer<File>();
+  final future = completer.future;
+  _inflightExtractions[key] = future;
+
+  _extractSingleArchiveEntryTask(
+    archivePath: archivePath,
+    entryName: entryName,
+    destinationFilePath: destinationFilePath,
+    usePortableDecoder: usePortableDecoder,
+  ).then(
+    (file) {
+      if (identical(_inflightExtractions[key], future)) {
+        _inflightExtractions.remove(key);
+      }
+      if (!completer.isCompleted) {
+        completer.complete(file);
+      }
+    },
+    onError: (Object error, StackTrace stackTrace) {
+      if (identical(_inflightExtractions[key], future)) {
+        _inflightExtractions.remove(key);
+      }
+      if (!completer.isCompleted) {
+        completer.completeError(error, stackTrace);
+      }
+    },
+  );
+  return future;
+}
+
+Future<File> _extractSingleArchiveEntryTask({
+  required String archivePath,
+  required String entryName,
+  required String destinationFilePath,
+  required bool usePortableDecoder,
 }) async {
   final dest = File(destinationFilePath);
   if (await dest.exists() && await dest.length() > 0) return dest;
@@ -890,11 +942,11 @@ Future<File> extractSingleArchiveEntry({
   await _archiveGate.acquire('pages');
   try {
     return await Isolate.run(() => _extractEntry(
-      archivePath: archivePath,
-      entryName: entryName,
-      destinationFilePath: destinationFilePath,
-      usePortableDecoder: portable,
-    ));
+          archivePath: archivePath,
+          entryName: entryName,
+          destinationFilePath: destinationFilePath,
+          usePortableDecoder: portable,
+        ));
   } finally {
     _archiveGate.release('pages');
   }
@@ -957,7 +1009,26 @@ Future<File> _extractEntry({
       return destFile;
     }
     if (partFile.lengthSync() == 0) throw const FormatException('压缩包内图片为空');
-    partFile.renameSync(destFile.path);
+    try {
+      partFile.renameSync(destFile.path);
+    } on FileSystemException {
+      // 若其他任务/外部发布者已发布有效目标缓存，则复用且不删除已发布文件；
+      // 目标仍不存在或为空时保留真实错误，由外层清理临时文件并允许重试。
+      var hasPublishedCache = false;
+      try {
+        hasPublishedCache =
+            destFile.existsSync() && destFile.lengthSync() > 0;
+      } catch (_) {}
+      if (hasPublishedCache) {
+        if (partFile.existsSync()) {
+          try {
+            partFile.deleteSync();
+          } catch (_) {}
+        }
+        return destFile;
+      }
+      rethrow;
+    }
     return destFile;
   } catch (_) {
     if (partFile.existsSync()) {
@@ -1336,6 +1407,116 @@ class LocalComicSourceEnricher {
     );
   }
 
+  /// 合并本地已有元数据与新的匹配结果，默认保留用户原有的标题、作者、简介和标签。
+  ///
+  /// - [preferExistingDetails] 为 `true` 时用于自动补全：已有非空字段优先，仅补缺；
+  /// - 为 `false` 时用于用户手动点选候选：新来源的作者/简介/标签可更新，
+  ///   但用户本地原件派生的标题（`sourceKey` 为空）仍优先保留，避免覆盖原有信息。
+  static LocalComicMetadata mergeMetadata({
+    LocalComicMetadata? existing,
+    required LocalComicMetadata incoming,
+    bool preferExistingDetails = true,
+  }) {
+    if (existing == null) return incoming;
+    final sourceConflict = _hasSourceIdentityConflict(
+      existing: existing,
+      sourceKey: incoming.sourceKey,
+      comicId: incoming.comicId,
+    );
+    // 自动补全遇到来源/编号冲突时整体保留原元数据，避免把另一部作品的
+    // 作者、简介或标签混入已有来源身份。
+    if (preferExistingDetails && sourceConflict) {
+      return existing;
+    }
+    final existingTitle = existing.title.trim();
+    final incomingTitle = incoming.title.trim();
+    String title;
+    if (existingTitle.isNotEmpty && existing.sourceKey.isEmpty) {
+      title = existing.title;
+    } else if (preferExistingDetails && existingTitle.isNotEmpty) {
+      title = existing.title;
+    } else if (incomingTitle.isNotEmpty) {
+      title = incoming.title;
+    } else {
+      title = existing.title;
+    }
+
+    String pick(String oldValue, String newValue) {
+      if (preferExistingDetails) {
+        return oldValue.trim().isNotEmpty ? oldValue : newValue;
+      }
+      return newValue.trim().isNotEmpty ? newValue : oldValue;
+    }
+
+    final author = pick(existing.author, incoming.author);
+    final summary = pick(existing.summary, incoming.summary);
+    String pickIdentity(String oldValue, String newValue) {
+      if (preferExistingDetails) {
+        return oldValue.trim().isNotEmpty ? oldValue : newValue;
+      }
+      return newValue.trim().isNotEmpty ? newValue : oldValue;
+    }
+    final mergedTags = <String>[];
+    void addTag(String value) {
+      final trimmed = value.trim();
+      if (trimmed.isNotEmpty && !mergedTags.contains(trimmed)) {
+        mergedTags.add(trimmed);
+      }
+    }
+
+    if (preferExistingDetails) {
+      for (final tag in existing.tags) {
+        addTag(tag);
+      }
+      for (final tag in incoming.tags) {
+        addTag(tag);
+      }
+    } else {
+      for (final tag in incoming.tags) {
+        addTag(tag);
+      }
+      for (final tag in existing.tags) {
+        addTag(tag);
+      }
+    }
+
+    return LocalComicMetadata(
+      title: title,
+      author: author,
+      summary: summary,
+      tags: mergedTags,
+      sourceKey: pickIdentity(existing.sourceKey, incoming.sourceKey),
+      comicId: pickIdentity(existing.comicId, incoming.comicId),
+      sourceUrl: pickIdentity(existing.sourceUrl, incoming.sourceUrl),
+      matchedAt: incoming.matchedAt > 0 ? incoming.matchedAt : existing.matchedAt,
+    );
+  }
+
+  /// 判断已有元数据与即将使用的来源身份是否冲突。
+  ///
+  /// 自动补全只允许补缺，不得把用户已有来源/编号静默替换成另一个作品；
+  /// 用户手动点选候选时才允许显式切换来源身份。
+  static bool _hasSourceIdentityConflict({
+    required LocalComicMetadata? existing,
+    required String sourceKey,
+    String comicId = '',
+  }) {
+    if (existing == null) return false;
+    final oldSource = existing.sourceKey.trim();
+    final newSource = sourceKey.trim();
+    if (oldSource.isNotEmpty &&
+        newSource.isNotEmpty &&
+        oldSource != newSource) {
+      return true;
+    }
+    final oldId = existing.comicId.trim();
+    final newId = comicId.trim();
+    if (oldId.isNotEmpty && newId.isNotEmpty && oldId != newId) {
+      return true;
+    }
+    return false;
+  }
+
   /// 尝试根据本地提示（ComicInfo / .ehviewer / 文件名编号）自动精准识别漫画源并拉取完整元数据。
   static Future<LocalComicMetadata?> tryAutoEnrich({
     required String comicPath,
@@ -1343,6 +1524,8 @@ class LocalComicSourceEnricher {
     ComicInfoMetadata? comicInfo,
     ({String gid, String token})? ehViewerHint,
   }) async {
+    await LocalComicMetadataStore.instance.ensureLoaded();
+    final existing = LocalComicMetadataStore.instance.getSync(comicPath);
     final cleanTitle = stripLeadingNumericId(rawTitle);
     final cleanComicInfoTitle = comicInfo != null && comicInfo.title.isNotEmpty
         ? stripLeadingNumericId(comicInfo.title)
@@ -1368,14 +1551,28 @@ class LocalComicSourceEnricher {
     );
 
     if (detected != null) {
+      // 已有来源/编号与本次精准识别冲突时，自动补全直接保留原元数据，
+      // 绝不静默换源或覆盖用户已确认的来源身份。
+      if (_hasSourceIdentityConflict(
+        existing: existing,
+        sourceKey: detected.sourceKey,
+        comicId: detected.comicId,
+      )) {
+        return existing;
+      }
       final fetched = await fetchMetadataFromSource(
         sourceKey: detected.sourceKey,
         comicId: detected.comicId,
         fallbackUrl: detected.sourceUrl,
       );
       if (fetched != null && fetched.hasRichDetails) {
-        await LocalComicMetadataStore.instance.save(comicPath, fetched);
-        return fetched;
+        final merged = mergeMetadata(
+          existing: existing,
+          incoming: fetched,
+          preferExistingDetails: true,
+        );
+        await LocalComicMetadataStore.instance.save(comicPath, merged);
+        return merged;
       }
       // 联网未取到详情时，若有本地 ComicInfo 有效内容则保存并返回；否则仅返回带来源标记的保底对象（hasRichDetails == false）
       final partial = LocalComicMetadata(
@@ -1391,15 +1588,28 @@ class LocalComicSourceEnricher {
         matchedAt: DateTime.now().millisecondsSinceEpoch,
       );
       if (partial.hasRichDetails) {
-        await LocalComicMetadataStore.instance.save(comicPath, partial);
+        final merged = mergeMetadata(
+          existing: existing,
+          incoming: partial,
+          preferExistingDetails: true,
+        );
+        await LocalComicMetadataStore.instance.save(comicPath, merged);
+        return merged;
       }
+      if (existing != null && existing.hasRichDetails) return existing;
       return partial;
     }
 
     if (localFallback != null && localFallback.hasRichDetails) {
-      await LocalComicMetadataStore.instance.save(comicPath, localFallback);
-      return localFallback;
+      final merged = mergeMetadata(
+        existing: existing,
+        incoming: localFallback,
+        preferExistingDetails: true,
+      );
+      await LocalComicMetadataStore.instance.save(comicPath, merged);
+      return merged;
     }
+    if (existing != null && existing.hasRichDetails) return existing;
     return null;
   }
 
@@ -1451,14 +1661,22 @@ class LocalComicSourceEnricher {
   static Future<LocalComicMetadata?> applyCandidate({
     required String comicPath,
     required LocalSourceMatchCandidate candidate,
+    bool preferExistingDetails = false,
   }) async {
+    await LocalComicMetadataStore.instance.ensureLoaded();
+    final existing = LocalComicMetadataStore.instance.getSync(comicPath);
     final fetched = await fetchMetadataFromSource(
       sourceKey: candidate.sourceKey,
       comicId: candidate.comic.id,
     );
     if (fetched != null && fetched.hasRichDetails) {
-      await LocalComicMetadataStore.instance.save(comicPath, fetched);
-      return fetched;
+      final merged = mergeMetadata(
+        existing: existing,
+        incoming: fetched,
+        preferExistingDetails: preferExistingDetails,
+      );
+      await LocalComicMetadataStore.instance.save(comicPath, merged);
+      return merged;
     }
 
     final basic = LocalComicMetadata(
@@ -1470,8 +1688,13 @@ class LocalComicSourceEnricher {
       comicId: candidate.comic.id,
       matchedAt: DateTime.now().millisecondsSinceEpoch,
     );
-    await LocalComicMetadataStore.instance.save(comicPath, basic);
-    return basic;
+    final merged = mergeMetadata(
+      existing: existing,
+      incoming: basic,
+      preferExistingDetails: preferExistingDetails,
+    );
+    await LocalComicMetadataStore.instance.save(comicPath, merged);
+    return merged;
   }
 
   static LocalComicMetadata _fromComicInfoData(

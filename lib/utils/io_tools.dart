@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'package:path/path.dart' as p;
 import 'package:pica_comic/foundation/backup_manifest.dart';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:math';
 
 import 'package:pica_comic/foundation/animated_image_accelerator.dart';
 
@@ -16,6 +18,7 @@ import 'package:pica_comic/foundation/comic_details_cache.dart';
 import 'package:pica_comic/foundation/data_migration.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
+import 'package:pica_comic/foundation/appdata_rollback_state.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_translation/translation_store.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
@@ -207,101 +210,85 @@ class ExportComicData {
   });
 }
 
-Future<bool> runningExportComic(ExportComicData data) async {
-  final fileName = '${data.path}/${data.name}.${data.extension}';
-  File? tempXmlFile;
-  try {
-    final path = Directory("${data.path}/${data.directory}");
-    var zipFile = createZipWriter(fileName);
-    final isCbz = data.extension.toLowerCase() == 'cbz';
-    if (data.comicInfoXml != null && data.comicInfoXml!.isNotEmpty) {
-      tempXmlFile = File(
-        '${data.path}/comic_info_${DateTime.now().microsecondsSinceEpoch}.xml',
-      );
-      tempXmlFile.writeAsStringSync(data.comicInfoXml!);
-      zipFile.addFile('ComicInfo.xml', tempXmlFile.path);
-    }
-    String? currentDirName;
-
-    void walk(String currentPath) {
-      final entries = Directory(currentPath).listSync()
-        ..sort((a, b) => a.path.compareTo(b.path));
-      for (var entry in entries) {
-        if (entry is Directory) {
-          var index = (int.tryParse(entry.name) ?? 1) - 1;
-          currentDirName = sanitizeFileName(
-              data.epNames?.elementAtOrNull(index) ?? "Chapter ${index + 1}");
-          walk(entry.path);
-        } else {
-          String filePathInZip;
-          if (isCbz) {
-            filePathInZip = currentDirName != null
-                ? "$currentDirName/${entry.name}"
-                : entry.name;
-          } else {
-            filePathInZip = sanitizeFileName(data.name);
-            if (currentDirName != null) {
-              filePathInZip += "/$currentDirName";
-            }
-            filePathInZip += "/${entry.name}";
-          }
-          zipFile.addFile(filePathInZip, entry.path);
+/// Keep each chapter's name local to its recursion level. Covers at the root
+/// must not inherit the name of the last directory visited.
+Future<void> _addComicFiles(ZipArchiveWriter zip, ExportComicData data,
+    {required String prefix}) async {
+  Future<void> walk(Directory dir, String folder, bool chapterLevel) async {
+    final entries = await dir.list(followLinks: false).toList()
+      ..sort((a, b) => a.path.compareTo(b.path));
+    final used = <String>{};
+    for (final entry in entries) {
+      if (entry is Directory) {
+        final number = chapterLevel ? int.tryParse(entry.name) : null;
+        final title = number != null && number > 0
+            ? data.epNames?.elementAtOrNull(number - 1) ?? 'Chapter $number'
+            : entry.name;
+        final base = sanitizeFileName(title);
+        var name = base;
+        var suffix = 2;
+        while (!used.add(name)) {
+          name = '$base (${suffix++})';
         }
+        await walk(entry, '$folder$name/', false);
+      } else if (entry is File &&
+          !entry.name.endsWith('.part') && !entry.name.endsWith('.tmp')) {
+        await zip.addFile('$folder${entry.name}', entry.path);
       }
-    }
-
-    walk(path.path);
-    zipFile.close();
-    return true;
-  } catch (e, s) {
-    LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
-    return false;
-  } finally {
-    if (tempXmlFile != null && tempXmlFile.existsSync()) {
-      try {
-        tempXmlFile.deleteSync();
-      } catch (_) {}
     }
   }
+  await walk(Directory(p.join(data.path, data.directory)), prefix, true);
 }
 
-Future<bool> runningExportComics(List<ExportComicData> datas) async {
+Future<bool> runningExportComic(ExportComicData data) =>
+    _exportComics([data], single: true);
+
+Future<bool> runningExportComics(List<ExportComicData> datas) =>
+    _exportComics(datas, single: false);
+
+Future<bool> _exportComics(List<ExportComicData> datas,
+    {required bool single}) async {
+  if (datas.isEmpty) return false;
+  Directory? stage;
   try {
-    var result = "${datas.first.path}/comics.zip";
-    if (File(result).existsSync()) {
-      File(result).deleteSync();
-    }
-    var zipFile = createZipWriter(result);
-    for (var data in datas) {
-      final directory = Directory('${data.path}/${data.directory}');
-
-      String? currentDirName;
-
-      void walk(String path) {
-        for (var entry in Directory(path).listSync()) {
-          if (entry is Directory) {
-            var index = int.parse(entry.name) - 1;
-            currentDirName = sanitizeFileName(
-                data.epNames?.elementAtOrNull(index) ?? "Chapter ${index + 1}");
-            walk(entry.path);
-          } else {
-            var filePathInZip = sanitizeFileName(data.name);
-            if (currentDirName != null) {
-              filePathInZip += "/$currentDirName";
-            }
-            filePathInZip += "/${entry.name}";
-            zipFile.addFile(filePathInZip, entry.path);
-          }
-        }
+    final first = datas.first;
+    final name = single ? '${first.name}.${first.extension}' : 'comics.zip';
+    stage = await Directory(first.path).createTemp('.comic-export-');
+    final output = File(p.join(stage.path, 'archive.zip'));
+    final zip = createZipWriter(output.path);
+    try {
+      if (single && first.comicInfoXml?.isNotEmpty == true) {
+        final xml = File(p.join(stage.path, 'ComicInfo.xml'));
+        await xml.writeAsString(first.comicInfoXml!);
+        await zip.addFile('ComicInfo.xml', xml.path);
       }
-
-      walk(directory.path);
+      final names = <String>{};
+      for (final data in datas) {
+        final base = sanitizeFileName(data.name);
+        var label = base;
+        var suffix = 2;
+        while (!names.add(label)) {
+          label = '$base (${suffix++})';
+        }
+        final cbz = single && data.extension.toLowerCase() == 'cbz';
+        await _addComicFiles(zip, data, prefix: cbz ? '' : '$label/');
+      }
+    } finally {
+      await zip.close();
     }
-    zipFile.close();
+    await output.rename(p.join(first.path, name));
     return true;
-  } catch (e, s) {
-    LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
+  } catch (error, stack) {
+    LogManager.addLog(LogLevel.error, '导出漫画', '$error\n$stack');
     return false;
+  } finally {
+    if (stage != null) {
+      try {
+        await stage.delete(recursive: true);
+      } on FileSystemException catch (error) {
+        LogManager.addLog(LogLevel.warning, '清理导出临时文件', '$error');
+      }
+    }
   }
 }
 
@@ -309,26 +296,35 @@ Future<void> eraseCache() async {
   return CacheManager().clear();
 }
 
+/// Complete every child before the caller may remove the source. Never
+/// follow links out of a book folder or copy the library into itself.
 Future<void> copyDirectory(Directory source, Directory destination) async {
-  try {
-    List<FileSystemEntity> contents = source.listSync();
-    for (FileSystemEntity content in contents) {
-      String newPath = destination.path +
-          Platform.pathSeparator +
-          content.path.split(Platform.pathSeparator).last;
+  final from = await source.resolveSymbolicLinks();
+  final target = p.normalize(destination.absolute.path);
+  void checkOverlap(String to) {
+    if (p.equals(from, to) || p.isWithin(from, to) || p.isWithin(to, from)) {
+      throw const FileSystemException('新旧下载目录不能互相包含');
+    }
+  }
+  checkOverlap(target);
+  await destination.create(recursive: true);
+  checkOverlap(await destination.resolveSymbolicLinks());
 
-      if (content is File) {
-        content.copySync(newPath);
-      } else if (content is Directory) {
-        Directory newDirectory = Directory(newPath);
-        newDirectory.createSync();
-        copyDirectory(content.absolute, newDirectory.absolute);
+  Future<void> copyContents(Directory dir, Directory output) async {
+    await for (final entry in dir.list(followLinks: false)) {
+      final dest = p.join(output.path, p.basename(entry.path));
+      if (entry is File) {
+        await entry.copy(dest);
+      } else if (entry is Directory) {
+        final child = await Directory(dest).create();
+        await copyContents(entry, child);
+      } else {
+        throw const FileSystemException('下载目录包含无法搬移的链接，已保留原文件');
       }
     }
-  } catch (e, s) {
-    LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
-    rethrow;
   }
+
+  await copyContents(source, destination);
 }
 
 /// 跨分区安全移动源目录内容到目标目录（EXDEV 跨挂载点时自动降级为 copy + delete）。
@@ -363,7 +359,7 @@ Future<void> checkDownloadPath() async {
     return;
   }
   final probe = File(
-      "${directory.path}${pathSep}.write_probe_${DateTime.now().microsecondsSinceEpoch}");
+      "${directory.path}$pathSep.write_probe_${DateTime.now().microsecondsSinceEpoch}");
   try {
     probe.writeAsStringSync("", flush: true);
     DownloadManager().setPathHealth(DownloadPathHealth.ready);
@@ -391,6 +387,7 @@ Future<String?> writeBackupArchive(
 }) async {
   final files = <String, File>{};
   final stage = await Directory(path).createTemp('backup_export_');
+  File? tempOutput;
   void addEntry(String name, String source) {
     final normalized = name.replaceAll('\\', '/');
     if (files.containsKey(normalized)) throw const FormatException('备份条目重复');
@@ -406,9 +403,35 @@ Future<String?> writeBackupArchive(
   }
 
   try {
+    await File(outPath).parent.create(recursive: true);
+    // 每次导出使用独立随机临时文件名，绝不按前缀扫描目录删除其它文件。
+    final random = Random();
+    File? uniqueTemp;
+    for (var attempt = 0; attempt < 8; attempt++) {
+      final candidate = File(
+        '$outPath.part-${DateTime.now().microsecondsSinceEpoch}-$pid-'
+        '${random.nextInt(0x7fffffff).toRadixString(36)}',
+      );
+      if (!candidate.existsSync()) {
+        uniqueTemp = candidate;
+        break;
+      }
+    }
+    if (uniqueTemp == null) {
+      throw FileSystemException('无法创建唯一备份临时文件', outPath);
+    }
+    final tempFile = uniqueTemp;
+    tempOutput = tempFile;
     void addDirectoryToZip(Directory directory, String zipPath) {
       for (final entry in directory.listSync(followLinks: false)) {
         if (entry is File) {
+          if (zipPath == 'download' || zipPath.startsWith('download/')) {
+            final name = entry.name;
+            if (name.endsWith('.part') || name.endsWith('.tmp') ||
+                name.endsWith('.db-wal') || name.endsWith('.db-shm')) {
+              continue;
+            }
+          }
           addEntry('$zipPath/${entry.name}', entry.path);
         } else if (entry is Directory) {
           addDirectoryToZip(entry, '$zipPath/${entry.name}');
@@ -417,7 +440,7 @@ Future<String?> writeBackupArchive(
     }
 
     void addOptionalDirectoryWithMarker(String name) {
-      final directory = Directory("$path${pathSep}$name");
+      final directory = Directory("$path$pathSep$name");
       final marker = File("${stage.path}/$name.marker");
       if (directory.existsSync()) {
         marker.writeAsStringSync("");
@@ -498,30 +521,76 @@ Future<String?> writeBackupArchive(
       jsonEncode(await buildBackupManifest(files)),
       flush: true,
     );
-    final encode = createPortableZipWriter(outPath, portable: portable);
+    final encode = createPortableZipWriter(tempFile.path, portable: portable);
     try {
       for (final entry in files.entries) {
-        encode.addFile(entry.key, entry.value.path);
+        await encode.addFile(entry.key, entry.value.path);
       }
-      encode.addFile(backupManifestName, manifest.path);
+      await encode.addFile(backupManifestName, manifest.path);
     } finally {
-      encode.close();
+      await encode.close();
     }
+    await tempFile.rename(outPath);
     return null;
   } catch (e) {
+    // 只清理本次调用自己创建的临时文件；同目录下同前缀兄弟文件、
+    // 其它并发导出的临时包以及旧备份都必须原样保留。
+    final ownTemp = tempOutput;
+    tempOutput = null;
+    try {
+      if (ownTemp != null && ownTemp.existsSync()) {
+        ownTemp.deleteSync();
+      }
+    } catch (error) {
+      try {
+        LogManager.addLog(LogLevel.warning, '清理备份临时文件', '$error');
+      } catch (_) {}
+    }
     return e.toString();
   } finally {
-    await stage.delete(recursive: true);
+    try {
+      await stage.delete(recursive: true);
+    } on FileSystemException catch (error) {
+      LogManager.addLog(LogLevel.warning, '清理备份临时文件', '$error');
+    }
   }
 }
 
-Future<String> exportDataToFile(
+/// Backups share database snapshots and a staging folder. A failed operation
+/// must not prevent the next backup from running.
+class BackupQueue {
+  Future<void> _tail = Future.value();
+
+  Future<T> run<T>(Future<T> Function() operation) {
+    final next = _tail.then((_) => operation());
+    _tail = next.then<void>((_) {}, onError: (Object _) {});
+    return next;
+  }
+}
+
+final _backups = BackupQueue();
+
+Future<void> _flushBackupData() async {
+  await appdata.flushPendingSettingsWrite();
+  await HistoryManager().prepareForBackup();
+  await LocalFavoritesManager().flushPendingWrites();
+  await DatabaseGateway.instance.runExclusive(() async {});
+}
+
+Future<String> exportDataToFile(bool includeDownload, String outPath,
+        {int? syncVersion}) =>
+    _backups.run(() => _exportDataToFile(includeDownload, outPath,
+        syncVersion: syncVersion));
+
+Future<String> _exportDataToFile(
   bool includeDownload,
   String outPath, {
   int? syncVersion,
 }) async {
   var path = App.dataPath;
   try {
+    await _flushBackupData();
+    if (includeDownload) await DownloadManager().flushQueue();
     // 导出前确保搜索历史已加载，避免内存中尚未读取导致备份缺失历史搜索
     if (appdata.searchHistory.isEmpty) {
       await appdata.readSearchHistory();
@@ -550,7 +619,9 @@ Future<String> exportDataToFile(
       'details_cache.db',
       'download.db',
     ]) {
-      final dbPath = "$path${pathSep}$dbName";
+      if (dbName == 'download.db' && downloadPath == null) continue;
+      final dbRoot = dbName == 'download.db' ? downloadPath! : path;
+      final dbPath = "$dbRoot$pathSep$dbName";
       if (File(dbPath).existsSync()) {
         try {
           await DatabaseGateway.instance.isolateOp(dbPath, (db) {
@@ -559,7 +630,10 @@ Future<String> exportDataToFile(
           });
         } catch (e, s) {
           Log.warning('Export Data', 'Failed to checkpoint $dbName: $e\n$s');
-          if (dbName == 'history.db' || dbName == 'local_favorite.db') rethrow;
+          if (dbName == 'history.db' || dbName == 'local_favorite.db' ||
+            dbName == 'download.db') {
+            rethrow;
+          }
         }
       }
     }
@@ -580,7 +654,11 @@ Future<String> exportDataToFile(
       if (res != null) throw Exception(res);
       await output.rename(outPath);
     } finally {
-      await staging.delete(recursive: true);
+      try {
+        await staging.delete(recursive: true);
+      } on FileSystemException catch (error) {
+        LogManager.addLog(LogLevel.warning, '清理导出临时目录', '$error');
+      }
     }
   } catch (e, s) {
     LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
@@ -720,6 +798,18 @@ Future<MigrationImportResult> importBackupFileSafe(
   bool checkTimestamp = false,
   bool linkExternalDownloadPath = false,
   bool keepSyncConfig = false,
+}) => _backups.run(() => _importBackupFile(
+    filePath,
+    checkTimestamp: checkTimestamp,
+    linkExternalDownloadPath: linkExternalDownloadPath,
+    keepSyncConfig: keepSyncConfig,
+  ));
+
+Future<MigrationImportResult> _importBackupFile(
+  String filePath, {
+  bool checkTimestamp = false,
+  bool linkExternalDownloadPath = false,
+  bool keepSyncConfig = false,
 }) async {
   final path = (await getApplicationSupportDirectory()).path;
   final inspection = await inspectBackupFile(filePath);
@@ -750,13 +840,18 @@ Future<MigrationImportResult> importBackupFileSafe(
     );
   }
 
-  // 先排空数据库串行队列与本地收藏写队列，再对当前在用库做 checkpoint 并释放连接，
-  // 随后建立本机回滚快照，避免子 Isolate checkpoint 与主线程长连接/在途写入锁冲突。
-  await DatabaseGateway.instance.runExclusive(() async {});
+  final manager = DownloadManager();
+  final resumeId = manager.isDownloading ? manager.downloading.firstOrNull?.id : null;
   try {
-    await LocalFavoritesManager().flushPendingWrites();
-  } catch (e, s) {
-    Log.warning('importData', 'flush local favorites pending writes failed: $e\n$s');
+    await _flushBackupData();
+    await manager.saveAndClose();
+  } catch (error, stack) {
+    Log.warning('importData', '保存当前数据失败：$error\n$stack');
+    return MigrationImportResult(
+      success: false,
+      errorMessage: '当前数据尚未保存完成，请稍后重试。',
+      inspection: inspection,
+    );
   }
   for (final dbName in const [
     'local_favorite.db',
@@ -769,10 +864,12 @@ Future<MigrationImportResult> importBackupFileSafe(
     checkpointSqliteFileSync('$path$pathSep$dbName');
   }
   SingleInstanceCookieJar.instance?.dispose();
-  DownloadManager().dispose();
   ComicDetailsCache.closeExistingForMaintenance();
 
   MigrationRollbackSnapshot? snapshot;
+  AppdataRollbackState? appdataRollback;
+  final currentDownloadPath = manager.path ?? '$path${pathSep}download';
+  final downloadImport = DownloadImport(Directory(currentDownloadPath));
   var rollbackFailed = false;
   String? linkedExternalPath;
   List<String> quarantinedFiles = const [];
@@ -780,23 +877,16 @@ Future<MigrationImportResult> importBackupFileSafe(
   final tempDirPath = '$path${pathSep}dataTemp';
   try {
     snapshot = MigrationRollbackSnapshot.create(path);
+    appdataRollback = AppdataRollbackState.capture(appdata);
     final tempDir = Directory(tempDirPath);
     if (tempDir.existsSync()) {
       tempDir.deleteSync(recursive: true);
     }
 
-    final currentDownloadPath = DownloadManager().path ?? '$path${pathSep}download';
-    final existingDownloadEntries = Directory(currentDownloadPath).existsSync()
-        ? Directory(currentDownloadPath)
-            .listSync()
-            .map((e) => e.path)
-            .toSet()
-        : <String>{};
     final importComputation = await compute<List<String>, ({String data, List<String> quarantined})>(
       (args) async {
         final basePath = args[0];
         final backupPath = args[1];
-        final downloadTarget = Directory(args[2]);
         final extractRoot = '$basePath/dataTemp';
 
         await extractZipFile(backupPath, extractRoot);
@@ -875,14 +965,6 @@ Future<MigrationImportResult> importBackupFileSafe(
           cookies.copySync('$basePath/cookies.db');
         }
 
-        final downloadData = Directory('$extractRoot/download');
-        if (downloadData.existsSync()) {
-          if (!downloadTarget.existsSync()) {
-            downloadTarget.createSync(recursive: true);
-          }
-          await safeMoveDirectory(downloadData, downloadTarget);
-        }
-
         final localAddComicMarker = File('$extractRoot/local_add_comic.marker');
         final localAddComicData = Directory('$extractRoot/local_add_comic');
         if (localAddComicMarker.existsSync() || localAddComicData.existsSync()) {
@@ -916,25 +998,11 @@ Future<MigrationImportResult> importBackupFileSafe(
       [
         path,
         filePath,
-        currentDownloadPath,
       ],
     );
     data = importComputation.data;
     quarantinedFiles = importComputation.quarantined;
-    // 记录本次新移入下载目录的路径，失败回滚时仅撤销新增项，绝不删除用户原有文件
-    try {
-      final currentDownloadDir = Directory(currentDownloadPath);
-      if (currentDownloadDir.existsSync()) {
-        final newPaths = currentDownloadDir
-            .listSync()
-            .map((e) => e.path)
-            .where((p) => !existingDownloadEntries.contains(p))
-            .toList();
-        if (newPaths.isNotEmpty) {
-          snapshot.recordNewPaths(newPaths);
-        }
-      }
-    } catch (_) {}
+    await downloadImport.apply(Directory('$tempDirPath/download'));
 
     final translationStoreFile = File('$tempDirPath${pathSep}image_translation.db');
     if (await translationStoreFile.exists()) {
@@ -994,8 +1062,9 @@ Future<MigrationImportResult> importBackupFileSafe(
     final loop = AnimatedLoopMode.values
         .where((mode) => mode.name == json['animatedLoopMode'])
         .firstOrNull;
-    if (loop != null)
+    if (loop != null) {
       AnimatedPlaybackSpeedController.instance.setLoopMode(loop);
+    }
     final savedSpeed = json['animatedPlaybackSpeed'];
     if (savedSpeed is num && kAnimatedSpeedOptions.contains(savedSpeed)) {
       AnimatedPlaybackSpeedController.instance.setSpeed(savedSpeed.toDouble());
@@ -1010,8 +1079,23 @@ Future<MigrationImportResult> importBackupFileSafe(
   } catch (e, s) {
     appdata.settings[46] = currentVersion.toString();
     Log.error("importData", "$e\n$s");
+    manager.dispose();
     try {
-      snapshot?.restore();
+      await downloadImport.rollback();
+    } catch (error, stack) {
+      rollbackFailed = true;
+      Log.error('importData.downloadRollback', '$error\n$stack');
+    }
+    try {
+      await appdata.flushPendingSettingsWrite();
+      if (snapshot != null) {
+        snapshot.restore();
+        if (appdataRollback != null) {
+          await appdataRollback.restore(appdata);
+        }
+        await appdata.readData();
+        await HistoryManager().updateCache();
+      }
     } catch (restoreErr, restoreStack) {
       rollbackFailed = true;
       Log.error("importData.rollback", "$restoreErr\n$restoreStack");
@@ -1028,7 +1112,18 @@ Future<MigrationImportResult> importBackupFileSafe(
       quarantinedFiles: quarantinedFiles,
     );
   } finally {
-    if (!rollbackFailed) snapshot?.dispose();
+    if (!rollbackFailed) {
+      snapshot?.dispose();
+      try {
+        await downloadImport.dispose();
+      } on FileSystemException catch (error) {
+        Log.warning('importData', '旧下载临时文件清理失败：$error');
+      }
+    }
+    if (!rollbackFailed && resumeId != null &&
+        manager.downloading.firstOrNull?.id == resumeId && !manager.isDownloading) {
+      manager.start();
+    }
     final tempDir = Directory(tempDirPath);
     if (tempDir.existsSync()) {
       try {

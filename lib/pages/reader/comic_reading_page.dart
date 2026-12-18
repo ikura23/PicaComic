@@ -2,6 +2,7 @@ library pica_reader;
 
 import 'dart:async';
 import 'package:pica_comic/foundation/reader_memory_budget.dart';
+import 'package:pica_comic/foundation/reader_strip_image.dart';
 import 'package:pica_comic/foundation/reader_prefetch.dart';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -40,6 +41,8 @@ import 'package:pica_comic/network/jm_network/jm_models.dart' as jm;
 import 'package:pica_comic/network/jm_network/jm_image.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/network/res.dart';
+import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/source_health_manager.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/follow_updates_page.dart';
 import 'package:pica_comic/pages/settings/settings_page.dart';
@@ -256,8 +259,9 @@ class ComicReadingPage extends StatelessWidget {
   }
 
   _updateHistory(ComicReadingPageLogic? logic, bool updateMePage) {
+    if (logic == null || logic.isLoading || logic.urls.isEmpty) return;
     if (readingData.hasEp) {
-      if (logic!.order == 1 && logic.index == 1) {
+      if (logic.order == 1 && logic.index == 1) {
         history.ep = 0;
         history.page = 0;
       } else {
@@ -271,7 +275,7 @@ class ComicReadingPage extends StatelessWidget {
         }
       }
     } else {
-      if (logic!.index == 1) {
+      if (logic.index == 1) {
         history.ep = 0;
         history.page = 0;
       } else if (logic.index == logic.length) {
@@ -378,6 +382,7 @@ class ComicReadingPage extends StatelessWidget {
       _restoreAppOrientations();
       if (logic.listenVolume != null) {
         logic.listenVolume!.stop();
+        logic.listenVolume = null;
       }
       if (logic.continuationIndexCallback != null) {
         logic.removeIndexChangeCallback(logic.continuationIndexCallback!);
@@ -390,20 +395,20 @@ class ComicReadingPage extends StatelessWidget {
       logic.runningAutoPageTurning = false;
       TapController.reset();
       ComicImage.clear();
-      logic.disposeResources();
-      StateController.remove<ComicReadingPageLogic>();
-      // 更新本地收藏
-      LocalFavoritesManager()
-          .onReadEnd(readingData.favoriteId, readingData.favoriteType);
-      LocalFavoritesManager()
-          .markAsRead(readingData.favoriteId, readingData.favoriteType);
-      updateFollowUpdatesUI();
-      // 保存历史记录并立即落盘，避免退出时丢失页内滚动位置。
-      _updateHistory(logic, true);
-      unawaited(HistoryManager().flushPendingReadHistory());
-      // 退出全屏
+      // 退出全屏需在释放 focusNode/控制器前发起，避免已释放资源被晚到回调访问。
       if (logic.isFullScreen) {
         logic.fullscreen();
+      }
+      logic.disposeResources();
+      logic.dispose();
+      if (logic.hasReadChapter) {
+        LocalFavoritesManager()
+            .onReadEnd(readingData.favoriteId, readingData.favoriteType);
+        LocalFavoritesManager()
+            .markAsRead(readingData.favoriteId, readingData.favoriteType);
+        updateFollowUpdatesUI();
+        _updateHistory(logic, true);
+        unawaited(HistoryManager().flushPendingReadHistory());
       }
       if (!DownloadManager().isDownloading) {
         ImageManager.clearTasks();
@@ -425,9 +430,8 @@ class ComicReadingPage extends StatelessWidget {
           child: buildEpsView(),
         ),
         body: StateBuilder<ComicReadingPageLogic>(builder: (logic) {
-          if (logic.isLoading) {
-            history.readEpisode.add(logic.order);
-            loadInfo(logic);
+          if (logic.isLoading || logic.loadingChapter) {
+            if (logic.isLoading) loadInfo(logic);
             return const Center(
               child: CircularProgressIndicator(),
             );
@@ -436,6 +440,9 @@ class ComicReadingPage extends StatelessWidget {
                 !logic.haveUsedInitialPage &&
                 initialPage != 0) {
               Future.microtask(() {
+                if (logic.isDisposed) {
+                  return;
+                }
                 final savedAlignment = history.scrollOffset;
                 final savedPage = initialPage;
                 // 恢复页内精确位置：alignment 必须落在 (-10.0, 1.0] 内。
@@ -696,25 +703,32 @@ class ComicReadingPage extends StatelessWidget {
     }
     final token = ++logic.loadToken;
     logic.isLoading = false;
+    logic.loadingChapter = true;
+    logic.errorMessage = null;
     logic.urls = [];
-    var res = await readingData.loadEp(logic.order);
+    final order = logic.order;
+    final res = await readingData.loadEp(order);
     // 页面已销毁或已切章/重载时丢弃过期结果，避免对已 dispose 的控制器操作。
     if (logic.isDisposed || token != logic.loadToken) {
       return;
     }
+    logic.loadingChapter = false;
+    if (logic.isLoading || order != logic.order) return;
     if (res.error) {
       logic.errorMessage = res.errorMessage;
     } else {
-      logic.urls = res.data;
+      logic.hasReadChapter = true;
+      history.readEpisode.add(order);
+      logic.urls = List.of(res.data);
       logic.syncAnimatedViewport();
     }
     logic.isLoading = false;
     logic.update();
-    if (logic.jumpToLastPageOnChapterLoad) {
+    if (logic.jumpToLastPageOnChapterLoad && res.success) {
       logic.jumpToLastPageOnChapterLoad = false;
       // 章节内容构建完成后再跳转到末尾
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (logic.isDisposed || logic.urls.isEmpty) {
+        if (logic.isDisposed || token != logic.loadToken || logic.urls.isEmpty) {
           return;
         }
         logic.jumpToPage(logic.urls.length);

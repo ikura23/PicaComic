@@ -11,6 +11,18 @@ import 'package:pica_comic/foundation/js_engine.dart';
 import 'package:pica_comic/utils/app_url_launcher.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart' show CookieManager, WebUri;
 
+Future<void> _showLoginFailure(
+    BuildContext context, String? source, String? message) async {
+  final text = message ?? '登录失败，请检查网络和账号信息';
+  if (source == 'copy_manga' &&
+      (text.contains('Invalid status code: 210') ||
+          RegExp(r'"code"\s*:\s*210(?!\d)').hasMatch(text))) {
+    await _showCopy210RepairDialog(context, text);
+  } else {
+    showToast(message: text);
+  }
+}
+
 Future<void> _showCopy210RepairDialog(BuildContext context, String message) {
   return showDialog<void>(
     context: context,
@@ -132,32 +144,34 @@ class AccountsPage extends StatelessWidget {
           yield ListTile(
             title: Text("重新登录".tl),
             subtitle: Text("如果登录失效点击此处".tl),
-          onTap: () async {
-            if (element.data["account"] == null) {
-              showToast(message: "无数据".tl);
-              return;
-            }
-            logic._reLogin[element.key] = true;
-            logic.update();
-            final List account = element.data["account"];
-            var res = await element.account!.login!(account[0], account[1]);
-            if (res.error) {
-              final errorMessage = res.errorMessage ?? "Network Error";
-              final isCopy210 = element.key == 'copy_manga' &&
-                  (errorMessage.contains('Invalid status code: 210') ||
-                      RegExp(r'"code"\s*:\s*210(?!\d)').hasMatch(errorMessage));
-              if (isCopy210 && context.mounted) {
-                await _showCopy210RepairDialog(context, errorMessage);
-              } else {
-                showToast(message: errorMessage);
+            onTap: () async {
+              if (logic._reLogin[element.key] == true) return;
+              final account = element.data['account'];
+              final login = element.account?.login;
+              if (login == null || account is! List || account.length < 2 ||
+                  account[0] is! String || account[1] is! String) {
+                showToast(message: '请通过登录页面重新登录');
+                return;
               }
-            } else {
-              showToast(message: "重新登录成功".tl);
-            }
-            logic._reLogin[element.key] = false;
-            logic.update();
-            StateController.findOrNull(tag: "me_page_accounts")?.update();
-          },
+              logic._reLogin[element.key] = true;
+              logic.update();
+              try {
+                final res = await login(account[0], account[1]);
+                if (!context.mounted) return;
+                if (res.error || res.dataOrNull != true) {
+                  await _showLoginFailure(context, element.key, res.errorMessage);
+                } else {
+                  await element.saveDataAfterLoginSuccess();
+                  showToast(message: "重新登录成功".tl);
+                }
+              } catch (_) {
+                if (context.mounted) showToast(message: '重新登录失败，请稍后重试');
+              } finally {
+                logic._reLogin.remove(element.key);
+                if (context.mounted) logic.update();
+                StateController.findOrNull(tag: "me_page_accounts")?.update();
+              }
+            },
             trailing: loading
                 ? const SizedBox.square(
                     dimension: 24,
@@ -293,7 +307,8 @@ class _LoginPageState extends State<_LoginPage> {
     );
   }
 
-  void login() {
+  Future<void> login() async {
+    if (loading) return;
     if (username.isEmpty || password.isEmpty) {
       showToast(message: "不能为空".tl, icon: const Icon(Icons.error_outline));
       return;
@@ -301,28 +316,25 @@ class _LoginPageState extends State<_LoginPage> {
     setState(() {
       loading = true;
     });
-    widget.login(username, password).then((value) {
-      if (value.error) {
-        final errorMessage = value.errorMessage ?? "Network Error";
-        final isCopy210 = widget.source?.key == 'copy_manga' &&
-            (errorMessage.contains('Invalid status code: 210') ||
-                RegExp(r'"code"\s*:\s*210(?!\d)').hasMatch(errorMessage));
-        setState(() {
-          loading = false;
-        });
-        if (isCopy210 && mounted) {
-          _showCopy210RepairDialog(context, errorMessage);
-        } else if (!isCopy210) {
-          showToast(message: errorMessage);
-        }
-      } else {
-        showToast(message: "登录成功".tl, icon: const Icon(Icons.check));
-        StateController.findOrNull(tag: "me_page_accounts")?.update();
-        if(mounted) {
-          context.pop();
-        }
+    try {
+      final value = await widget.login(username, password);
+      if (!mounted) return;
+      if (value.error || value.dataOrNull != true) {
+        await _showLoginFailure(context, widget.source?.key, value.errorMessage);
+        return;
       }
-    });
+      if (widget.source != null) {
+        await widget.source!.saveDataAfterLoginSuccess();
+        if (!mounted) return;
+      }
+      showToast(message: "登录成功".tl, icon: const Icon(Icons.check));
+      StateController.findOrNull(tag: "me_page_accounts")?.update();
+      context.pop();
+    } catch (_) {
+      if (mounted) showToast(message: '登录失败，请稍后重试');
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
   }
 
   void loginWithWebview() async {
@@ -340,7 +352,7 @@ class _LoginPageState extends State<_LoginPage> {
     if (loginUrl == null) return;
     var url = loginUrl;
     bool success = false;
-    bool _cookiesCleared = false;
+    bool cookiesCleared = false;
 
     void checkLogin(controller) async {
       if (success) return;
@@ -357,7 +369,12 @@ class _LoginPageState extends State<_LoginPage> {
                 );
               } catch (_) {}
               widget.source!.data['account'] = 'ok';
-              widget.source!.saveData();
+              try {
+                await widget.source!.saveDataAfterLoginSuccess();
+              } catch (_) {
+                success = false;
+                return;
+              }
             }
             showToast(message: "登录成功".tl, icon: const Icon(Icons.check));
             StateController.findOrNull(tag: "me_page_accounts")?.update();
@@ -380,7 +397,7 @@ class _LoginPageState extends State<_LoginPage> {
         onTitleChange: (currentUrl, wv) async {
           if (success) return;
           var cookies = await wv.getCookies(url);
-          if (cookies != null && cookies.containsKey('token')) {
+          if (cookies.containsKey('token')) {
             success = true;
             if (widget.source != null) {
               try {
@@ -389,7 +406,12 @@ class _LoginPageState extends State<_LoginPage> {
                 );
               } catch (_) {}
               widget.source!.data['account'] = 'ok';
-              widget.source!.saveData();
+              try {
+                await widget.source!.saveDataAfterLoginSuccess();
+              } catch (_) {
+                success = false;
+                return;
+              }
             }
             wv.close();
             showToast(message: "登录成功".tl, icon: const Icon(Icons.check));
@@ -412,8 +434,8 @@ class _LoginPageState extends State<_LoginPage> {
         },
         onLoadStop: (controller) async {
           // 首次加载页面时清除 cookies，确保登录页面是干净的状态
-          if (!_cookiesCleared) {
-            _cookiesCleared = true;
+          if (!cookiesCleared) {
+            cookiesCleared = true;
             try {
               await controller.evaluateJavascript(source: '''
                 (function() {

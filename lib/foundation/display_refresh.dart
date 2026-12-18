@@ -54,6 +54,7 @@ class DisplayRefreshController {
 
   final MethodChannel _channel;
   final bool? _isAndroidOverride;
+  DisplayRefreshMode? _lastConfiguredMode;
 
   /// 是否 Android 平台；非 Android 平台直接跳过原生调用。
   bool get isAndroid {
@@ -70,10 +71,29 @@ class DisplayRefreshController {
   /// 下发刷新率模式。仅 Android 平台生效，任何异常都只记 warning 日志。
   Future<void> applyMode(DisplayRefreshMode mode) async {
     if (!isAndroid) return;
+    // 显式切换/重试后，下一次生命周期同步应重新下发一次。
+    _lastConfiguredMode = null;
+    await _applyToNative(mode);
+  }
+
+  /// 解析设置中的原始字符串并下发对应模式。
+  Future<void> applyConfiguredMode(String? rawSetting) async {
+    if (!isAndroid) return;
+    final mode = normalizeRefreshRateMode(rawSetting);
+    // 启动与恢复生命周期可能连续触发同一配置，成功应用后不重复下发；
+    // 原生侧返回 false 或调用异常时不缓存，便于下次恢复重试。
+    if (_lastConfiguredMode == mode) return;
+    if (await _applyToNative(mode)) {
+      _lastConfiguredMode = mode;
+    }
+  }
+
+  Future<bool> _applyToNative(DisplayRefreshMode mode) async {
     try {
-      await _channel.invokeMethod<dynamic>('setRefreshRateMode', <String, dynamic>{
+      final result = await _channel.invokeMethod<dynamic>('setRefreshRateMode', <String, dynamic>{
         'mode': serializeRefreshRateMode(mode),
       });
+      return result != false;
     } on MissingPluginException catch (error) {
       // 原生通道未注册（例如旧版本/裁剪包），静默降级
       LogManager.addLog(
@@ -81,18 +101,15 @@ class DisplayRefreshController {
         _logTitle,
         'setRefreshRateMode 通道不可用: $error',
       );
+      return false;
     } catch (error) {
       LogManager.addLog(
         LogLevel.warning,
         _logTitle,
         'setRefreshRateMode 调用失败(${serializeRefreshRateMode(mode)}): $error',
       );
+      return false;
     }
-  }
-
-  /// 解析设置中的原始字符串并下发对应模式。
-  Future<void> applyConfiguredMode(String? rawSetting) {
-    return applyMode(normalizeRefreshRateMode(rawSetting));
   }
 
   /// 读取原生侧刷新率信息（当前分辨率、当前刷新率、可选模式等）。

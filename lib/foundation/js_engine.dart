@@ -11,7 +11,6 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart' show showToast;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
-import 'package:pica_comic/foundation/def.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/source_health_manager.dart';
 import 'package:pica_comic/foundation/js_pool.dart';
@@ -74,7 +73,6 @@ class JsEngine with _JSEngineApi {
   }
 
   static void reset() {
-    _cache = null;
     _cache?.dispose();
     JsEngine().init();
   }

@@ -397,7 +397,6 @@ class NonScrollableSelectableText extends StatelessWidget {
     this.selectionHeightStyle = ui.BoxHeightStyle.tight,
     this.selectionWidthStyle = ui.BoxWidthStyle.tight,
     this.dragStartBehavior = DragStartBehavior.start,
-    this.toolbarOptions,
     this.dataIsRequired = true,
     this.maxLines,
     this.semanticsLabel,
@@ -420,7 +419,6 @@ class NonScrollableSelectableText extends StatelessWidget {
   final ui.BoxHeightStyle selectionHeightStyle;
   final ui.BoxWidthStyle selectionWidthStyle;
   final DragStartBehavior dragStartBehavior;
-  final ToolbarOptions? toolbarOptions;
   final bool dataIsRequired;
   final int? maxLines;
   final String? semanticsLabel;
@@ -450,7 +448,6 @@ class NonScrollableSelectableText extends StatelessWidget {
         selectionHeightStyle: selectionHeightStyle,
         selectionWidthStyle: selectionWidthStyle,
         dragStartBehavior: dragStartBehavior,
-        toolbarOptions: toolbarOptions,
         maxLines: maxLines,
         semanticsLabel: semanticsLabel,
         textWidthBasis: textWidthBasis,
@@ -480,7 +477,6 @@ class NonScrollableSelectableRichText extends StatelessWidget {
     this.selectionHeightStyle = ui.BoxHeightStyle.tight,
     this.selectionWidthStyle = ui.BoxWidthStyle.tight,
     this.dragStartBehavior = DragStartBehavior.start,
-    this.toolbarOptions,
     this.maxLines,
     this.semanticsLabel,
     this.textWidthBasis,
@@ -502,7 +498,6 @@ class NonScrollableSelectableRichText extends StatelessWidget {
   final ui.BoxHeightStyle selectionHeightStyle;
   final ui.BoxWidthStyle selectionWidthStyle;
   final DragStartBehavior dragStartBehavior;
-  final ToolbarOptions? toolbarOptions;
   final int? maxLines;
   final String? semanticsLabel;
   final TextWidthBasis? textWidthBasis;
@@ -531,7 +526,6 @@ class NonScrollableSelectableRichText extends StatelessWidget {
         selectionHeightStyle: selectionHeightStyle,
         selectionWidthStyle: selectionWidthStyle,
         dragStartBehavior: dragStartBehavior,
-        toolbarOptions: toolbarOptions,
         maxLines: maxLines,
         semanticsLabel: semanticsLabel,
         textWidthBasis: textWidthBasis,

@@ -50,12 +50,29 @@ abstract class ReadingData {
   }
 
   Future<Res<List<String>>> loadEp(int ep) async {
-    if (downloaded && downloadedEps.isEmpty) {
-      downloadedEps =
-          (await DownloadManager().getComicOrNull(downloadId))!.downloadedEps;
+    try {
+      final result = await _loadEp(ep);
+      if (result.success && result.data.isEmpty) {
+        return const Res.error('这一章没有图片，请重试或切换章节。');
+      }
+      return result;
+    } catch (e, stack) {
+      log('$e\n$stack', '加载章节', LogLevel.error);
+      return Res.error(e is FileSystemException
+          ? '本地文件无法读取，请检查文件是否还在。'
+          : formatFriendlyNetworkError(e, sourceName: '加载章节'));
+    }
+  }
+
+  Future<Res<List<String>>> _loadEp(int ep) async {
+    final local = downloaded;
+    if (local && downloadedEps.isEmpty) {
+      final item = await DownloadManager().getComicOrNull(downloadId);
+      if (item == null) return const Res.error('找不到下载记录，请重新下载。');
+      downloadedEps = item.downloadedEps;
     }
     late final Res<List<String>> result;
-    if (downloaded && checkEpDownloaded(ep)) {
+    if (local && checkEpDownloaded(ep)) {
       int length;
       if (hasEp) {
         length = await DownloadManager().getEpLength(downloadId, ep);
@@ -76,8 +93,8 @@ abstract class ReadingData {
   /// [page] starts from 0, [ep] starts from 1
   Stream<DownloadProgress> loadImage(int ep, int page, String url) async* {
     if (downloaded && checkEpDownloaded(ep)) {
-      yield DownloadProgress(1, 1, "",
-          DownloadManager().getImage(downloadId, hasEp ? ep : 0, page).path);
+      final file = await DownloadManager().getImageAsync(downloadId, hasEp ? ep : 0, page);
+      yield DownloadProgress(1, 1, "", file.path);
     } else {
       yield* loadImageNetwork(ep, page, url);
     }

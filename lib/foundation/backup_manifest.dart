@@ -69,13 +69,41 @@ Future<Map<String, dynamic>> buildBackupManifest(
 ) async {
   final entries = <String, dynamic>{};
   for (final entry in files.entries) {
-    final file = entry.value;
+    // Read size and digest from the same stream so a file changing between
+    // two separate reads cannot produce a self-inconsistent manifest entry.
+    final result = await _digestFile(entry.value);
     entries[entry.key] = {
-      'size': await file.length(),
-      'sha256': (await sha256.bind(file.openRead()).single).toString(),
+      'size': result.size,
+      'sha256': result.sha256,
     };
   }
   return {'version': 1, 'files': entries};
+}
+
+Future<({int size, String sha256})> _digestFile(File file) async {
+  final digest = _DigestSink();
+  final input = sha256.startChunkedConversion(digest);
+  var size = 0;
+  await for (final chunk in file.openRead()) {
+    size += chunk.length;
+    input.add(chunk);
+  }
+  input.close();
+  return (size: size, sha256: digest.value.toString());
+}
+
+class _DigestSink implements Sink<Digest> {
+  Digest? _value;
+
+  Digest get value => _value!;
+
+  @override
+  void add(Digest data) {
+    _value = data;
+  }
+
+  @override
+  void close() {}
 }
 
 /// 校验备份目录完整性。
@@ -87,16 +115,30 @@ Future<Map<String, dynamic>> buildBackupManifest(
 /// - 未登记的额外条目：抛出 [FormatException]（防夹带污染）。
 Future<BackupVerifyResult> verifyBackupDirectory(Directory root) async {
   final manifest = File(p.join(root.path, backupManifestName));
-  final config = jsonDecode(
-    await File(p.join(root.path, 'appdata')).readAsString(),
-  );
+  final Object? config;
+  try {
+    config = jsonDecode(
+      await File(p.join(root.path, 'appdata')).readAsString(),
+    );
+  } on FileSystemException {
+    throw const FormatException('备份文件缺失');
+  } on FormatException {
+    throw const FormatException('备份格式不受支持');
+  }
   if (!await manifest.exists()) {
     if (config is Map && config.containsKey('backupFormat')) {
       throw const FormatException('缺少备份清单');
     }
     return const BackupVerifyResult();
   }
-  final parsed = jsonDecode(await manifest.readAsString());
+  final Object? parsed;
+  try {
+    parsed = jsonDecode(await manifest.readAsString());
+  } on FileSystemException {
+    throw const FormatException('备份清单缺失');
+  } on FormatException {
+    throw const FormatException('备份清单已损坏');
+  }
   if (parsed is! Map ||
       parsed['version'] != 1 ||
       parsed['files'] is! Map ||
@@ -138,9 +180,14 @@ Future<BackupVerifyResult> verifyBackupDirectory(Directory root) async {
     if (expected is! Map) {
       throw const FormatException('备份文件校验失败');
     }
-    final valid = expected['size'] == await entity.length() &&
-        expected['sha256'] ==
-            (await sha256.bind(entity.openRead()).single).toString();
+    final ({int size, String sha256}) actual;
+    try {
+      actual = await _digestFile(entity);
+    } on FileSystemException {
+      throw const FormatException('备份文件校验失败');
+    }
+    final valid = expected['size'] == actual.size &&
+        expected['sha256'] == actual.sha256;
     if (valid) continue;
     if (isOptionalBackupFile(name)) {
       // 非核心附属文件损坏：隔离，不阻断核心数据恢复
@@ -150,15 +197,10 @@ Future<BackupVerifyResult> verifyBackupDirectory(Directory root) async {
     throw const FormatException('备份文件校验失败');
   }
   if (remaining.isNotEmpty) {
-    final missingOptional = <String>[];
     for (final name in remaining.keys) {
-      if (isOptionalBackupFile(name)) {
-        missingOptional.add(name);
-        continue;
-      }
+      if (isOptionalBackupFile(name)) continue;
       throw const FormatException('备份文件缺失');
     }
-    quarantined.addAll(missingOptional);
   }
   return BackupVerifyResult(quarantinedFiles: quarantined);
 }

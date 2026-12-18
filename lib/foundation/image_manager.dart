@@ -682,27 +682,47 @@ class ImageManager {
     final config = source.getImageLoadingConfig == null
         ? <String, dynamic>{}
         : await source.getImageLoadingConfig!(url, comicId, epId);
-    final script = config['modifyImage'];
-    if (script != null && script is! String) {
-      throw 'Invalid Config: onImageLoad.modifyImage must be a string';
+    final callbacksToFree = Set<JSInvokable>.identity();
+    void rememberCallbacks(dynamic cfg) {
+      if (cfg is! Map) return;
+      for (final key in const ['onResponse', 'onLoadFailed']) {
+        final callback = cfg[key];
+        if (callback is JSInvokable) {
+          callbacksToFree.add(callback);
+        }
+      }
     }
-    var cacheKey = "$sourceKey$comicId$epId$url";
-    if (script != null) {
-      // Do not reuse images cached before script processing was supported.
-      cacheKey += ':modifyImage:${md5.convert(utf8.encode(script as String))}';
-    }
+
+    rememberCallbacks(config);
+    String? cacheKey;
     CachingFile? caching;
 
     try {
-      await wait(cacheKey);
-      loadingItems[cacheKey] = DownloadProgress(0, 1, cacheKey, "");
-      var cache = await CacheManager().findCache(cacheKey);
+      final script = config['modifyImage'];
+      if (script != null && script is! String) {
+        throw 'Invalid Config: onImageLoad.modifyImage must be a string';
+      }
+      var key = "$sourceKey$comicId$epId$url";
+      if (script != null) {
+        // Do not reuse images cached before script processing was supported.
+        key += ':modifyImage:${md5.convert(utf8.encode(script as String))}';
+      }
+      final currentCacheKey = key;
+      cacheKey = currentCacheKey;
+      await wait(currentCacheKey);
+      loadingItems[currentCacheKey] = DownloadProgress(0, 1, currentCacheKey, "");
+      var cache = await CacheManager().findCache(currentCacheKey);
       if (cache != null) {
         yield DownloadProgress(
-            1, 1, cacheKey, cache, null, CacheManager().getType(cacheKey));
+            1,
+            1,
+            currentCacheKey,
+            cache,
+            null,
+            CacheManager().getType(currentCacheKey));
         return;
       }
-      caching = await CacheManager().openWrite(cacheKey);
+      caching = await CacheManager().openWrite(currentCacheKey);
       final savePath = caching.file.path;
 
       final rawReqUrl = (config['url'] ?? url).toString();
@@ -710,12 +730,124 @@ class ImageManager {
           ? SourceHealthManager.instance.rewriteJmUrlIfNeeded(rawReqUrl)
           : rawReqUrl;
 
-      var res = await dio.request<ResponseBody>(reqUrl,
-          data: config['data'],
-          options: Options(
-              method: config['method'] ?? 'GET',
-              headers: config['headers'] ?? {'user-agent': webUA},
-              responseType: ResponseType.stream));
+      bool isFallbackEligible(Object error) {
+        if (error is! DioException) return false;
+        switch (error.type) {
+          case DioExceptionType.connectionError:
+          case DioExceptionType.connectionTimeout:
+          case DioExceptionType.sendTimeout:
+          case DioExceptionType.transformTimeout:
+          case DioExceptionType.receiveTimeout:
+            return true;
+          case DioExceptionType.badResponse:
+            final code = error.response?.statusCode;
+            return code == 404 || (code != null && code >= 500 && code <= 599);
+          case DioExceptionType.unknown:
+            return error.error is SocketException;
+          case DioExceptionType.cancel:
+          case DioExceptionType.badCertificate:
+            return false;
+        }
+      }
+
+      Map<String, dynamic> buildFallbackHeaders(
+          dynamic rawHeaders, String targetUrl) {
+        final result = <String, dynamic>{};
+        if (rawHeaders is Map) {
+          for (final entry in rawHeaders.entries) {
+            if (entry.key == null) continue;
+            result[entry.key.toString()] = entry.value;
+          }
+        }
+        if (Uri.parse(reqUrl).origin != Uri.parse(targetUrl).origin) {
+          const allowed = {'referer', 'user-agent', 'accept', 'accept-language'};
+          result.removeWhere((key, _) => !allowed.contains(key.toLowerCase()));
+        }
+        if (result.isEmpty) {
+          result['user-agent'] = webUA;
+        }
+        return result;
+      }
+
+      late Response<ResponseBody> res;
+      try {
+        res = await dio.request<ResponseBody>(reqUrl,
+            data: config['data'],
+            options: Options(
+                method: config['method'] ?? 'GET',
+                headers: config['headers'] ?? {'user-agent': webUA},
+                responseType: ResponseType.stream));
+      } catch (e, s) {
+        final fallbackCallback = config['onLoadFailed'];
+        if (!isFallbackEligible(e) || fallbackCallback is! JSInvokable) {
+          rethrow;
+        }
+        // Keep the lock and empty cache file while resolving a fallback.
+        dynamic fallbackConfig;
+        try {
+          fallbackConfig = fallbackCallback(const []);
+          if (fallbackConfig is Future) {
+            fallbackConfig = await fallbackConfig;
+          }
+        } catch (_) {
+          log("Image onLoadFailed callback failed", "Network",
+              LogLevel.warning);
+          Error.throwWithStackTrace(e, s);
+        }
+        rememberCallbacks(fallbackConfig);
+
+        Map<String, dynamic>? replacement;
+        if (fallbackConfig is Map) {
+          try {
+            replacement = Map<String, dynamic>.from(fallbackConfig);
+          } catch (_) {
+            replacement = null;
+          }
+        }
+        final replacementUrl = replacement?['url'];
+        final trimmedUrl =
+            replacementUrl is String ? replacementUrl.trim() : null;
+        final fallbackUri =
+            trimmedUrl == null ? null : Uri.tryParse(trimmedUrl);
+        final failedUri = Uri.tryParse(reqUrl.trim());
+        final isValidUrl = replacement != null &&
+            trimmedUrl != null &&
+            trimmedUrl.isNotEmpty &&
+            fallbackUri != null &&
+            (fallbackUri.scheme == 'http' || fallbackUri.scheme == 'https') &&
+            fallbackUri.host.isNotEmpty &&
+            fallbackUri.userInfo.isEmpty &&
+            trimmedUrl != reqUrl.trim() &&
+            (failedUri == null || fallbackUri != failedUri);
+        if (!isValidUrl) {
+          log("Image onLoadFailed returned invalid replacement URL",
+              "Network", LogLevel.warning);
+          Error.throwWithStackTrace(e, s);
+        }
+
+        final replacementConfig = replacement;
+        final fallbackUrl = sourceKey == 'jm'
+            ? SourceHealthManager.instance
+                .rewriteJmUrlIfNeeded(trimmedUrl)
+            : trimmedUrl;
+        if (fallbackUrl.trim() == reqUrl.trim()) {
+          log("Image onLoadFailed replacement URL did not change", "Network",
+              LogLevel.warning);
+          Error.throwWithStackTrace(e, s);
+        }
+        final fallbackMethod = replacementConfig['method'] is String
+            ? replacementConfig['method'] as String
+            : 'GET';
+        final fallbackHeaders =
+            buildFallbackHeaders(replacementConfig['headers'], fallbackUrl);
+
+        res = await dio.request<ResponseBody>(fallbackUrl,
+            data: replacementConfig['data'],
+            options: Options(
+                method: fallbackMethod,
+                headers: fallbackHeaders,
+                responseType: ResponseType.stream));
+      }
 
       final imageData = BytesBuilder();
 
@@ -745,7 +877,7 @@ class ImageManager {
           savePath,
         );
         yield progress;
-        loadingItems[cacheKey] = progress;
+        loadingItems[currentCacheKey] = progress;
       }
 
       Uint8List? result;
@@ -779,8 +911,8 @@ class ImageManager {
               ? 'jpg'
               : 'png')
           : getExt(res);
-      CacheManager().setType(cacheKey, ext);
       await caching.close();
+      CacheManager().setType(currentCacheKey, ext);
       var length = result?.length ?? imageData.length;
       yield DownloadProgress(
         length,
@@ -791,7 +923,7 @@ class ImageManager {
         ext,
       );
     } catch (e) {
-      caching?.cancel();
+      await caching?.cancel();
       if (e is DioException && e.type == DioExceptionType.badResponse) {
         var statusCode = e.response?.statusCode;
         if (statusCode != null && statusCode >= 400 && statusCode < 500) {
@@ -801,9 +933,17 @@ class ImageManager {
       rethrow;
     } finally {
       // Also runs when the listener cancels: drop the partial file.
-      caching?.cancel();
-      (config['onResponse'] as JSInvokable?)?.free();
-      loadingItems.remove(cacheKey);
+      await caching?.cancel();
+      for (final callback in callbacksToFree) {
+        try {
+          callback.free();
+        } catch (_) {
+          // Ignore double-free/closed-runtime errors during cleanup.
+        }
+      }
+      if (cacheKey != null) {
+        loadingItems.remove(cacheKey);
+      }
     }
   }
 

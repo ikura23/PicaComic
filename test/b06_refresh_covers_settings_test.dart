@@ -146,12 +146,12 @@ void main() {
       appdata.settings[72] = '1'; // 开启收藏标记
       appdata.settings[73] = '1'; // 开启历史标记
       await tester.pumpWidget(
-        MaterialApp(
+        const MaterialApp(
           home: Scaffold(
             body: SizedBox(
               width: 400,
               height: 180,
-              child: const _PureCoverComicTile(
+              child: _PureCoverComicTile(
                 key: Key('tile-root'),
                 comicID: 'b06-comic',
               ),

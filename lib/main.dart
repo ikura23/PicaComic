@@ -13,6 +13,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:pica_comic/bean/dialog/dialog_helper.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/foundation/js_pool.dart';
 import 'package:pica_comic/components/window_frame.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
@@ -27,6 +28,7 @@ import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/pages/auth_page.dart';
 import 'package:pica_comic/pages/main_page.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
+import 'package:pica_comic/pages/settings/update_progress.dart';
 import 'package:pica_comic/pages/welcome_page.dart';
 import 'package:pica_comic/utils/block_screenshot.dart';
 import 'package:pica_comic/utils/mouse_listener.dart';
@@ -50,16 +52,6 @@ void main(List<String> args) {
   runZonedGuarded(
     () async {
       WidgetsFlutterBinding.ensureInitialized();
-      // 开启高刷新率触控重采样，平滑 90/120/144Hz 滑动与翻页手势。
-      GestureBinding.instance.resamplingEnabled = true;
-      await LiquidGlassWidgets.initialize();
-      await init();
-      // 后台异步预加载动图倍速/循环配置，避免进入阅读器瞬间在主线程同步读盘。
-      unawaited(AnimatedPlaybackSpeedController.instance.preload());
-      if (appdata.settings.length > ImageEnhanceShader.enabledSettingIndex &&
-          appdata.settings[ImageEnhanceShader.enabledSettingIndex] == '1') {
-        await ImageEnhanceShader.instance.preload();
-      }
       FlutterError.onError = (details) {
         LogManager.addLog(
           LogLevel.error,
@@ -67,6 +59,18 @@ void main(List<String> args) {
           "${details.exception}\n${details.stack}",
         );
       };
+      // 开启高刷新率触控重采样，平滑 90/120/144Hz 滑动与翻页手势。
+      GestureBinding.instance.resamplingEnabled = true;
+      await init();
+      // 液态玻璃仅在使用时预热着色器；关闭时跳过高开销预编译。
+      if (appdata.settings.length > 103 && appdata.settings[103] == '1') {
+        await _runGuardedStartupTask(
+          'Liquid Glass prewarm',
+          () => LiquidGlassWidgets.initialize(),
+        );
+      }
+      // 后台异步预加载动图倍速/循环配置，避免进入阅读器瞬间在主线程同步读盘。
+      unawaited(AnimatedPlaybackSpeedController.instance.preload());
 
     await setNetworkProxy();
     String? initialWidgetAction;
@@ -80,6 +84,9 @@ void main(List<String> args) {
       initialWidgetAction = AndroidWidgetService.instance.takePendingAction();
     }
     runApp(MyApp(initialWidgetAction: initialWidgetAction));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_runDeferredStartup());
+    });
     if (App.isDesktop) {
       await windowManager.ensureInitialized();
       windowManager.waitUntilReadyToShow().then((_) async {
@@ -103,6 +110,33 @@ void main(List<String> args) {
   }, (error, stack) {
     LogManager.addLog(LogLevel.error, "Unhandled Exception", "$error\n$stack");
   });
+}
+
+Future<void> _runGuardedStartupTask(
+  String label,
+  FutureOr<void> Function() task,
+) async {
+  try {
+    await task();
+  } catch (error, stack) {
+    LogManager.addLog(
+      LogLevel.error,
+      "Init",
+      "$label failed!\n$error\n$stack",
+    );
+  }
+}
+
+Future<void> _runDeferredStartup() async {
+  await Future.wait([
+    _runGuardedStartupTask('Deferred startup', initDeferred),
+    _runGuardedStartupTask('Image enhance preload', () async {
+      if (appdata.settings.length > ImageEnhanceShader.enabledSettingIndex &&
+          appdata.settings[ImageEnhanceShader.enabledSettingIndex] == '1') {
+        await ImageEnhanceShader.instance.preload();
+      }
+    }),
+  ]);
 }
 
 class _CustomScrollBehavior extends MaterialScrollBehavior {
@@ -160,6 +194,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void didHaveMemoryPressure() {
+    JSPool().releaseIdle();
     BaseImageProvider.clearCache();
     PaintingBinding.instance.imageCache.clear();
     PaintingBinding.instance.imageCache.clearLiveImages();
@@ -169,6 +204,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(HistoryManager().flushPendingReadHistory());
+    }
     animatedPlaybackActive.value =
         state == AppLifecycleState.resumed ||
         state == AppLifecycleState.inactive;
@@ -377,7 +417,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
   // 获取字体配置（与venera一致，支持自定义字体覆盖）
   (String?, List<String>?) _getFontConfig() {
     // 检查是否有自定义字体设置
-    if (appdata.settings.length > 95 && appdata.settings[95].isNotEmpty) {
+    if (appdata.settings.length > 95 && isCustomFontName(appdata.settings[95])) {
       return (appdata.settings[95], null);
     }
 
@@ -418,8 +458,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
       if (App.isAndroid) {
         return await AndroidFirstUseManager.isFirstUse();
       }
-      // 确保数据已经加载
-      await appdata.readData();
+      // init() has already awaited appdata.readData() before runApp.
       // 检查firstUse[3]的值
       return appdata.firstUse.length > 3 ? appdata.firstUse[3] != "1" : true;
     } catch (e) {
@@ -523,6 +562,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
             };
             if (widget != null) {
               widget = OverlayWidget(widget);
+              widget = UpdateProgressHost(child: widget);
               if (App.isDesktop) {
                 widget = Shortcuts(
                   shortcuts: {
@@ -621,6 +661,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
             };
             if (widget != null) {
               widget = OverlayWidget(widget);
+              widget = UpdateProgressHost(child: widget);
               if (App.isDesktop) {
                 widget = Shortcuts(
                   shortcuts: {
@@ -769,9 +810,7 @@ class _GlobalGlassShell extends StatelessWidget {
             ColoredBox(
               color: Colors.white.withValues(alpha: 0.72),
             ),
-          GlassBackdropScope(
-            child: child,
-          ),
+          child,
         ],
       ),
     );

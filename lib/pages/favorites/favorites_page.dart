@@ -35,14 +35,6 @@ const _kLeftBarWidth = 256.0;
 
 const _kTwoPanelChangeWidth = 720.0;
 
-double _favoriteFloatingButtonBottom(BuildContext context) {
-  final naviPane = context.findAncestorStateOfType<NaviPaneState>();
-  if (naviPane?.enableLiquidGlassBottomBar ?? false) {
-    return 16 + naviPane!.liquidGlassBottomBarHeight;
-  }
-  return MediaQuery.of(context).padding.bottom + 16;
-}
-
 class FavoritesPage extends StatefulWidget {
   const FavoritesPage({super.key});
 

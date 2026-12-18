@@ -60,5 +60,6 @@ std::string Utf8FromUtf16(const wchar_t* utf16_string) {
   if (converted_length == 0) {
     return std::string();
   }
+  utf8_string.resize(static_cast<size_t>(converted_length - 1));
   return utf8_string;
 }

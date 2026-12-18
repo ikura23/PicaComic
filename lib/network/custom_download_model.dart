@@ -121,10 +121,25 @@ class CustomDownloadingItem extends DownloadingItem {
   }
 
   @override
+  int get maxRetryAttempts => 4;
+
+  /// 脚本源页面链接可能带时效签名，失败重试必须重新向源获取。
+  @override
+  bool get refreshLinksOnRetry => true;
+
+  @override
+  Duration retryDelay(int attempt) {
+    final exponent = (attempt - 1).clamp(0, 5);
+    return Duration(milliseconds: 200 * (1 << exponent));
+  }
+
+  @override
   void start() {
     final current = ComicSource.find(comic.sourceKey);
     if (current == null || current.isBuiltIn) {
+      final run = runKey;
       Future.microtask(() {
+        if (!isRunActive(run)) return;
         if (!identical(DownloadManager().downloading.firstOrNull, this)) return;
         showToast(message: '请先添加对应漫画源'.tl);
         onError?.call();
@@ -139,7 +154,9 @@ class CustomDownloadingItem extends DownloadingItem {
     if (this is! CustomArchiveDownloadingItem && source.loadComicPages == null) {
       throw '漫画源不支持下载'.tl;
     }
+    final run = runKey;
     final previous = await DownloadManager().getComicOrNull(id);
+    if (run != runKey) return;
     if (previous != null) {
       final previousHasEps = previous is CustomDownloadedItem
           ? previous.chapters != null
@@ -200,65 +217,148 @@ class CustomDownloadingItem extends DownloadingItem {
     if (source.getThumbnailLoadingConfig == null) {
       return super.downloadCover();
     }
+    final run = runKey;
     final file = File("$path/cover.jpg");
-    if (file.existsSync()) return;
+    if (await hasCompleteImage(file)) return;
 
     DownloadProgress? result;
     await for (final progress
         in ImageManager().getCustomThumbnail(cover, source.key, headers)) {
+      if (run != runKey) return;
       if (progress.currentBytes == progress.expectedBytes) {
         result = progress;
       }
     }
+    if (run != runKey) return;
     if (result == null) {
       throw StateError("Cover download did not complete");
     }
     final bytes = result.data ?? await result.getFile().readAsBytes();
-    if (file.existsSync()) return;
+    if (run != runKey) return;
+    if (await hasCompleteImage(file)) return;
+    if (run != runKey) return;
     // 使用原子写入并校验图片完整性，避免截断坏图落盘
-    await writeDownloadedImage(file, bytes);
+    await writeDownloadedImage(file, bytes, canceled: () => run != runKey);
   }
 
-  Future<void> getOneEp(int i, Map<int, List<String>> links) async {
+  Future<void> getOneEp(int i, Map<int, List<String>> links,
+      {int? runKey}) async {
     if (links[i + 1] != null) return;
+    final activeRun = runKey ?? this.runKey;
+    final currentSource = source;
+    final loader = currentSource.loadComicPages;
+    final chapters = comic.chapters;
+    if (loader == null || chapters == null) {
+      throw '漫画源不支持下载'.tl;
+    }
+    final epId = chapters.ids.elementAt(i);
 
     int retry = 0;
+    Object? lastError;
+    StackTrace? lastStack;
 
     while (retry < 3) {
+      if (!isRunActive(activeRun)) return;
       try {
-        links[i + 1] = (await source.loadComicPages!(
-                comic.comicId, comic.chapters!.ids.elementAt(i)))
-            .data;
+        final res = await loader(comic.comicId, epId);
+        if (!isRunActive(activeRun)) return;
+        if (res.error) throw Exception(res.errorMessageWithoutNull);
+        final pages = res.dataOrNull;
+        if (pages == null || pages.isEmpty) {
+          throw Exception("Failed to get chapters");
+        }
+        links[i + 1] = List<String>.unmodifiable(pages);
         return;
-      } catch (e) {
-        await Future.delayed(const Duration(seconds: 3));
+      } catch (e, s) {
+        lastError = e;
+        lastStack = s;
         retry++;
+        if (retry >= 3) break;
+        final active =
+            await waitActive(retryDelay(retry), activeRun);
+        if (!active) return;
       }
     }
 
-    throw Exception("Failed to get chapters");
+    if (!isRunActive(activeRun)) return;
+    Error.throwWithStackTrace(
+      lastError ?? Exception("Failed to get chapters"),
+      lastStack ?? StackTrace.current,
+    );
   }
 
   @override
   Future<Map<int, List<String>>> getLinks() async {
-    var links = <int, List<String>>{};
-    if (comic.chapters != null) {
-      var futures = <Future>[];
-      for (var i in _downloadEps) {
-        futures.add(getOneEp(i, links));
-        await Future.delayed(const Duration(milliseconds: 200));
-        if (futures.length % 5 == 0) {
-          await Future.wait(futures);
-          futures.clear();
-        }
-      }
-      await Future.wait(futures);
-    } else {
-      var res = await source.loadComicPages!(comic.comicId, null);
-      links[0] = res.data;
+    final run = runKey;
+    final loader = source.loadComicPages;
+    if (loader == null) {
+      throw '漫画源不支持下载'.tl;
     }
+    final collected = <int, List<String>>{};
+    Map<int, List<String>> orderedLinks() {
+      if (comic.chapters == null) return collected;
+      final ordered = <int, List<String>>{};
+      for (final i in _downloadEps) {
+        final urls = collected[i + 1];
+        if (urls != null) ordered[i + 1] = urls;
+      }
+      return ordered;
+    }
+
+    if (comic.chapters != null) {
+      final eps = List<int>.from(_downloadEps);
+      for (var start = 0; start < eps.length; start += 5) {
+        if (!isRunActive(run)) return orderedLinks();
+        final end = start + 5 < eps.length ? start + 5 : eps.length;
+        final futures = <Future<void>>[];
+        var stopped = false;
+        for (var slot = start; slot < end; slot++) {
+          final i = eps[slot];
+          final delay = Duration(milliseconds: 200 * (slot - start));
+          futures.add(() async {
+            if (delay > Duration.zero) {
+              final active = await waitActive(delay, run);
+              if (!active || stopped) return;
+            }
+            if (stopped || !isRunActive(run)) return;
+            await getOneEp(i, collected, runKey: run);
+          }());
+        }
+        try {
+          await Future.wait(futures, eagerError: true);
+        } catch (_) {
+          stopped = true;
+          rethrow;
+        }
+        if (!isRunActive(run)) return orderedLinks();
+      }
+    } else {
+      final res = await loader(comic.comicId, null);
+      if (!isRunActive(run)) return orderedLinks();
+      if (res.error) throw Exception(res.errorMessageWithoutNull);
+      final pages = res.dataOrNull;
+      if (pages == null || pages.isEmpty) {
+        throw Exception('章节没有可下载的页面');
+      }
+      collected[0] = List<String>.unmodifiable(pages);
+    }
+    if (!isRunActive(run)) return orderedLinks();
     await source.resetWebFallback();
-    return links;
+    final loaded = orderedLinks();
+    final previous = links;
+    if (previous == null) return loaded;
+    if (loaded.length != previous.length) {
+      throw StateError('章节已变化，已保留下载进度'.tl);
+    }
+    final refreshed = <int, List<String>>{};
+    for (final entry in previous.entries) {
+      final urls = loaded[entry.key];
+      if (urls == null || urls.length != entry.value.length) {
+        throw StateError('章节或页数已变化，已保留下载进度'.tl);
+      }
+      refreshed[entry.key] = urls;
+    }
+    return refreshed;
   }
 
   @override
@@ -343,8 +443,9 @@ class CustomDownloadingItem extends DownloadingItem {
 
   @override
   Future<void> saveChapterComments() async {
-    if (!(appdata.settings.length > 102 && appdata.settings[102] == "1"))
+    if (!(appdata.settings.length > 102 && appdata.settings[102] == "1")) {
       return;
+    }
     if (source.chapterCommentsLoader == null || comic.chapters == null) return;
     for (var ep in _downloadEps) {
       try {

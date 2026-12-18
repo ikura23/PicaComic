@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:pica_comic/network/eh_network/eh_main_network.dart';
@@ -16,6 +17,61 @@ import '../foundation/app.dart';
 import 'package:pica_comic/utils/translations.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
+
+/// 按当前关键词过滤历史记录；空关键词保留全部记录及原始顺序。
+List<History> queryHistoryMatches(
+  List<History> comics,
+  HistorySearchIndex index,
+  String keyword,
+) {
+  if (keyword.trim().isEmpty) {
+    return List<History>.of(comics);
+  }
+  final query = HistorySearchQuery.parse(keyword);
+  if (query.isEmpty) {
+    return List<History>.of(comics);
+  }
+  final matched = <History>[];
+  for (final element in comics) {
+    if (index.matchesPrepared(element, query)) {
+      matched.add(element);
+    }
+  }
+  return matched;
+}
+
+const int historyPageSize = 20;
+
+int historyMaxPage(int count) {
+  if (count <= 0) {
+    return 1;
+  }
+  return ((count - 1) ~/ historyPageSize) + 1;
+}
+
+int clampHistoryPage(int page, int maxPage) {
+  if (page < 1) {
+    return 1;
+  }
+  if (page > maxPage) {
+    return maxPage;
+  }
+  return page;
+}
+
+List<History> paginateHistoryPage(List<History> comics, int page) {
+  final maxPage = historyMaxPage(comics.length);
+  final currentPage = clampHistoryPage(page, maxPage);
+  final startIndex = (currentPage - 1) * historyPageSize;
+  if (startIndex >= comics.length) {
+    return <History>[];
+  }
+  final endIndex = startIndex + historyPageSize;
+  return comics.sublist(
+    startIndex,
+    endIndex > comics.length ? comics.length : endIndex,
+  );
+}
 
 class HistoryPage extends StatefulWidget {
   const HistoryPage({Key? key}) : super(key: key);
@@ -36,19 +92,44 @@ class _HistoryPageState extends State<HistoryPage> {
   final _searchController = TextEditingController();
   final _searchFocusNode = FocusNode();
   final _searchIndex = HistorySearchIndex();
-  static const _pageSize = 20;
   int _currentPage = 1;
+  bool _searchDirty = true;
+  bool _searchIndexStarted = false;
 
   ModalRoute? _route;
 
   @override
   void initState() {
     super.initState();
-    _searchIndex.buildForHistories(comics).then((_) {
-      if (mounted && searchMode) {
-        setState(() {});
-      }
+    // 首帧后再构建搜索索引，避免大书库同步收集索引时阻塞历史页首帧。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _ensureSearchIndex();
     });
+  }
+
+  void _ensureSearchIndex({bool force = false}) {
+    if (!mounted || (_searchIndexStarted && !force)) {
+      return;
+    }
+    _searchIndexStarted = true;
+    unawaited(_buildSearchIndex());
+  }
+
+  Future<void> _buildSearchIndex() async {
+    final snapshot = List<History>.of(comics);
+    try {
+      await _searchIndex.buildForHistories(snapshot);
+    } catch (_) {
+      if (mounted) {
+        _searchIndexStarted = false;
+      }
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    _searchDirty = true;
+    if (searchMode) setState(() {});
   }
 
   @override
@@ -57,8 +138,12 @@ class _HistoryPageState extends State<HistoryPage> {
     final route = ModalRoute.of(context);
     if (route != _route) {
       _route?.animation?.removeStatusListener(_handleStatusChange);
+      _route?.secondaryAnimation
+          ?.removeStatusListener(_handleSecondaryStatusChange);
       _route = route;
       _route?.animation?.addStatusListener(_handleStatusChange);
+      _route?.secondaryAnimation
+          ?.addStatusListener(_handleSecondaryStatusChange);
     }
   }
 
@@ -70,9 +155,36 @@ class _HistoryPageState extends State<HistoryPage> {
     }
   }
 
+  void _handleSecondaryStatusChange(AnimationStatus status) {
+    if (status != AnimationStatus.dismissed) {
+      return;
+    }
+    // 从阅读器/详情页或弹窗返回时同步历史管理器中的最新顺序与进度。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncHistoriesFromManager();
+    });
+  }
+
+  void _syncHistoriesFromManager() {
+    if (!mounted) {
+      return;
+    }
+    final latest = HistoryManager().getAll();
+    setState(() {
+      comics
+        ..clear()
+        ..addAll(latest);
+      results.clear();
+      _searchDirty = true;
+    });
+    _ensureSearchIndex(force: true);
+  }
+
   @override
   void dispose() {
     _route?.animation?.removeStatusListener(_handleStatusChange);
+    _route?.secondaryAnimation
+        ?.removeStatusListener(_handleSecondaryStatusChange);
     if (App.isFluent) {
       App.mainAppbarActions.value = null;
     }
@@ -95,6 +207,7 @@ class _HistoryPageState extends State<HistoryPage> {
           onChanged: (s) {
             setState(() {
               keyword = s;
+              _searchDirty = true;
               _currentPage = 1;
             });
           },
@@ -138,6 +251,7 @@ class _HistoryPageState extends State<HistoryPage> {
                     _searchController.clear();
                     setState(() {
                       keyword = "";
+                      _searchDirty = true;
                       _currentPage = 1;
                     });
                   },
@@ -147,6 +261,7 @@ class _HistoryPageState extends State<HistoryPage> {
         onChanged: (s) {
           setState(() {
             keyword = s;
+            _searchDirty = true;
             _currentPage = 1;
           });
         },
@@ -211,16 +326,60 @@ class _HistoryPageState extends State<HistoryPage> {
   }
 
   void find() {
-    results.clear();
-    if (keyword.trim().isEmpty) {
-      results.addAll(comics);
-    } else {
-      for (var element in comics) {
-        if (_searchIndex.matches(element, keyword)) {
-          results.add(element);
-        }
-      }
+    if (!_searchDirty) {
+      return;
     }
+    _searchDirty = false;
+    results.clear();
+    results.addAll(queryHistoryMatches(comics, _searchIndex, keyword));
+  }
+
+  void _toggleSearch() {
+    setState(() {
+      searchMode = !searchMode;
+      searchInit = true;
+      _searchDirty = true;
+      _currentPage = 1;
+      if (!searchMode) {
+        keyword = "";
+        _searchController.clear();
+      }
+    });
+    if (searchMode) {
+      _ensureSearchIndex();
+    }
+  }
+
+  void _removeHistory(History history) {
+    unawaited(appdata.history.remove(history.target));
+    if (!mounted) {
+      return;
+    }
+    _searchIndex.remove(history.target);
+    setState(() {
+      isModified = true;
+      _searchDirty = true;
+      comics.removeWhere((element) => element.target == history.target);
+    });
+    _ensureSearchIndex(force: true);
+    StateController.findOrNull(tag: "me_page_history")?.update();
+  }
+
+  void _clearHistory() {
+    unawaited(appdata.history.clearHistory());
+    if (!mounted) {
+      return;
+    }
+    _searchIndex.clear();
+    _searchIndexStarted = false;
+    setState(() {
+      isModified = true;
+      comics.clear();
+      results.clear();
+      _searchDirty = true;
+      _currentPage = 1;
+    });
+    StateController.findOrNull(tag: "me_page_history")?.update();
   }
 
   @override
@@ -230,16 +389,22 @@ class _HistoryPageState extends State<HistoryPage> {
     }
 
     final displayList = searchMode ? results : comics;
-    final maxPage = _maxPageForCount(displayList.length);
-    final currentPage = _clampPage(_currentPage, maxPage);
+    final maxPage = historyMaxPage(displayList.length);
+    final currentPage = clampHistoryPage(_currentPage, maxPage);
+    _currentPage = currentPage;
+    final showPagination =
+        appdata.settings[25] == "1" && displayList.isNotEmpty;
     final visibleComics = appdata.settings[25] == "1"
-        ? _paginateComics(displayList, currentPage)
+        ? paginateHistoryPage(displayList, currentPage)
         : displayList;
 
     if (App.isFluent) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) {
+          return;
+        }
         var route = ModalRoute.of(context);
-        if (mounted && route != null && route.isCurrent) {
+        if (route != null && route.isCurrent) {
           if (route.animation?.status == AnimationStatus.reverse) {
             return;
           }
@@ -261,13 +426,7 @@ class _HistoryPageState extends State<HistoryPage> {
                             child: Text("取消".tl)),
                         fluent.FilledButton(
                             onPressed: () {
-                              appdata.history.clearHistory();
-                              setState(() {
-                                comics.clear();
-                                _currentPage = 1;
-                              });
-                              isModified = true;
-                              StateController.find(tag: "me_page_history").update();
+                              _clearHistory();
                               App.globalBack();
                             },
                             child: Text("清除".tl)),
@@ -281,16 +440,7 @@ class _HistoryPageState extends State<HistoryPage> {
                     ? fluent.FluentIcons.cancel
                     : fluent.FluentIcons.search),
                 label: Text(searchMode ? "取消搜索".tl : "搜索".tl),
-                onPressed: () {
-                  setState(() {
-                    searchMode = !searchMode;
-                    searchInit = true;
-                    _currentPage = 1;
-                    if (!searchMode) {
-                      keyword = "";
-                    }
-                  });
-                },
+                onPressed: () => _toggleSearch(),
               )
             ],
           );
@@ -306,7 +456,9 @@ class _HistoryPageState extends State<HistoryPage> {
                     placeholder: "搜索".tl,
                     onChanged: (s) {
                       setState(() {
-                        keyword = s.toLowerCase();
+                        keyword = s;
+                        _searchDirty = true;
+                        _currentPage = 1;
                       });
                     },
                   ),
@@ -316,7 +468,7 @@ class _HistoryPageState extends State<HistoryPage> {
         content: CustomScrollView(
           controller: _scrollController,
           slivers: [
-            if (appdata.settings[25] == "1")
+            if (showPagination)
               SliverToBoxAdapter(
                 child: _buildPaginationSection(
                   context,
@@ -324,8 +476,11 @@ class _HistoryPageState extends State<HistoryPage> {
                   maxPage: maxPage,
                 ),
               ),
-            buildComics(visibleComics),
-            if (appdata.settings[25] == "1")
+            if (visibleComics.isEmpty)
+              _buildEmptyState(context)
+            else
+              buildComics(visibleComics),
+            if (showPagination)
               SliverToBoxAdapter(
                 child: _buildPaginationSection(
                   context,
@@ -365,13 +520,7 @@ class _HistoryPageState extends State<HistoryPage> {
                         Button.filled(
                           color: context.colorScheme.error,
                           onPressed: () {
-                            appdata.history.clearHistory();
-                            setState(() {
-                              comics.clear();
-                              _currentPage = 1;
-                            });
-                            isModified = true;
-                            StateController.find(tag: "me_page_history").update();
+                            _clearHistory();
                             context.pop();
                           },
                           child: Text('清除'.tl),
@@ -401,37 +550,17 @@ class _HistoryPageState extends State<HistoryPage> {
                     ? GlassIconActionButton(
                         icon: Icons.search,
                         tooltip: "搜索".tl,
-                        onTap: () {
-                          setState(() {
-                            searchMode = !searchMode;
-                            searchInit = true;
-                            _currentPage = 1;
-                            if (!searchMode) {
-                              keyword = "";
-                              _searchController.clear();
-                            }
-                          });
-                        },
+                        onTap: () => _toggleSearch(),
                       )
                     : IconButton(
                         icon: const Icon(Icons.search),
-                        onPressed: () {
-                          setState(() {
-                            searchMode = !searchMode;
-                            searchInit = true;
-                            _currentPage = 1;
-                            if (!searchMode) {
-                              keyword = "";
-                              _searchController.clear();
-                            }
-                          });
-                        },
+                        onPressed: () => _toggleSearch(),
                       ),
               )
             ],
           ),
           if (searchMode) _buildSearchRelationHintBanner(context),
-          if (appdata.settings[25] == "1")
+          if (showPagination)
             SliverToBoxAdapter(
               child: _buildPaginationSection(
                 context,
@@ -439,8 +568,11 @@ class _HistoryPageState extends State<HistoryPage> {
                 maxPage: maxPage,
               ),
             ),
-          buildComics(visibleComics),
-          if (appdata.settings[25] == "1")
+          if (visibleComics.isEmpty)
+            _buildEmptyState(context)
+          else
+            buildComics(visibleComics),
+          if (showPagination)
             SliverToBoxAdapter(
               child: _buildPaginationSection(
                 context,
@@ -458,38 +590,10 @@ class _HistoryPageState extends State<HistoryPage> {
     );
   }
 
-  int _maxPageForCount(int count) {
-    if (count <= 0) {
-      return 1;
-    }
-    return ((count - 1) ~/ _pageSize) + 1;
-  }
-
-  int _clampPage(int page, int maxPage) {
-    if (page < 1) {
-      return 1;
-    }
-    if (page > maxPage) {
-      return maxPage;
-    }
-    return page;
-  }
-
-  List<History> _paginateComics(List<History> comics, int currentPage) {
-    final startIndex = (currentPage - 1) * _pageSize;
-    if (startIndex >= comics.length) {
-      return <History>[];
-    }
-    final endIndex = startIndex + _pageSize;
-    return comics.sublist(
-      startIndex,
-      endIndex > comics.length ? comics.length : endIndex,
-    );
-  }
-
   void _changePage(int page, int maxPage) {
-    final nextPage = _clampPage(page, maxPage);
-    if (nextPage == _currentPage) {
+    final currentPage = clampHistoryPage(_currentPage, maxPage);
+    final nextPage = clampHistoryPage(page, maxPage);
+    if (nextPage == currentPage) {
       return;
     }
     setState(() {
@@ -583,31 +687,55 @@ class _HistoryPageState extends State<HistoryPage> {
     ).paddingVertical(8).paddingHorizontal(16);
   }
 
+  Widget _buildEmptyState(BuildContext context) {
+    final searching = searchMode && keyword.trim().isNotEmpty;
+    final cs = Theme.of(context).colorScheme;
+    return SliverFillRemaining(
+      hasScrollBody: false,
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 48),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                searching ? Icons.search_off : Icons.history,
+                size: 44,
+                color: cs.onSurface.withValues(alpha: 0.45),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                searching ? "没有找到匹配的历史记录".tl : "暂无历史记录".tl,
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 6),
+              Text(
+                searching
+                    ? "试试减少关键词，或改用书名 / 作者 / 标签搜索".tl
+                    : "看过的漫画会自动显示在这里".tl,
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: cs.onSurface.withValues(alpha: 0.65),
+                    ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget buildComics(List<History> comics_) {
     return SliverGrid(
       delegate:
           SliverChildBuilderDelegate(childCount: comics_.length, (context, i) {
-        final isLocal = isLocalHistoryEntry(comics_[i]);
-        final cover = isLocal
-            ? (comics_[i].cover.isNotEmpty
-                ? comics_[i].cover
-                : resolveLocalComicCoverSync(comics_[i].target) ?? "")
-            : (comics_[i].cover != ""
-                ? comics_[i].cover
-                : getJmCoverUrl(comics_[i].target));
-        final comic = ComicItemBrief(
-          appdata.history.formatHistoryDisplayTitle(comics_[i]),
-          comics_[i].subtitle,
-          0,
-          cover,
-          comics_[i].target,
-          [],
-        );
+        final history = comics_[i];
+        final isLocal = isLocalHistoryEntry(history);
         if (isLocal) {
           return _LocalHistoryComicTile(
-            key: Key(comics_[i].target),
-            history: comics_[i],
-            onTap: () => toComicPageWithHistory(context, comics_[i]),
+            key: Key(history.target),
+            history: history,
+            onTap: () => toComicPageWithHistory(context, history),
             onLongTap: () {
               if (App.isFluent) {
                 fluent.showDialog(
@@ -622,13 +750,7 @@ class _HistoryPageState extends State<HistoryPage> {
                       ),
                       fluent.FilledButton(
                         onPressed: () {
-                          appdata.history.remove(comics_[i].target);
-                          setState(() {
-                            isModified = true;
-                            comics.removeWhere((element) =>
-                                element.target == comics_[i].target);
-                          });
-                          StateController.find(tag: "me_page_history").update();
+                          _removeHistory(history);
                           App.globalBack();
                         },
                         child: Text("删除".tl),
@@ -644,21 +766,26 @@ class _HistoryPageState extends State<HistoryPage> {
                 content: "要删除这条历史记录吗".tl,
                 btnColor: context.colorScheme.error,
                 onConfirm: () {
-                  appdata.history.remove(comics_[i].target);
-                  setState(() {
-                    isModified = true;
-                    comics.removeWhere((element) =>
-                        element.target == comics_[i].target);
-                  });
-                  StateController.find(tag: "me_page_history").update();
+                  _removeHistory(history);
                 },
               );
             },
           );
         }
+        final cover = history.cover != ""
+            ? history.cover
+            : getJmCoverUrl(history.target);
+        final comic = ComicItemBrief(
+          appdata.history.formatHistoryDisplayTitle(history),
+          history.subtitle,
+          0,
+          cover,
+          history.target,
+          [],
+        );
         return NormalComicTile(
-          key: Key(comics_[i].target),
-          sourceKey: isLocal ? null : comics_[i].type.comicSource?.key,
+          key: Key(history.target),
+          sourceKey: history.type.comicSource?.key,
           onLongTap: () {
             if (App.isFluent) {
               fluent.showDialog(
@@ -672,13 +799,7 @@ class _HistoryPageState extends State<HistoryPage> {
                         child: Text("取消".tl)),
                     fluent.FilledButton(
                         onPressed: () {
-                          appdata.history.remove(comics_[i].target);
-                          setState(() {
-                            isModified = true;
-                            comics.removeWhere((element) =>
-                                element.target == comics_[i].target);
-                          });
-                          StateController.find(tag: "me_page_history").update();
+                          _removeHistory(history);
                           App.globalBack();
                         },
                         child: Text("删除".tl)),
@@ -693,32 +814,26 @@ class _HistoryPageState extends State<HistoryPage> {
               content: "要删除这条历史记录吗".tl,
               btnColor: context.colorScheme.error,
               onConfirm: () {
-                appdata.history.remove(comics_[i].target);
-                setState(() {
-                  isModified = true;
-                  comics.removeWhere((element) =>
-                      element.target == comics_[i].target);
-                });
-                StateController.find(tag: "me_page_history").update();
+                _removeHistory(history);
               },
             );
           },
-          description_: timeToString(comics_[i].time),
-          coverPath: isLocal ? "" : comic.path,
+          description_: timeToString(history.time),
+          coverPath: comic.path,
           name: comic.title,
           subTitle_: comic.author,
-          badgeName: isLocal ? "本地".tl : comics_[i].type.name,
+          badgeName: history.type.name,
           headers: {
-            if (comics_[i].type == HistoryType.ehentai)
+            if (history.type == HistoryType.ehentai)
               "cookie": EhNetwork().cookiesStr,
-            if (comics_[i].type == HistoryType.ehentai ||
-                comics_[i].type == HistoryType.hitomi)
+            if (history.type == HistoryType.ehentai ||
+                history.type == HistoryType.hitomi)
               "User-Agent": webUA,
-            if (comics_[i].type == HistoryType.hitomi)
+            if (history.type == HistoryType.hitomi)
               "Referer": "https://hitomi.la/"
           },
           onTap: () {
-            toComicPageWithHistory(context, comics_[i]);
+            toComicPageWithHistory(context, history);
           },
         );
       }),

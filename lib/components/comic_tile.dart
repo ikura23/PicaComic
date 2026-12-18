@@ -239,7 +239,7 @@ abstract class ComicTile extends StatelessWidget {
           color: Theme.of(context).colorScheme.secondaryContainer,
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
-            color: context.colorScheme.outlineVariant.withOpacity(0.5),
+            color: context.colorScheme.outlineVariant.withValues(alpha: 0.5),
             width: 0.5,
           ),
         ),
@@ -256,6 +256,7 @@ abstract class ComicTile extends StatelessWidget {
 
       return InkWell(
           borderRadius: BorderRadius.circular(12),
+          enableFeedback: false,
           onTap: onTap_,
           onLongPress: enableLongPressed ? onLongTap_ : null,
           onSecondaryTapDown: onSecondaryTap_,
@@ -297,7 +298,7 @@ abstract class ComicTile extends StatelessWidget {
         color: context.colorScheme.secondaryContainer,
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
-          color: context.colorScheme.outlineVariant.withOpacity(0.5),
+          color: context.colorScheme.outlineVariant.withValues(alpha: 0.5),
           width: 0.5,
         ),
       ),
@@ -321,6 +322,7 @@ abstract class ComicTile extends StatelessWidget {
           onTap: onTap_,
           onLongPress: enableLongPressed ? onLongTap_ : null,
           onSecondaryTapDown: onSecondaryTap_,
+          enableFeedback: false,
           borderRadius: BorderRadius.circular(8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -459,7 +461,7 @@ class _ComicDescription extends StatelessWidget {
                       margin: EdgeInsets.zero,
                       color: colors["分类".tl.hashCode.abs() % colors.length]
                           .shade100
-                          .withOpacity(0.6),
+                          .withValues(alpha: 0.6),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       elevation: 0,
                       child: Padding(
@@ -542,7 +544,7 @@ class _ComicDescription extends StatelessWidget {
                       margin: EdgeInsets.zero,
                       color: colors["标签".tl.hashCode.abs() % colors.length]
                           .shade100
-                          .withOpacity(0.6),
+                          .withValues(alpha: 0.6),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                       elevation: 0,
                       child: Padding(
@@ -697,7 +699,7 @@ Widget _buildHistoryMarkBadge(History history) {
     borderRadius: BorderRadius.circular(3),
     child: Container(
       height: 16,
-      color: Colors.blue.withOpacity(0.9),
+      color: Colors.blue.withValues(alpha: 0.9),
       constraints: const BoxConstraints(minWidth: 16),
       padding: const EdgeInsets.symmetric(horizontal: 2),
       child: CustomPaint(
@@ -1384,7 +1386,7 @@ class _BlockingPaneState extends State<_BlockingPane> {
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(16),
-          color: context.colorScheme.primaryContainer.withOpacity(0.4),
+          color: context.colorScheme.primaryContainer.withValues(alpha: 0.4),
         ),
         child: Text(text),
       );

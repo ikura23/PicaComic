@@ -27,6 +27,12 @@ import androidx.glance.appwidget.GlanceAppWidgetManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
 
 class MainActivity: FlutterFragmentActivity() {
@@ -34,6 +40,8 @@ class MainActivity: FlutterFragmentActivity() {
     var listening = false
     private var pendingDirectoryResult: MethodChannel.Result? = null
     private var pendingStorageAccessResult: MethodChannel.Result? = null
+    private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val widgetUpdates = Mutex()
     private var widgetChannel: MethodChannel? = null
     private var pendingWidgetAction: String? = null
     private var migrationChannel: MethodChannel? = null
@@ -41,6 +49,10 @@ class MainActivity: FlutterFragmentActivity() {
     private var animatedTextureManager: AnimatedTextureManager? = null
     // 当前屏幕刷新率策略："auto"（同分辨率下取最高刷新率）或 "60"（锁定最接近 60Hz 的模式）
     private var refreshRatePolicy: String = REFRESH_POLICY_AUTO
+    // 最近一次已写入窗口的刷新率目标，用于跳过无意义的重复设置
+    private var refreshRateApplied = false
+    private var appliedDisplayModeId = -1
+    private var appliedRefreshRate = 0f
 
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -60,6 +72,7 @@ class MainActivity: FlutterFragmentActivity() {
                 }
                 override fun onCancel(arguments: Any?) {
                     listening = false
+                    volumeListen = VolumeListen()
                 }
         })
         //拦截或解除屏幕截图（支持热切换，无需重启 App）
@@ -104,8 +117,9 @@ class MainActivity: FlutterFragmentActivity() {
                 when (call.method) {
                     "setRefreshRateMode" -> {
                         val mode = normalizeRefreshPolicy(call.argument<String>("mode"))
+                        val changed = mode != refreshRatePolicy
                         refreshRatePolicy = mode
-                        val applied = applyRefreshRatePolicy()
+                        val applied = applyRefreshRatePolicy(force = changed)
                         result.success(applied)
                     }
                     "getRefreshRateInfo" -> result.success(collectRefreshRateInfo())
@@ -213,11 +227,26 @@ class MainActivity: FlutterFragmentActivity() {
                 when (call.method) {
                     "updateHistorySnapshot" -> {
                         val snapshot = call.argument<String>("snapshot")
-                        if (snapshot != null) {
-                            WidgetDataStore.saveSnapshot(applicationContext, snapshot)
-                            refreshWidget()
+                        if (snapshot == null) {
+                            result.success(null)
+                        } else {
+                            widgetScope.launch {
+                                try {
+                                    // Serialize saves in arrival order without blocking the UI.
+                                    widgetUpdates.withLock {
+                                        withContext(Dispatchers.IO) {
+                                            WidgetDataStore.saveSnapshot(applicationContext, snapshot)
+                                            refreshWidget()
+                                        }
+                                    }
+                                    result.success(null)
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (error: Exception) {
+                                    result.error("widget_refresh", "桌面书架刷新失败", null)
+                                }
+                            }
                         }
-                        result.success(null)
                     }
                     "getInitialWidgetAction" -> {
                         val action = pendingWidgetAction
@@ -256,6 +285,15 @@ class MainActivity: FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        listening = false
+        volumeListen = VolumeListen()
+        widgetScope.cancel()
+        widgetChannel?.setMethodCallHandler(null)
+        migrationChannel?.setMethodCallHandler(null)
+        pendingDirectoryResult?.success(null)
+        pendingDirectoryResult = null
+        pendingStorageAccessResult?.success(false)
+        pendingStorageAccessResult = null
         animatedTextureManager?.disposeAll()
         animatedTextureManager = null
         super.onDestroy()
@@ -271,6 +309,12 @@ class MainActivity: FlutterFragmentActivity() {
         super.onResume()
         // 回到前台时重新同步当前刷新率策略（部分 ROM 会在切后台后重置窗口属性）
         applyRefreshRatePolicy()
+    }
+
+    override fun onPause() {
+        // 进入后台后窗口属性可能被系统重置，回前台时必须重新核对并恢复
+        refreshRateApplied = false
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -310,8 +354,9 @@ class MainActivity: FlutterFragmentActivity() {
      * - 只在与当前模式物理分辨率相同的模式中挑选，绝不切换分辨率；
      * - "auto" 取同分辨率下刷新率最高的模式；
      * - "60" 取同分辨率下最接近 60Hz 的模式，并写入 preferredRefreshRate = 60f。
+     * - 目标与窗口现有设置一致时直接跳过，避免 onResume/焦点/设置同步重复改窗口属性。
      */
-    private fun applyRefreshRatePolicy(): Boolean {
+    private fun applyRefreshRatePolicy(force: Boolean = false): Boolean {
         return try {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
             val display = currentDisplay() ?: return false
@@ -325,19 +370,47 @@ class MainActivity: FlutterFragmentActivity() {
                 it.physicalWidth == width && it.physicalHeight == height
             }
             if (sameResolution.isEmpty()) return false
-            val target = if (refreshRatePolicy == REFRESH_POLICY_60) {
-                sameResolution.minByOrNull { abs(it.refreshRate - 60f) }
+            val locking60 = refreshRatePolicy == REFRESH_POLICY_60
+            val target = if (locking60) {
+                // 优先 58~62Hz（兼容 59.94Hz 等 NTSC 档位），无 60Hz 档再取最接近值
+                sameResolution
+                    .filter { it.refreshRate in 58f..62f }
+                    .minByOrNull { abs(it.refreshRate - 60f) }
+                    ?: sameResolution.minByOrNull { abs(it.refreshRate - 60f) }
             } else {
                 sameResolution.maxByOrNull { it.refreshRate }
             } ?: return false
-            val attrs = window.attributes
-            attrs.preferredDisplayModeId = target.modeId
-            attrs.preferredRefreshRate = if (refreshRatePolicy == REFRESH_POLICY_60) {
+            val targetRate = if (locking60 && target.refreshRate in 58f..62f) {
                 60f
             } else {
                 target.refreshRate
             }
+            // 仅 60Hz 的老设备/场景下 auto 保持系统默认，不做无意义改写
+            if (!locking60 && target.refreshRate <= 60.01f) {
+                refreshRateApplied = true
+                appliedDisplayModeId = target.modeId
+                appliedRefreshRate = targetRate
+                return true
+            }
+            val attrs = window.attributes
+            val samePreference =
+                attrs.preferredDisplayModeId == target.modeId &&
+                    abs(attrs.preferredRefreshRate - targetRate) < 0.01f
+            if (
+                !force &&
+                refreshRateApplied &&
+                samePreference &&
+                appliedDisplayModeId == target.modeId &&
+                abs(appliedRefreshRate - targetRate) < 0.01f
+            ) {
+                return true
+            }
+            attrs.preferredDisplayModeId = target.modeId
+            attrs.preferredRefreshRate = targetRate
             window.attributes = attrs
+            refreshRateApplied = true
+            appliedDisplayModeId = target.modeId
+            appliedRefreshRate = targetRate
             true
         } catch (error: Throwable) {
             Log.w(TAG, "applyRefreshRatePolicy failed", error)
@@ -517,13 +590,11 @@ class MainActivity: FlutterFragmentActivity() {
         }
     }
 
-    private fun refreshWidget() {
-        CoroutineScope(Dispatchers.IO).launch {
-            val manager = GlanceAppWidgetManager(applicationContext)
-            val widget = HistoryWidget()
-            manager.getGlanceIds(HistoryWidget::class.java).forEach { glanceId ->
-                widget.update(applicationContext, glanceId)
-            }
+    private suspend fun refreshWidget() {
+        val manager = GlanceAppWidgetManager(applicationContext)
+        val widget = HistoryWidget()
+        manager.getGlanceIds(HistoryWidget::class.java).forEach { glanceId ->
+            widget.update(applicationContext, glanceId)
         }
     }
 

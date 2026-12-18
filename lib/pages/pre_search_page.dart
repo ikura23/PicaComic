@@ -13,6 +13,7 @@ import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:pica_comic/foundation/pair.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/search_result_page.dart';
+import 'package:pica_comic/pages/search/search_suggestion_tile.dart';
 import 'package:pica_comic/pages/settings/settings_page.dart';
 import 'package:pica_comic/pages/aggregated_search_page.dart';
 import 'package:pica_comic/utils/app_links.dart';
@@ -282,6 +283,7 @@ class PreSearchController extends StateController {
   }
 
   void updateOptions() {
+    options = [];
     for (var source in ComicSource.sources) {
       if (source.key == target &&
           source.searchPageData?.searchOptions != null) {
@@ -323,13 +325,26 @@ class PreSearchController extends StateController {
   }
   }
 
-class PreSearchPage extends StatelessWidget {
-  PreSearchPage({String initialValue = "", super.key})
-      : controller = TextEditingController(text: initialValue);
+class PreSearchPage extends StatefulWidget {
+  const PreSearchPage({this.initialValue = '', super.key});
+  final String initialValue;
 
-  final TextEditingController controller;
+  @override
+  State<PreSearchPage> createState() => _PreSearchPageState();
+}
 
+class _PreSearchPageState extends State<PreSearchPage> {
+  late final TextEditingController controller =
+      TextEditingController(text: widget.initialValue);
   final searchController = StateController.put(PreSearchController());
+
+  @override
+  void dispose() {
+    searchController.dispose();
+    controller.dispose();
+    _focusNode.dispose();
+    super.dispose();
+  }
 
   Iterable<ComicSource> get comicSources =>
       ComicSource.sources.where((element) => element.searchPageData != null);
@@ -374,7 +389,8 @@ class PreSearchPage extends StatelessWidget {
 
   void findSuggestions() {
     if (comicSources.isEmpty) return;
-    var text = controller.text.split(" ").last;
+    final input = controller.text;
+    final text = input.substring(input.lastIndexOf(' ') + 1);
     var suggestions = searchController.suggestions;
 
     suggestions.clear();
@@ -404,47 +420,13 @@ class PreSearchPage extends StatelessWidget {
 
     if (!searchController.searchPageData.enableTagsSuggestions) return;
 
-    bool check(String text, String key, String value) {
-      if (text.removeAllBlank == "") {
-        return false;
-      }
-      if (key.length >= text.length && key.substring(0, text.length) == text ||
-          (key.contains(" ") &&
-              key.split(" ").last.length >= text.length &&
-              key.split(" ").last.substring(0, text.length) == text)) {
-        return true;
-      } else if (value.length >= text.length && value.contains(text)) {
-        return true;
-      }
-      return false;
-    }
-
-    void find(Map<String, String> map, TranslationType type) {
-      for (var element in map.entries) {
-        if (suggestions.length > 200) {
-          break;
-        }
-        if (check(text, element.key, element.value)) {
-          suggestions.add(Pair(element.key, type));
-        }
-      }
-    }
-
-    find(TagsTranslation.femaleTags, TranslationType.female);
-    find(TagsTranslation.maleTags, TranslationType.male);
-    find(TagsTranslation.parodyTags, TranslationType.parody);
-    find(TagsTranslation.characterTranslations, TranslationType.character);
-    find(TagsTranslation.otherTags, TranslationType.other);
-    find(TagsTranslation.mixedTags, TranslationType.mixed);
-    find(TagsTranslation.languageTranslations, TranslationType.language);
-    find(TagsTranslation.artistTags, TranslationType.artist);
-    find(TagsTranslation.groupTags, TranslationType.group);
-    find(TagsTranslation.cosplayerTags, TranslationType.cosplayer);
+    appendTagSuggestions(text, suggestions);
   }
 
   /// 一键粘贴：读取剪贴板并按防和谐规则清洗后写入输入框。
   Future<void> handlePaste() async {
     final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
     final rawText = data?.text;
     if (rawText == null || rawText.trim().isEmpty) {
       showToast(message: "剪贴板为空".tl);
@@ -554,6 +536,7 @@ class PreSearchPage extends StatelessWidget {
       );
     }
     return Scaffold(
+      resizeToAvoidBottomInset: true,
       floatingActionButton: enableLiquidGlassUi
           ? GlassIconActionButton(
               icon: Icons.search,
@@ -704,27 +687,12 @@ class PreSearchPage extends StatelessWidget {
   }
 
   Widget buildSuggestions(BuildContext context) {
-    bool check(String text, String key, String value) {
-      if (text.removeAllBlank == "") {
-        return false;
-      }
-      if (key.length >= text.length && key.substring(0, text.length) == text ||
-          (key.contains(" ") &&
-              key.split(" ").last.length >= text.length &&
-              key.split(" ").last.substring(0, text.length) == text)) {
-        return true;
-      } else if (value.length >= text.length && value.contains(text)) {
-        return true;
-      }
-      return false;
-    }
-
     return StateBuilder<PreSearchController>(
       builder: (logic) {
         void onSelected(String text, TranslationType? type) {
           var words = controller.text.split(" ");
           if (words.length >= 2 &&
-              check("${words[words.length - 2]} ${words[words.length - 1]}",
+              matchesTag("${words[words.length - 2]} ${words[words.length - 1]}",
                   text, text.translateTagsToCN)) {
             controller.text = controller.text.replaceLast(
                 "${words[words.length - 2]} ${words[words.length - 1]}", "");
@@ -759,7 +727,6 @@ class PreSearchPage extends StatelessWidget {
         if (controller.text.removeAllBlank.isEmpty) {
           widget = buildMainView(context, logic);
         } else {
-          bool showMethod = MediaQuery.of(context).size.width < 600;
           bool showTranslation = App.locale.languageCode == "zh";
           Widget buildItem(Pair<String, TranslationType> value) {
             if (value.left == "**URL**") {
@@ -829,75 +796,24 @@ class PreSearchPage extends StatelessWidget {
               );
             }
 
-            var subTitle = TagsTranslation.translationTagWithNamespace(
-                value.left, value.right.name);
-            return ListTile(
-              title: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(value.left),
-                  if (!showMethod)
-                    const SizedBox(
-                      width: 12,
-                    ),
-                  if (!showMethod && showTranslation)
-                    Text(
-                      subTitle,
-                      style: TextStyle(
-                          fontSize: 14,
-                          color: Theme.of(context).colorScheme.outline),
-                    )
-                ],
-              ),
-              subtitle: (showMethod && showTranslation) ? Text(subTitle) : null,
-              trailing: Text(
-                value.right.name,
-                style: const TextStyle(fontSize: 13),
-              ),
+            return SearchSuggestionTile(
+              tag: value.left,
+              type: value.right,
+              showTranslation: showTranslation,
               onTap: () => onSelected(value.left, value.right),
             );
           }
 
-          widget = Column(
-            children: [
-              SizedBox(
-                height: 32,
-                child: Row(
-                  children: [
-                    const SizedBox(
-                      width: 32,
-                    ),
-                    Text("建议".tl),
-                    const Spacer(),
-                    InkWell(
-                      borderRadius: BorderRadius.circular(14),
-                      onTap: () {
-                        searchController.suggestions.clear();
-                        logic.update([100]);
-                      },
-                      child: const Padding(
-                        padding: EdgeInsets.all(4),
-                        child: Icon(
-                          Icons.close,
-                          size: 20,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(
-                      width: 36,
-                    ),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: ListView.builder(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  itemCount: searchController.suggestions.length,
-                  itemBuilder: (context, index) =>
-                      buildItem(searchController.suggestions[index]),
-                ),
-              )
-            ],
+          widget = SearchSuggestionList(
+            headerLabel: "建议".tl,
+            reserveBottomForFab: !App.isFluent,
+            onClose: () {
+              searchController.suggestions.clear();
+              logic.update([100]);
+            },
+            itemCount: searchController.suggestions.length,
+            itemBuilder: (context, index) =>
+                buildItem(searchController.suggestions[index]),
           );
         }
         return widget;

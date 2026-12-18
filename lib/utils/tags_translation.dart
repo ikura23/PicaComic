@@ -11,6 +11,7 @@
 // https://github.com/EhTagTranslation/Database/tree/master/database
 
 import 'dart:convert';
+import 'package:pica_comic/foundation/pair.dart';
 import 'package:flutter/services.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/utils/extensions.dart';
@@ -208,6 +209,37 @@ extension TagsTranslation on String {
 }
 
 extension MapExtensions<S, T> on Map<S, T> {}
+
+/// Match the start of a tag, the last word, or part of its translation.
+bool matchesTag(String text, String key, String translation) {
+  if (text.isEmpty) return false;
+  if (key.startsWith(text) || translation.contains(text)) return true;
+  final space = key.lastIndexOf(' ');
+  return space >= 0 && key.startsWith(text, space + 1);
+}
+
+void appendTagSuggestions(String text, List<Pair<String, TranslationType>> result,
+    {int limit = 200}) {
+  if (text.trim().isEmpty || result.length >= limit) return;
+  for (final (tags, type) in [
+    (TagsTranslation.femaleTags, TranslationType.female),
+    (TagsTranslation.maleTags, TranslationType.male),
+    (TagsTranslation.parodyTags, TranslationType.parody),
+    (TagsTranslation.characterTranslations, TranslationType.character),
+    (TagsTranslation.otherTags, TranslationType.other),
+    (TagsTranslation.mixedTags, TranslationType.mixed),
+    (TagsTranslation.languageTranslations, TranslationType.language),
+    (TagsTranslation.artistTags, TranslationType.artist),
+    (TagsTranslation.groupTags, TranslationType.group),
+    (TagsTranslation.cosplayerTags, TranslationType.cosplayer),
+  ]) {
+    for (final entry in tags.entries) {
+      if (!matchesTag(text, entry.key, entry.value)) continue;
+      result.add(Pair(entry.key, type));
+      if (result.length >= limit) return;
+    }
+  }
+}
 
 enum TranslationType {
   female,

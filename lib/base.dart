@@ -141,7 +141,7 @@ class Appdata {
     "0", //78 已下载的eh漫画优先显示副标题
     "6", //79 下载并行
     "1", //80 启动时检查自定义漫画源的更新
-    "0", //81 使用深色背景
+    "1", //81 使用深色背景
     "000000", //82 内置漫画源启用状态,
     "1", //83 完全隐藏屏蔽的作品
     "0", //84 纯黑色模式
@@ -266,7 +266,7 @@ class Appdata {
     saveData();
   }
 
-  void writeFavoriteTags() async {
+  Future<void> writeFavoriteTags() async {
     if (Platform.isAndroid) {
       try {
         var externalDirectory = await getExternalStorageDirectory();
@@ -287,7 +287,7 @@ class Appdata {
     }
   }
 
-  void readFavoriteTags() async {
+  Future<void> readFavoriteTags() async {
     if (Platform.isAndroid) {
       try {
         var externalDirectory = await getExternalStorageDirectory();
@@ -297,13 +297,13 @@ class Appdata {
             var data = (await file.readAsString()).split('\n');
             favoriteTags = data.toSet();
           } else {
-            writeFavoriteTags();
+            await writeFavoriteTags();
           }
         }
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readFavoriteTags",
             "Failed to read favorite tags: $e");
-        writeFavoriteTags();
+        await writeFavoriteTags();
       }
     } else {
       var s = await SharedPreferences.getInstance();
@@ -543,7 +543,7 @@ class Appdata {
               implicitData[i] = data[i];
             }
           } else {
-            writeImplicitData();
+            await writeImplicitData();
           }
         }
       } catch (e) {
@@ -578,7 +578,7 @@ class Appdata {
     }
   }
 
-  void writeBlockingKeyword() async {
+  Future<void> writeBlockingKeyword() async {
     if (Platform.isAndroid) {
       try {
         var externalDirectory = await getExternalStorageDirectory();
@@ -599,7 +599,7 @@ class Appdata {
     }
   }
 
-  void readBlockingKeyword() async {
+  Future<void> readBlockingKeyword() async {
     if (Platform.isAndroid) {
       try {
         var externalDirectory = await getExternalStorageDirectory();
@@ -612,13 +612,13 @@ class Appdata {
             }
             blockingKeyword = data;
           } else {
-            writeBlockingKeyword();
+            await writeBlockingKeyword();
           }
         }
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readBlockingKeyword",
             "Failed to read blocking keyword: $e");
-        writeBlockingKeyword();
+        await writeBlockingKeyword();
       }
     } else {
       var s = await SharedPreferences.getInstance();
@@ -626,7 +626,7 @@ class Appdata {
     }
   }
 
-  void writeJmBlockingKeyword() async {
+  Future<void> writeJmBlockingKeyword() async {
     if (Platform.isAndroid) {
       try {
         var externalDirectory = await getExternalStorageDirectory();
@@ -647,7 +647,7 @@ class Appdata {
     }
   }
 
-  void readJmBlockingKeyword() async {
+  Future<void> readJmBlockingKeyword() async {
     if (Platform.isAndroid) {
       try {
         var externalDirectory = await getExternalStorageDirectory();
@@ -660,13 +660,13 @@ class Appdata {
             }
             jmBlockingKeyword = data;
           } else {
-            writeJmBlockingKeyword();
+            await writeJmBlockingKeyword();
           }
         }
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readJmBlockingKeyword",
             "Failed to read jm blocking keyword: $e");
-        writeJmBlockingKeyword();
+        await writeJmBlockingKeyword();
       }
     } else {
       var s = await SharedPreferences.getInstance();
@@ -674,7 +674,7 @@ class Appdata {
     }
   }
 
-  void writeBlockedCommentWords() async {
+  Future<void> writeBlockedCommentWords() async {
     if (Platform.isAndroid) {
       try {
         var externalDirectory = await getExternalStorageDirectory();
@@ -695,7 +695,7 @@ class Appdata {
     }
   }
 
-  void readBlockedCommentWords() async {
+  Future<void> readBlockedCommentWords() async {
     if (Platform.isAndroid) {
       try {
         var externalDirectory = await getExternalStorageDirectory();
@@ -708,13 +708,13 @@ class Appdata {
             }
             blockedCommentWords = data;
           } else {
-            writeBlockedCommentWords();
+            await writeBlockedCommentWords();
           }
         }
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readBlockedCommentWords",
             "Failed to read blocked comment words: $e");
-        writeBlockedCommentWords();
+        await writeBlockedCommentWords();
       }
     } else {
       var s = await SharedPreferences.getInstance();
@@ -894,15 +894,15 @@ class Appdata {
     try {
       await readSettings();
 
-      readFavoriteTags();
+      await readFavoriteTags();
 
       await readSearchHistory();
 
-      readBlockingKeyword();
+      await readBlockingKeyword();
 
-      readJmBlockingKeyword();
+      await readJmBlockingKeyword();
 
-      readBlockedCommentWords();
+      await readBlockedCommentWords();
 
       if (!App.isAndroid) {
         var s = await SharedPreferences.getInstance();
@@ -923,7 +923,7 @@ class Appdata {
       }
 
       try {
-        readComicSpecificSettings();
+        await readComicSpecificSettings();
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readData",
             "Failed to read comic specific settings: $e");
@@ -1007,7 +1007,13 @@ class Appdata {
 
   Future<bool> readDataFromJson(Map<String, dynamic> json, {bool keepSyncConfig = false}) async {
     try {
-      var newSettings = List<String>.from(json["settings"]);
+      final newSettings = List<String>.from(json["settings"]);
+      // Older backups may contain only settings. Parse before changing live data.
+      final newFirstUse = List<String>.from(json["firstUse"] ?? const []);
+      final incomingComics = json['comicSpecificSettings'];
+      if (incomingComics is Map && incomingComics.values.any((v) => v is! Map)) {
+        throw const FormatException('单本漫画设置格式不正确');
+      }
       var downloadPath = settings[22];
       var authRequired = settings[13];
       final syncConfig = settings[45];
@@ -1032,7 +1038,6 @@ class Appdata {
       settings[22] = downloadPath;
       settings[13] = authRequired;
       if (keepSyncConfig) settings[45] = syncConfig;
-      var newFirstUse = List<String>.from(json["firstUse"]);
       for (var i = 0; i < firstUse.length && i < newFirstUse.length; i++) {
         firstUse[i] = newFirstUse[i];
       }
@@ -1093,17 +1098,16 @@ class Appdata {
       }
       await writeData(false);
       // 修复 Android 端导入后屏蔽关键词与收藏标签未落盘的 Bug
-      writeBlockingKeyword();
-      writeFavoriteTags();
-      writeJmBlockingKeyword();
-      writeBlockedCommentWords();
+      await writeBlockingKeyword();
+      await writeFavoriteTags();
+      await writeJmBlockingKeyword();
+      await writeBlockedCommentWords();
       await writeSearchHistory();
-      _saveComicSpecificSettings();
+      await _saveComicSpecificSettings();
       return true;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Appdata.readDataFromJson",
           "error reading appdata$e\n$s");
-      readData();
       return false;
     }
   }
@@ -1236,7 +1240,7 @@ class Appdata {
     }
   }
 
-  void _saveComicSpecificSettings() async {
+  Future<void> _saveComicSpecificSettings() async {
     var file = File("${App.dataPath}/comic_specific_settings.json");
     await file.writeAsString(jsonEncode(_comicSpecificSettings));
   }

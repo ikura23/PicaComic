@@ -35,6 +35,7 @@ Future<void> newFolder() async {
                 child: Text("从文件导入".tl),
                 onPressed: () async {
                   var data = await getDataFromUserSelectedFile(["json"]);
+                  if (!context.mounted) return;
                   if (data == null) return;
                   try {
                     var (err, msg) = LocalFavoritesManager().loadFolderData(data);
@@ -134,9 +135,9 @@ void addFavorite(List<BaseComic> comics, String sourceKey) {
                         target: comic.id,
                         name: comic.title,
                         coverPath: comic.cover,
-                        author: comic.subTitle ?? '',
+                        author: comic.subTitle,
                         type: FavoriteType(sourceKey.hashCode),
-                        tags: comic.tags ?? [],
+                        tags: comic.tags,
                       ),
                     );
                   }
@@ -326,10 +327,7 @@ Future<void> sortFolders({VoidCallback? onReorder}) async {
             height: 400,
             child: ReorderableListView.builder(
               padding: EdgeInsets.zero,
-              onReorder: (oldIndex, newIndex) {
-                if (oldIndex < newIndex) {
-                  newIndex--;
-                }
+              onReorderItem: (oldIndex, newIndex) {
                 setState(() {
                   var item = folders.removeAt(oldIndex);
                   folders.insert(newIndex, item);
@@ -422,12 +420,10 @@ Future<void> importNetworkFolder(
     );
   }
   
-  bool isOldToNewSort = false; // Default, can be customized per source
   var current = 0;
   int receivedComics = 0;
   int requestCount = 0;
   var isFinished = false;
-  int maxPage = 1;
   List<FavoriteItem> comics = [];
   String? next;
   
@@ -450,8 +446,8 @@ Future<void> importNetworkFolder(
                 name: c.title,
                 coverPath: c.cover,
                 type: FavoriteType(comicSource.key.hashCode),
-                author: c.subTitle ?? '',
-                tags: c.tags ?? [],
+                author: c.subTitle,
+                tags: c.tags,
               ));
             }
           }

@@ -162,6 +162,13 @@ class _AiTranslationSettingsPageState extends State<AiTranslationSettingsPage> {
           actionTitle: '帮助'.tl,
           callback: _showTranslationHelp,
         ),
+        if (widget.comicId == null)
+          _TranslationCallbackSetting(
+            title: '翻译库'.tl,
+            subtitle: '管理译文、导入或导出翻译工程'.tl,
+            actionTitle: '打开'.tl,
+            callback: () => _open(const TranslatedComicsPage()),
+          ),
         if (widget.comicId != null && widget.comicSource != null)
           ListTile(
             title: Text('阅读时翻译页面'.tl),

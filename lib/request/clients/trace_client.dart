@@ -1,6 +1,5 @@
 import 'package:dio/dio.dart';
 import 'package:pica_comic/request/core/dio_factory.dart';
-import 'package:pica_comic/utils/extensions.dart';
 
 import '../../utils/translations.dart';
 

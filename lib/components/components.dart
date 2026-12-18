@@ -16,7 +16,6 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
-import 'package:pica_comic/foundation/def.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/image_loader/cached_image.dart';
@@ -44,7 +43,6 @@ import 'package:pica_comic/utils/tags_translation.dart';
 import 'package:pica_comic/utils/translations.dart';
 import 'package:pica_comic/utils/status_bar_tap.dart';
 import '../base.dart';
-import '../bean/dialog/dialog_helper.dart';
 import '../foundation/ui_mode.dart';
 import '../pages/favorites/network_to_local.dart';
 

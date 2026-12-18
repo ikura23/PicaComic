@@ -69,7 +69,7 @@ class _FollowUpdatesWidgetState
         child: InkWell(
           borderRadius: BorderRadius.circular(8),
           onTap: () {
-            context.to(() => FollowUpdatesPage());
+            context.to(() => const FollowUpdatesPage());
           },
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -173,7 +173,7 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
             buildNotConfigured(context)
           else
             buildConfigured(context),
-          SliverPadding(padding: const EdgeInsets.only(top: 8)),
+          const SliverPadding(padding: EdgeInsets.only(top: 8)),
           buildUpdatedComics(),
           buildAllComics(),
         ],
@@ -196,7 +196,7 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             ListTile(
-              leading: Icon(Icons.info_outline),
+              leading: const Icon(Icons.info_outline),
               title: Text("未配置".tl),
             ),
             Text(
@@ -230,7 +230,7 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             ListTile(
-              leading: Icon(Icons.stars_outlined),
+              leading: const Icon(Icons.stars_outlined),
               title: Text(folder!),
             ),
             Text(
@@ -280,7 +280,7 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
             ),
             child: Row(
               children: [
-                Icon(Icons.update),
+                const Icon(Icons.update),
                 const SizedBox(width: 8),
                 Text(
                   "更新".tl,
@@ -289,7 +289,7 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
                 const Spacer(),
                 if (updatedComics.isNotEmpty)
                   IconButton(
-                    icon: Icon(Icons.clear_all),
+                    icon: const Icon(Icons.clear_all),
                     onPressed: () {
                       showConfirmDialog(
                         context: App.globalContext!,
@@ -368,7 +368,7 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
             ),
             child: Row(
               children: [
-                Icon(Icons.list),
+                const Icon(Icons.list),
                 const SizedBox(width: 8),
                 Text(
                   "全部漫画".tl,
@@ -487,7 +487,7 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
           loadingController.close();
           return;
         }
-        loadingController.setProgress(progress.current / progress.total);
+        loadingController.setProgress(progress.fraction);
 
       }
 
@@ -526,7 +526,7 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
         loadingController.close();
         return;
       }
-      loadingController.setProgress(progress.current / progress.total);
+      loadingController.setProgress(progress.fraction);
       updated = progress.updated;
     }
 

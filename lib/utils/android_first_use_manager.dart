@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/foundation/log.dart';
-import 'package:pica_comic/base.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Android平台的firstUse管理器

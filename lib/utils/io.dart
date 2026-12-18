@@ -6,7 +6,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 import 'package:flutter_saf/flutter_saf.dart';
 import 'package:pica_comic/utils/extensions.dart';
-import 'package:pica_comic/utils/ext.dart';
 import 'package:path/path.dart' as p;
 import 'package:file_selector/file_selector.dart' as file_selector;
 //import 'package:file_picker_ohos/file_picker_ohos.dart' as fp;
@@ -165,19 +164,18 @@ String sanitizeFileName(String fileName, {String? dir, int? maxLength}) {
 
 /// Copy the **contents** of the source directory to the destination directory.
 Future<void> copyDirectory(Directory source, Directory destination) async {
-  List<FileSystemEntity> contents = source.listSync();
+  final contents = source.listSync(followLinks: false);
   for (FileSystemEntity content in contents) {
     String newPath = FilePath.join(destination.path, content.name);
 
     if (content is File) {
       var resultFile = File(newPath);
       resultFile.createSync();
-      var data = content.readAsBytesSync();
-      resultFile.writeAsBytesSync(data);
+      await content.openRead().pipe(resultFile.openWrite());
     } else if (content is Directory) {
       Directory newDirectory = Directory(newPath);
       newDirectory.createSync();
-      copyDirectory(content.absolute, newDirectory.absolute);
+      await copyDirectory(content.absolute, newDirectory.absolute);
     }
   }
 }

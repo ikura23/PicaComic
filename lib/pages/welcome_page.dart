@@ -1,7 +1,5 @@
-import 'dart:convert';
 import 'dart:io';
 //import 'package:file_picker_ohos/file_picker_ohos.dart';
-import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,8 +12,7 @@ import 'package:pica_comic/pages/main_page.dart';
 import 'package:pica_comic/utils/native_migration_bridge.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
-import 'package:pica_comic/network/app_dio.dart';
-import 'package:pica_comic/network/update.dart';
+import 'package:pica_comic/network/source_catalog.dart';
 import 'package:pica_comic/utils/extensions.dart';
 import 'package:pica_comic/utils/translations.dart';
 import '../utils/font_manager.dart';
@@ -783,37 +780,31 @@ class _ComicsDisplaySettingsState extends State<_ComicsDisplaySettings>
     with _WelcomePageComponents {
   @override
   Widget build(BuildContext context) {
-    return buildView(
-      children: [
-        buildTitle("漫画列表显示方式".tl),
-        RadioListTile<int>(
-            title: Text("连续模式".tl),
-            value: 0,
-            groupValue: appdata.appSettings.comicsListDisplayType,
-            onChanged: (s) {
-              setState(() {
-                appdata.appSettings.comicsListDisplayType = s!;
-              });
-              appdata.updateSettings();
-            }),
-        Text("滑动到底部时自动加载下一页并追加到页面末尾".tl).paddingHorizontal(16),
-        const SizedBox(
-          height: 16,
-        ),
-        RadioListTile<int>(
-            title: Text("分页模式".tl),
-            value: 1,
-            groupValue: appdata.appSettings.comicsListDisplayType,
-            onChanged: (s) {
-              setState(() {
-                appdata.appSettings.comicsListDisplayType = s!;
-              });
-              appdata.updateSettings();
-            }),
-        Text("需要手动切换页面".tl).paddingHorizontal(16),
-        const Spacer(),
-        buildBottom(context, 4)
-      ],
+    return RadioGroup<int>(
+      groupValue: appdata.appSettings.comicsListDisplayType,
+      onChanged: (value) {
+        if (value == null) return;
+        setState(() => appdata.appSettings.comicsListDisplayType = value);
+        appdata.updateSettings();
+      },
+      child: buildView(
+        children: [
+          buildTitle("漫画列表显示方式".tl),
+          RadioListTile<int>(
+              title: Text("连续模式".tl),
+              value: 0),
+          Text("滑动到底部时自动加载下一页并追加到页面末尾".tl).paddingHorizontal(16),
+          const SizedBox(
+            height: 16,
+          ),
+          RadioListTile<int>(
+              title: Text("分页模式".tl),
+              value: 1),
+          Text("需要手动切换页面".tl).paddingHorizontal(16),
+          const Spacer(),
+          buildBottom(context, 4)
+        ],
+      ),
     );
   }
 }
@@ -857,35 +848,16 @@ class _ComicSourceState extends State<_ComicSource>
       allowCancel: false,
     );
     try {
-      final repository = kComicSourceRepositoryUrl;
-      final response = await logDio().get<String>(
-        '${repository}index.json',
-        options: Options(responseType: ResponseType.plain),
-      );
-      final entries = jsonDecode(response.data!) as List;
-      final entry = entries.firstWhereOrNull((item) => item['key'] == key);
-      if (entry == null) {
-        throw '未找到漫画源: $key';
-      }
-      String url;
-      final configuredUrl = entry['url']?.toString();
-      if (configuredUrl != null && configuredUrl.isURL) {
-        url = resolveComicSourceUrl(configuredUrl);
-      } else {
-        final fileName = entry['fileName']?.toString();
-        if (fileName == null || fileName.isEmpty) {
-          throw '漫画源缺少下载地址: $key';
-        }
-        url = Uri.parse(repository).resolve(fileName).toString();
-      }
-      final script = await logDio().get<String>(
-        url,
-        options: Options(responseType: ResponseType.plain),
-      );
+      final catalog = SourceCatalog();
+      final entry = await catalog.find(key);
+      if (!mounted || ComicSource.find(key) != null) return;
+      final script = await catalog.script(entry.url);
       if (!mounted || ComicSource.find(key) != null) return;
       final source = await ComicSourceParser().createAndParse(
-        script.data!,
-        Uri.parse(url).pathSegments.last,
+        script.text,
+        script.fileName,
+        expectedKey: key,
+        expectedVersion: entry.version.isEmpty ? null : entry.version,
       );
       // createAndParse() 内部调用 parse() 已按 key 注册完毕，此处重复追加会导致同 key 重复
       appdata.appSettings.explorePages = {
@@ -906,7 +878,7 @@ class _ComicSourceState extends State<_ComicSource>
       }
       await appdata.updateSettings();
     } catch (e) {
-      showToast(message: e.toString());
+      if (mounted) showToast(message: sourceFailure(e, stage: '添加 $key'));
     } finally {
       loading.close();
       if (mounted) setState(() => _busyKey = null);

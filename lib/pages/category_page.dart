@@ -1,5 +1,4 @@
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
-import 'package:liquid_glass_widgets/widgets/shared/adaptive_liquid_glass_layer.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
@@ -360,7 +359,7 @@ class CategoryPage extends StatelessWidget {
       ),
     );
     return AdaptiveLiquidGlassLayer(
-      settings: LiquidGlassSettings(blur: 0),
+      settings: const LiquidGlassSettings(blur: 0),
       child: content,
     );
   }

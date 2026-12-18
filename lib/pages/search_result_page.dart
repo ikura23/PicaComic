@@ -16,6 +16,7 @@ import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/pages/nhentai/nhentai_category_filter_dialog.dart';
+import 'package:pica_comic/pages/search/search_suggestion_tile.dart';
 import 'package:pica_comic/utils/extensions.dart';
 import 'package:pica_comic/utils/tags_translation.dart';
 import 'package:pica_comic/utils/translations.dart';
@@ -183,20 +184,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
     var plainKeyword = HistoryManager.getPlainSearchKeyword(widget.keyword);
     controller.text = plainKeyword;
 
-    // 如果是禁漫天堂漫画源，自动添加屏蔽关键词
-    if (sourceKey == "jm") {
-      keyword = _addJmBlockingKeywords(keyword);
-    }
-
-    // 添加语言筛选
-    if (!keyword.contains('language') &&
-        ComicSource.find(sourceKey)?.searchPageData?.enableLanguageFilter ==
-            true) {
-      var lang = int.tryParse(appdata.settings[69]) ?? 0;
-      if (lang != 0) {
-        keyword += " language:${["chinese", "english", "japanese"][lang - 1]}";
-      }
-    }
+    keyword = _buildSearchKeyword(keyword);
     suggestionsController = _SuggestionsController(controller);
   }
 
@@ -233,6 +221,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
     if (suggestionOverlay != null) {
       suggestionsController.remove();
     }
+    controller.dispose();
     super.dispose();
   }
 
@@ -283,7 +272,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
       return null;
     }
     final lang = int.tryParse(appdata.settings[69]) ?? 0;
-    if (lang == 0) {
+    if (lang < 1 || lang > 3) {
       return null;
     }
     return ["chinese", "english", "japanese"][lang - 1];
@@ -460,7 +449,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
             if (suggestionsController.entry != null) {
               suggestionsController.remove();
             }
-            final ScrollDirection direction = notification.scrollDelta! < 0
+            final ScrollDirection direction = (notification.scrollDelta ?? 0) < 0
                 ? ScrollDirection.forward
                 : ScrollDirection.reverse;
             var showFab = _showFab;
@@ -489,39 +478,10 @@ class _SearchResultPageState extends State<_SearchResultPage> {
                 child: context.width > 600
                     ? Column(
                         children: [
-                          SizedBox(height: 36.0),
+                          const SizedBox(height: 36.0),
                           Expanded(
                             child: FloatingSearchBar(
-                              onSearch: (s) {
-                                suggestionsController.suggestions.clear();
-                                suggestionsController.remove();
-                                HistoryManager.addSearchHistory(s);
-                                String newKeyword = s;
-                                // 如果是禁漫天堂漫画源，自动添加屏蔽关键词
-                                if (sourceKey == "jm") {
-                                  newKeyword = _addJmBlockingKeywords(newKeyword);
-                                }
-                                if (!newKeyword.contains('language') &&
-                                    ComicSource.find(sourceKey)
-                                            ?.searchPageData
-                                            ?.enableLanguageFilter ==
-                                        true) {
-                                  var lang =
-                                      int.tryParse(appdata.settings[69]) ?? 0;
-                                  if (lang != 0) {
-                                    newKeyword += " language:${[
-                                      "chinese",
-                                      "english",
-                                      "japanese"
-                                    ][lang - 1]}";
-                                  }
-                                }
-                                if (newKeyword == keyword) return;
-                                setState(() {
-                                  keyword = newKeyword;
-                                  selectedCategories = []; // 清空分类选择
-                                });
-                              },
+                              onSearch: _submitSearch,
                               controller: controller,
                               onChanged: onChanged,
                               trailing: trailing,
@@ -530,35 +490,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
                         ],
                       )
                     : FloatingSearchBar(
-                        onSearch: (s) {
-                          suggestionsController.suggestions.clear();
-                          suggestionsController.remove();
-                          HistoryManager.addSearchHistory(s);
-                          String newKeyword = s;
-                          // 如果是禁漫天堂漫画源，自动添加屏蔽关键词
-                          if (sourceKey == "jm") {
-                            newKeyword = _addJmBlockingKeywords(newKeyword);
-                          }
-                          if (!newKeyword.contains('language') &&
-                              ComicSource.find(sourceKey)
-                                      ?.searchPageData
-                                      ?.enableLanguageFilter ==
-                                  true) {
-                            var lang = int.tryParse(appdata.settings[69]) ?? 0;
-                            if (lang != 0) {
-                              newKeyword += " language:${[
-                                "chinese",
-                                "english",
-                                "japanese"
-                              ][lang - 1]}";
-                            }
-                          }
-                          if (newKeyword == keyword) return;
-                          setState(() {
-                            keyword = newKeyword;
-                            selectedCategories = []; // 清空分类选择
-                          });
-                        },
+                        onSearch: _submitSearch,
                         controller: controller,
                         onChanged: onChanged,
                         trailing: trailing,
@@ -577,63 +509,12 @@ class _SearchResultPageState extends State<_SearchResultPage> {
               ? GlassIconActionButton(
                   icon: Icons.search,
                   tooltip: "搜索".tl,
-                  onTap: () {
-                    var s = controller.text;
-                    HistoryManager.addSearchHistory(s);
-                    String newKeyword = s;
-                    if (sourceKey == "jm") {
-                      newKeyword = _addJmBlockingKeywords(newKeyword);
-                    }
-                    if (!newKeyword.contains('language') &&
-                        ComicSource.find(sourceKey)
-                                ?.searchPageData
-                                ?.enableLanguageFilter ==
-                            true) {
-                      var lang = int.tryParse(appdata.settings[69]) ?? 0;
-                      if (lang != 0) {
-                        newKeyword += " language:${[
-                          "chinese",
-                          "english",
-                          "japanese"
-                        ][lang - 1]}";
-                      }
-                    }
-                    if (newKeyword == keyword) return;
-                    setState(() {
-                      keyword = newKeyword;
-                    });
-                  },
+                  onTap: () => _submitSearch(controller.text),
                   size: 56,
                 )
               : FloatingActionButton(
                   child: const Icon(Icons.search),
-                  onPressed: () {
-                    var s = controller.text;
-                    HistoryManager.addSearchHistory(s);
-                    String newKeyword = s;
-                    // 如果是禁漫天堂漫画源，自动添加屏蔽关键词
-                    if (sourceKey == "jm") {
-                      newKeyword = _addJmBlockingKeywords(newKeyword);
-                    }
-                    if (!newKeyword.contains('language') &&
-                        ComicSource.find(sourceKey)
-                                ?.searchPageData
-                                ?.enableLanguageFilter ==
-                            true) {
-                      var lang = int.tryParse(appdata.settings[69]) ?? 0;
-                      if (lang != 0) {
-                        newKeyword += " language:${[
-                          "chinese",
-                          "english",
-                          "japanese"
-                        ][lang - 1]}";
-                      }
-                    }
-                    if (newKeyword == keyword) return;
-                    setState(() {
-                      keyword = newKeyword;
-                    });
-                  },
+                  onPressed: () => _submitSearch(controller.text),
                 )
           : null,
       body: NotificationListener<ScrollUpdateNotification>(
@@ -641,7 +522,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
           if (suggestionsController.entry != null) {
             suggestionsController.remove();
           }
-          final ScrollDirection direction = notification.scrollDelta! < 0
+          final ScrollDirection direction = (notification.scrollDelta ?? 0) < 0
               ? ScrollDirection.forward
               : ScrollDirection.reverse;
           var showFab = _showFab;
@@ -670,39 +551,10 @@ class _SearchResultPageState extends State<_SearchResultPage> {
               child: context.width > 600
                   ? Column(
                       children: [
-                        SizedBox(height: 36.0),
+                        const SizedBox(height: 36.0),
                         Expanded(
                           child: FloatingSearchBar(
-                            onSearch: (s) {
-                              suggestionsController.suggestions.clear();
-                              suggestionsController.remove();
-                              HistoryManager.addSearchHistory(s);
-                              String newKeyword = s;
-                              // 如果是禁漫天堂漫画源，自动添加屏蔽关键词
-                              if (sourceKey == "jm") {
-                                newKeyword = _addJmBlockingKeywords(newKeyword);
-                              }
-                              if (!newKeyword.contains('language') &&
-                                  ComicSource.find(sourceKey)
-                                          ?.searchPageData
-                                          ?.enableLanguageFilter ==
-                                      true) {
-                                var lang =
-                                    int.tryParse(appdata.settings[69]) ?? 0;
-                                if (lang != 0) {
-                                  newKeyword += " language:${[
-                                    "chinese",
-                                    "english",
-                                    "japanese"
-                                  ][lang - 1]}";
-                                }
-                              }
-                              if (newKeyword == keyword) return;
-                              setState(() {
-                                keyword = newKeyword;
-                                selectedCategories = []; // 清空分类选择
-                              });
-                            },
+                            onSearch: _submitSearch,
                             controller: controller,
                             onChanged: onChanged,
                             trailing: trailing,
@@ -711,35 +563,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
                       ],
                     )
                   : FloatingSearchBar(
-                      onSearch: (s) {
-                        suggestionsController.suggestions.clear();
-                        suggestionsController.remove();
-                        HistoryManager.addSearchHistory(s);
-                        String newKeyword = s;
-                        // 如果是禁漫天堂漫画源，自动添加屏蔽关键词
-                        if (sourceKey == "jm") {
-                          newKeyword = _addJmBlockingKeywords(newKeyword);
-                        }
-                        if (!newKeyword.contains('language') &&
-                            ComicSource.find(sourceKey)
-                                    ?.searchPageData
-                                    ?.enableLanguageFilter ==
-                                true) {
-                          var lang = int.tryParse(appdata.settings[69]) ?? 0;
-                          if (lang != 0) {
-                            newKeyword += " language:${[
-                              "chinese",
-                              "english",
-                              "japanese"
-                            ][lang - 1]}";
-                          }
-                        }
-                        if (newKeyword == keyword) return;
-                        setState(() {
-                          keyword = newKeyword;
-                          selectedCategories = []; // 清空分类选择
-                        });
-                      },
+                      onSearch: _submitSearch,
                       controller: controller,
                       onChanged: onChanged,
                       trailing: trailing,
@@ -794,43 +618,35 @@ class _SearchResultPageState extends State<_SearchResultPage> {
         return StatefulBuilder(builder: (context, setState) {
           return ContentDialog(
             title: "切换源".tl,
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (int i = 0; i < sources.length; i += 2)
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      SizedBox(
-                        width: 180,
-                        child: RadioListTile<String>(
-                          title: Text(sources[i].name),
-                          value: sources[i].key,
-                          groupValue: sourceKey,
-                          onChanged: (value) {
-                            setState(() {
-                              sourceKey = value;
-                            });
-                          },
-                        ),
-                      ),
-                      if (i + 1 < sources.length)
+            content: RadioGroup<String>(
+              groupValue: sourceKey,
+              onChanged: (value) => setState(() => sourceKey = value),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (int i = 0; i < sources.length; i += 2)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
                         SizedBox(
                           width: 180,
                           child: RadioListTile<String>(
-                            title: Text(sources[i + 1].name),
-                            value: sources[i + 1].key,
-                            groupValue: sourceKey,
-                            onChanged: (value) {
-                              setState(() {
-                                sourceKey = value;
-                              });
-                            },
+                            title: Text(sources[i].name),
+                            value: sources[i].key,
                           ),
                         ),
-                    ],
-                  )
-              ],
+                        if (i + 1 < sources.length)
+                          SizedBox(
+                            width: 180,
+                            child: RadioListTile<String>(
+                              title: Text(sources[i + 1].name),
+                              value: sources[i + 1].key,
+                            ),
+                          ),
+                      ],
+                    )
+                ],
+              ),
             ),
             actions: [
               Button.filled(
@@ -993,53 +809,20 @@ class _SuggestionsController {
 
   void remove() {
     entry?.remove();
+    entry?.dispose();
     entry = null;
   }
 
   var suggestions = <Pair<String, TranslationType>>[];
 
   void findSuggestions() {
-    var text = controller.text.split(" ").last;
+    final input = controller.text;
+    final text = input.substring(input.lastIndexOf(' ') + 1);
     var suggestions = this.suggestions;
 
     suggestions.clear();
 
-    bool check(String text, String key, String value) {
-      if (text.removeAllBlank == "") {
-        return false;
-      }
-      if (key.length >= text.length && key.substring(0, text.length) == text ||
-          (key.contains(" ") &&
-              key.split(" ").last.length >= text.length &&
-              key.split(" ").last.substring(0, text.length) == text)) {
-        return true;
-      } else if (value.length >= text.length && value.contains(text)) {
-        return true;
-      }
-      return false;
-    }
-
-    void find(Map<String, String> map, TranslationType type) {
-      for (var element in map.entries) {
-        if (suggestions.length > 200) {
-          break;
-        }
-        if (check(text, element.key, element.value)) {
-          suggestions.add(Pair(element.key, type));
-        }
-      }
-    }
-
-    find(TagsTranslation.femaleTags, TranslationType.female);
-    find(TagsTranslation.maleTags, TranslationType.male);
-    find(TagsTranslation.parodyTags, TranslationType.parody);
-    find(TagsTranslation.characterTranslations, TranslationType.character);
-    find(TagsTranslation.otherTags, TranslationType.other);
-    find(TagsTranslation.mixedTags, TranslationType.mixed);
-    find(TagsTranslation.languageTranslations, TranslationType.language);
-    find(TagsTranslation.artistTags, TranslationType.artist);
-    find(TagsTranslation.groupTags, TranslationType.group);
-    find(TagsTranslation.cosplayerTags, TranslationType.cosplayer);
+    appendTagSuggestions(text, suggestions);
   }
 
   _SuggestionsController(this.controller);
@@ -1056,7 +839,13 @@ class _Suggestions extends StatefulWidget {
 
 class _SuggestionsState extends State<_Suggestions> {
   void update() {
-    setState(() {});
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    if (widget.controller._state == this) widget.controller._state = null;
+    super.dispose();
   }
 
   @override
@@ -1080,106 +869,33 @@ class _SuggestionsState extends State<_Suggestions> {
   }
 
   Widget buildSuggestions(BuildContext context) {
-    bool showMethod = MediaQuery.of(context).size.width < 600;
     bool showTranslation = App.locale.languageCode == "zh";
 
-    Widget buildItem(Pair<String, TranslationType> value) {
-      var subTitle = TagsTranslation.translationTagWithNamespace(
-          value.left, value.right.name);
-      return ListTile(
-        title: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Expanded(
-              child: Text(
-                value.left,
-                maxLines: 2,
-              ),
-            ),
-            if (!showMethod)
-              const SizedBox(
-                width: 12,
-              ),
-            if (!showMethod && showTranslation)
-              Text(
-                subTitle,
-                style: TextStyle(
-                    fontSize: 14, color: Theme.of(context).colorScheme.outline),
-              )
-          ],
-        ),
-        subtitle: (showMethod && showTranslation) ? Text(subTitle) : null,
-        trailing: Text(
-          value.right.name,
-          style: const TextStyle(fontSize: 13),
-        ),
-        onTap: () => onSelected(value.left, value.right),
-      );
-    }
-
-    return Column(
-      children: [
-        SizedBox(
-          height: 32,
-          child: Row(
-            children: [
-              const SizedBox(
-                width: 32,
-              ),
-              Text("建议".tl),
-              const Spacer(),
-              InkWell(
-                borderRadius: BorderRadius.circular(14),
-                onTap: () {
-                  widget.controller.suggestions.clear();
-                  widget.controller.remove();
-                },
-                child: const Padding(
-                  padding: EdgeInsets.all(4),
-                  child: Icon(
-                    Icons.close,
-                    size: 20,
-                  ),
-                ),
-              ),
-              const SizedBox(
-                width: 36,
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: ListView.builder(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            itemCount: widget.controller.suggestions.length,
-            itemBuilder: (context, index) =>
-                buildItem(widget.controller.suggestions[index]),
-          ),
-        )
-      ],
+    return SearchSuggestionList(
+      headerLabel: "建议".tl,
+      reserveKeyboardInset: true,
+      onClose: () {
+        widget.controller.suggestions.clear();
+        widget.controller.remove();
+      },
+      itemCount: widget.controller.suggestions.length,
+      itemBuilder: (context, index) {
+        final value = widget.controller.suggestions[index];
+        return SearchSuggestionTile(
+          tag: value.left,
+          type: value.right,
+          showTranslation: showTranslation,
+          onTap: () => onSelected(value.left, value.right),
+        );
+      },
     );
-  }
-
-  bool check(String text, String key, String value) {
-    if (text.removeAllBlank == "") {
-      return false;
-    }
-    if (key.length >= text.length && key.substring(0, text.length) == text ||
-        (key.contains(" ") &&
-            key.split(" ").last.length >= text.length &&
-            key.split(" ").last.substring(0, text.length) == text)) {
-      return true;
-    } else if (value.length >= text.length && value.contains(text)) {
-      return true;
-    }
-    return false;
   }
 
   void onSelected(String text, TranslationType? type) {
     var controller = widget.controller.controller;
     var words = controller.text.split(" ");
     if (words.length >= 2 &&
-        check("${words[words.length - 2]} ${words[words.length - 1]}", text,
+        matchesTag("${words[words.length - 2]} ${words[words.length - 1]}", text,
             text.translateTagsToCN)) {
       controller.text = controller.text.replaceLast(
           "${words[words.length - 2]} ${words[words.length - 1]}", "");
@@ -1283,7 +999,7 @@ class _SearchOptionsState extends State<_SearchOptions> {
         decoration: BoxDecoration(
           color: selected
               ? context.colorScheme.primaryContainer
-              : context.colorScheme.primaryContainer.withOpacity(0.2),
+              : context.colorScheme.primaryContainer.withValues(alpha: 0.2),
           borderRadius: BorderRadius.circular(8),
         ),
         child: Padding(

@@ -357,11 +357,6 @@ class _ChapterCommentsManagerPageState extends State<ChapterCommentsManagerPage>
     return "${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB";
   }
 
-  String _formatDate(DateTime? date) {
-    if (date == null) return "";
-    return "${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}";
-  }
-
   Future<void> _deleteComic(_ComicCommentsGroup comic) async {
     var displayName = comic.displayName;
     var confirmed = await showDialog<bool>(
@@ -988,7 +983,7 @@ class _ChapterCommentsDetailPageState extends State<_ChapterCommentsDetailPage> 
               title: Text("编辑评论".tl),
               onTap: () {
                 Navigator.pop(context);
-                _editComment(comment, index);
+                _editComment(comment);
               },
             ),
             ListTile(
@@ -1006,7 +1001,7 @@ class _ChapterCommentsDetailPageState extends State<_ChapterCommentsDetailPage> 
     );
   }
 
-  void _editComment(Map<String, dynamic> comment, int index) {
+  void _editComment(Map<String, dynamic> comment) {
     var controller = TextEditingController(text: comment['content'] as String? ?? '');
     showDialog(
       context: context,
@@ -1044,16 +1039,19 @@ class _ChapterCommentsDetailPageState extends State<_ChapterCommentsDetailPage> 
                 updatedComment,
               );
               
-              if (success && mounted) {
-                setState(() {
-                  _comments[index] = updatedComment;
-                });
-                Navigator.pop(context);
-                context.showMessage(message: "编辑成功".tl);
-              } else {
-                if (mounted) {
-                  context.showMessage(message: "编辑失败".tl);
+              if (!mounted || !context.mounted) return;
+              if (success) {
+                final row = _comments.indexWhere((c) => c['id'] == comment['id']);
+                if (row >= 0) {
+                  setState(() {
+                    _comments[row] = updatedComment;
+                    _hasChanges = true;
+                  });
                 }
+                context.showMessage(message: "编辑成功".tl);
+                Navigator.pop(context);
+              } else {
+                context.showMessage(message: "编辑失败".tl);
               }
             },
             child: Text("保存".tl),

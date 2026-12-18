@@ -142,7 +142,6 @@ class JmComicInfo with HistoryMixin {
 
   static Map<int, String> jsonMapToSeries(Map<String, dynamic> map) {
     var res = <int, String>{};
-    if (map == null) return res;
     for (var i in map.entries) {
       try {
         res[int.parse(i.key)] = i.value?.toString() ?? "";

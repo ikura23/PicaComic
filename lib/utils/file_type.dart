@@ -49,7 +49,7 @@ bool _containsTail(
 /// 判断下载得到的字节是否像一张完整的图片，用于拦截被截断的响应。
 ///
 /// 空数据、过短数据以及未被识别的二进制一律返回 `false`。
-bool isLikelyCompleteImageBytes(Uint8List data) {
+bool isLikelyCompleteImageBytes(Uint8List data, {int? fileLength}) {
   if (data.isEmpty || data.length < 12) return false;
 
   // JPEG: 以 FF D8 开头，结尾附近应存在 EOI(FF D9)。
@@ -73,7 +73,7 @@ bool isLikelyCompleteImageBytes(Uint8List data) {
         (data[5] << 8) |
         (data[6] << 16) |
         (data[7] << 24);
-    return chunkSize > 0 && data.length >= chunkSize + 8;
+    return chunkSize > 0 && (fileLength ?? data.length) >= chunkSize + 8;
   }
 
   // GIF: GIF87a / GIF89a，末尾附近应存在 trailer(0x3B)。

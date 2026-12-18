@@ -66,6 +66,7 @@ Future<List<T>> getFavorites<T extends Object>(BuildContext context,
                   builder: (context, snapshot) {
                     if (snapshot.hasError) {
                       Future.microtask(() {
+                        if (!context.mounted) return;
                         context.pop();
                         if (kDebugMode) {
                           print(snapshot.error);

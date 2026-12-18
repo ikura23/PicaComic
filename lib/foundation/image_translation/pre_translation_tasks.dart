@@ -1611,6 +1611,8 @@ Iterable<PreTranslationTask> readTranslationQueue(
       if (task.id.isEmpty ||
           task.cid.isEmpty ||
           task.chapters.isEmpty ||
+          task.chapters.map((c) => c.eid).toSet().length !=
+              task.chapters.length ||
           task.chapters.any(
             (c) =>
                 c.done < 0 ||
@@ -1631,11 +1633,9 @@ Iterable<PreTranslationTask> readTranslationQueue(
         task.finishedAt = null;
       }
       yield task;
-    } on Exception {
-      continue;
-    } on TypeError {
-      continue;
-    } on RangeError {
+    } catch (_) {
+      // Corrupt records can throw Errors (TypeError/RangeError/...) as well as
+      // Exceptions; isolate every one so a single bad row never blocks loading.
       continue;
     }
   }

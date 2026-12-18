@@ -29,6 +29,11 @@ String get kHtApiListUrl => _useCodeberg
 String get kGroupUrl => kProjectIssuesUrl;
 
 String resolveComicSourceUrl(String url) {
+  // Older catalogs used short branch paths, a double slash or a browser prefix.
+  final legacy = RegExp(
+    r'^(?:view-source:)?https://raw\.githubusercontent\.com/ccbkv/pica_configs/(?:refs/heads/)?master/+([\w.-]+\.js)$',
+  ).firstMatch(url);
+  if (legacy != null) return '$kComicSourceRepositoryUrl${legacy[1]}';
   if (_useCodeberg) {
     if (url.startsWith(_githubComicSourceRepositoryUrl)) {
       return url.replaceFirst(
@@ -68,15 +73,29 @@ Future<bool?> checkUpdate() async {
   }
 }
 
+List<String> _splitSemVer(String version) {
+  var value = version.trim();
+  if (value.startsWith('v') || value.startsWith('V')) {
+    value = value.substring(1);
+  }
+  // Build metadata does not affect precedence.
+  value = value.split('+').first.replaceFirst('-', '.');
+  return value.split('.');
+}
+
+int _semVerNumber(List<String> parts, int index) {
+  if (index >= parts.length) return 0;
+  final match = RegExp(r'^\d+').firstMatch(parts[index]);
+  return match == null ? 0 : int.parse(match.group(0)!);
+}
+
 bool compareSemVer(String ver1, String ver2) {
-  ver1 = ver1.replaceFirst("-", ".");
-  ver2 = ver2.replaceFirst("-", ".");
-  List<String> v1 = ver1.split('.');
-  List<String> v2 = ver2.split('.');
+  final v1 = _splitSemVer(ver1);
+  final v2 = _splitSemVer(ver2);
 
   for (int i = 0; i < 3; i++) {
-    int num1 = int.parse(v1[i]);
-    int num2 = int.parse(v2[i]);
+    int num1 = _semVerNumber(v1, i);
+    int num2 = _semVerNumber(v2, i);
 
     if (num1 > num2) {
       return true;
@@ -88,6 +107,7 @@ bool compareSemVer(String ver1, String ver2) {
   var v14 = v1.elementAtOrNull(3);
   var v24 = v2.elementAtOrNull(3);
 
+  if (v14 == null && v24 == 'test') return false;
   if (v14 != v24) {
     if (v14 == null && v24 != "hotfix") {
       return true;

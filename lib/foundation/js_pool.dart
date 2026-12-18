@@ -7,7 +7,7 @@ import 'package:pica_comic/foundation/log.dart';
 class JSPool {
   static const int _maxInstances = 4;
   final List<IsolateJsEngine> _instances = [];
-  Future<void>? _initTask;
+  Future<Uint8List>? _initTask;
 
   static final JSPool _singleton = JSPool._internal();
   factory JSPool() {
@@ -15,35 +15,39 @@ class JSPool {
   }
   JSPool._internal();
 
-  Future<void> init() async {
-    if (_instances.isNotEmpty) return;
-    final task = _initTask ??= _createInstances();
+  Future<Uint8List> _loadScript() async {
     try {
-      await task;
-    } finally {
-      if (identical(_initTask, task)) {
-        _initTask = null;
-      }
+      final data = await rootBundle.load("assets/init.js");
+      return Uint8List.sublistView(data);
+    } catch (_) {
+      _initTask = null;
+      rethrow;
     }
   }
 
-  Future<void> _createInstances() async {
-    var jsInitBuffer = await rootBundle.load("assets/init.js");
-    var jsInit = jsInitBuffer.buffer.asUint8List();
-    for (int i = 0; i < _maxInstances; i++) {
-      _instances.add(IsolateJsEngine(jsInit));
-    }
+  void releaseIdle() {
+    _instances.removeWhere((worker) {
+      if (worker.pendingTasks != 0) return false;
+      worker.close();
+      return true;
+    });
   }
 
   Future<dynamic> execute(String jsFunction, List<dynamic> args) async {
-    await init();
-    var selectedInstance = _instances[0];
-    for (var instance in _instances) {
-      if (instance.pendingTasks < selectedInstance.pendingTasks) {
-        selectedInstance = instance;
+    final data = await (_initTask ??= _loadScript());
+    _instances.removeWhere((worker) => worker.isClosed);
+    IsolateJsEngine? selected;
+    for (final worker in _instances) {
+      if (selected == null || worker.pendingTasks < selected.pendingTasks) {
+        selected = worker;
       }
     }
-    return selectedInstance.execute(jsFunction, args);
+    if (selected == null ||
+        (selected.pendingTasks > 0 && _instances.length < _maxInstances)) {
+      selected = IsolateJsEngine(data);
+      _instances.add(selected);
+    }
+    return selected.execute(jsFunction, args);
   }
 }
 
@@ -58,28 +62,46 @@ class _IsolateJsEngineInitParam {
 class IsolateJsEngine {
   Isolate? _isolate;
 
-  SendPort? _sendPort;
-  ReceivePort? _receivePort;
+  final _ready = Completer<SendPort?>();
+  final _receivePort = ReceivePort();
+  int _starting = 0;
+  bool get isClosed => _isClosed;
 
   int _counter = 0;
   final Map<int, Completer<dynamic>> _tasks = {};
 
   bool _isClosed = false;
 
-  int get pendingTasks => _tasks.length;
+  int get pendingTasks => _tasks.length + _starting;
 
   IsolateJsEngine(Uint8List jsInit) {
-    _receivePort = ReceivePort();
-    _receivePort!.listen(_onMessage);
-    Isolate.spawn(
-      _run,
-      _IsolateJsEngineInitParam(_receivePort!.sendPort, jsInit),
-    );
+    _receivePort.listen(_onMessage);
+    unawaited(_spawn(jsInit));
+  }
+
+  Future<void> _spawn(Uint8List jsInit) async {
+    try {
+      final port = _receivePort.sendPort;
+      final isolate = await Isolate.spawn(
+        _run,
+        _IsolateJsEngineInitParam(port, jsInit),
+        onExit: port,
+        onError: port,
+      );
+      if (_isClosed) {
+        isolate.kill(priority: Isolate.immediate);
+      } else {
+        _isolate = isolate;
+      }
+    } catch (error) {
+      close(error);
+    }
   }
 
   void _onMessage(dynamic message) {
+    if (_isClosed) return;
     if (message is SendPort) {
-      _sendPort = message;
+      _ready.complete(message);
     } else if (message is TaskResult) {
       final completer = _tasks.remove(message.id);
       if (completer != null) {
@@ -89,25 +111,23 @@ class IsolateJsEngine {
           completer.complete(message.result);
         }
       }
-    } else if (message is Exception) {
-      Log.error("IsolateJsEngine", message.toString());
-      for (var completer in _tasks.values) {
-        completer.completeError(message);
-      }
-      _tasks.clear();
-      close();
+    } else {
+      final error = message is Exception ? message : StateError('脚本处理任务已退出');
+      Log.error("IsolateJsEngine", error.toString());
+      close(error);
     }
   }
 
   static void _run(_IsolateJsEngineInitParam params) async {
     var sendPort = params.sendPort;
     final port = ReceivePort();
-    sendPort.send(port.sendPort);
     final engine = JsEngine();
     try {
       JsEngine.cacheJsInit(params.jsInit);
       await engine.init();
+      sendPort.send(port.sendPort);
     } catch (e, s) {
+      port.close();
       sendPort.send(Exception("Failed to initialize JS engine: $e\n$s"));
       return;
     }
@@ -120,9 +140,12 @@ class IsolateJsEngine {
               "The provided code does not evaluate to a function.",
             );
           }
-          final result = jsFunc.invoke(message.args);
-          jsFunc.free();
-          sendPort.send(TaskResult(message.id, result, null));
+          try {
+            final result = jsFunc.invoke(message.args);
+            sendPort.send(TaskResult(message.id, result, null));
+          } finally {
+            jsFunc.free();
+          }
         } catch (e) {
           sendPort.send(TaskResult(message.id, null, e.toString()));
         }
@@ -131,30 +154,43 @@ class IsolateJsEngine {
   }
 
   Future<dynamic> execute(String jsFunction, List<dynamic> args) async {
-    if (_isClosed) {
-      throw Exception("IsolateJsEngine is closed.");
+    _starting++;
+    final SendPort? port;
+    try {
+      port = await _ready.future.timeout(const Duration(seconds: 30));
+    } on TimeoutException catch (error) {
+      close(error);
+      rethrow;
+    } finally {
+      _starting--;
     }
-    while (_sendPort == null) {
-      await Future.delayed(const Duration(milliseconds: 10));
+    if (_isClosed || port == null) throw StateError('脚本处理任务已关闭');
+    final id = _counter++;
+    final result = Completer<dynamic>();
+    _tasks[id] = result;
+    try {
+      port.send(Task(id, jsFunction, args));
+      return await result.future.timeout(const Duration(minutes: 2));
+    } on TimeoutException catch (error) {
+      _tasks.remove(id);
+      close(error);
+      rethrow;
+    } finally {
+      _tasks.remove(id);
     }
-    final completer = Completer<dynamic>();
-    final taskId = _counter++;
-    _tasks[taskId] = completer;
-    final task = Task(taskId, jsFunction, args);
-    _sendPort?.send(task);
-    return completer.future;
   }
 
-  void close() async {
-    if (!_isClosed) {
-      _isClosed = true;
-      while (_tasks.isNotEmpty) {
-        await Future.delayed(const Duration(milliseconds: 100));
-      }
-      _receivePort?.close();
-      _isolate?.kill(priority: Isolate.immediate);
-      _isolate = null;
+  void close([Object? reason]) {
+    if (_isClosed) return;
+    _isClosed = true;
+    if (!_ready.isCompleted) _ready.complete(null);
+    _receivePort.close();
+    _isolate?.kill(priority: Isolate.immediate);
+    _isolate = null;
+    for (final pending in _tasks.values) {
+      pending.completeError(reason ?? StateError('脚本处理任务已关闭'));
     }
+    _tasks.clear();
   }
 }
 

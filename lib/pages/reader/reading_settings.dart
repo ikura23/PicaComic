@@ -1094,37 +1094,39 @@ class _ReadingSettingsState extends State<ReadingSettings> {
       "双页(反向)".tl
     ];
 
-    return CustomScrollView(
-      slivers: [
-        // AppBar with back button
-        SliverAppBar(
-          pinned: true,
-          leading: IconButton(
-            icon: const Icon(Icons.arrow_back),
-            onPressed: () => setState(() => i = 0),
-          ),
-          title: Text("阅读模式".tl),
-        ),
-        // 阅读模式选项
-        SliverList(
-          delegate: SliverChildBuilderDelegate(
-            (context, index) => ListTile(
-              trailing: Radio<int>(
-                value: index + 1,
-                groupValue: value,
-                onChanged: (i) => setValue(i!),
-              ),
-              title: Text(options[index]),
-              onTap: () => setValue(index + 1),
+    return RadioGroup<int>(
+      groupValue: value,
+      onChanged: (index) => setValue(index!),
+      child: CustomScrollView(
+        slivers: [
+          // AppBar with back button
+          SliverAppBar(
+            pinned: true,
+            leading: IconButton(
+              icon: const Icon(Icons.arrow_back),
+              onPressed: () => setState(() => i = 0),
             ),
-            childCount: 6,
+            title: Text("阅读模式".tl),
           ),
-        ),
-        // 底部安全区域
-        SliverToBoxAdapter(
-          child: SizedBox(height: MediaQuery.of(context).padding.bottom),
-        ),
-      ],
+          // 阅读模式选项
+          SliverList(
+            delegate: SliverChildBuilderDelegate(
+              (context, index) => ListTile(
+                trailing: Radio<int>(
+                  value: index + 1,
+                ),
+                title: Text(options[index]),
+                onTap: () => setValue(index + 1),
+              ),
+              childCount: 6,
+            ),
+          ),
+          // 底部安全区域
+          SliverToBoxAdapter(
+            child: SizedBox(height: MediaQuery.of(context).padding.bottom),
+          ),
+        ],
+      ),
     );
   }
 

@@ -75,13 +75,17 @@ class _ChooseNetworkFolderWidgetState
             child: SingleChildScrollView(
               child: _folders.isEmpty
                   ? Text("请先添加支持网络收藏的漫画源".tl)
-                  : ExpansionPanelList(
-                materialGapSize: 0,
-                expandedHeaderPadding: EdgeInsets.zero,
-                expansionCallback: (i, value) =>
-                    setState(() => isExpanded[i] = value),
-                children: _folders.map((e) => buildItem(e)).toList(),
-              ),
+                  : RadioGroup<String>(
+                    groupValue: selected,
+                    onChanged: (value) => setState(() => selected = value),
+                    child: ExpansionPanelList(
+                  materialGapSize: 0,
+                  expandedHeaderPadding: EdgeInsets.zero,
+                  expansionCallback: (i, value) =>
+                      setState(() => isExpanded[i] = value),
+                  children: _folders.map((e) => buildItem(e)).toList(),
+                ),
+                  ),
             ),
           ),
           const Divider(
@@ -131,15 +135,9 @@ class _ChooseNetworkFolderWidgetState
   }
 
   Widget buildTile(String key, String title) {
-    return RadioListTile<String?>(
+    return RadioListTile<String>(
         title: Text(title),
-        value: key,
-        groupValue: selected,
-        onChanged: (newValue) {
-          setState(() {
-            selected = newValue;
-          });
-        });
+        value: key);
   }
 
   Widget buildBody(FavoriteData data) {

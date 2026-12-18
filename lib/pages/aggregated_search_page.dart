@@ -1,5 +1,6 @@
 import "package:flutter/material.dart";
 import 'package:shimmer_animation/shimmer_animation.dart';
+import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
@@ -60,8 +61,10 @@ class _AggregatedSearchPageState extends State<AggregatedSearchPage> {
   }
 
   void onSearch(String text) {
+    final next = text.trim();
+    if (next.isEmpty || next == _keyword) return;
     setState(() {
-      _keyword = text;
+      _keyword = next;
     });
   }
 
@@ -159,7 +162,7 @@ String _shortSearchFailure(String? message) {
 }
 
 class _MergedSearchComicList extends StatefulWidget {
-  _MergedSearchComicList({
+  const _MergedSearchComicList({
     super.key,
     required this.keyword,
   });
@@ -175,6 +178,7 @@ class _MergedSearchComicListState extends State<_MergedSearchComicList> {
       ValueNotifier<Map<String, String>>(const {});
   final ValueNotifier<Set<String>> _retrying =
       ValueNotifier<Set<String>>(const {});
+  final _tag = 'aggregated_merged_${UniqueKey()}';
   final Map<BaseComic, String> _comicSources = Map.identity();
 
   @override
@@ -220,9 +224,14 @@ class _MergedSearchComicListState extends State<_MergedSearchComicList> {
       return;
     }
     final logic = StateController.findOrNull<ComicsPageLogic<BaseComic>>(
-      tag: _MergedComicsPage.tagName,
+      tag: _tag,
     );
     final page = logic?.current ?? 1;
+    final generation = logic?.generation;
+    final keyword = widget.keyword;
+    bool isCurrent() => mounted && keyword == widget.keyword &&
+        logic != null && generation != null &&
+        logic.isCurrent(generation) && logic.current == page;
     try {
       final options = (data.searchOptions ?? [])
           .map((e) => e.defaultValue)
@@ -230,14 +239,21 @@ class _MergedSearchComicListState extends State<_MergedSearchComicList> {
       final res = await loadSearchSource(
         () => data.loadPage!(widget.keyword, page, options),
       );
+      if (!isCurrent() || logic == null) return;
       if (res.error) {
         _setFailure(key, _shortSearchFailure(res.errorMessage));
         return;
       }
       _clearFailure(key);
+      final count = res.subData;
+      if (count is int && count > (logic.maxPage ?? 0)) {
+        logic.maxPage = count;
+      } else if (count == null && res.data.isNotEmpty && logic.maxPage == page) {
+        logic.maxPage = null;
+      }
       _mergeRetriedComics(key, res.data, logic);
     } catch (e) {
-      _setFailure(key, _shortSearchFailure(e.toString()));
+      if (isCurrent()) _setFailure(key, _shortSearchFailure(e.toString()));
     } finally {
       if (mounted) {
         _retrying.value = Set.unmodifiable(
@@ -255,7 +271,9 @@ class _MergedSearchComicListState extends State<_MergedSearchComicList> {
     final existing = <String>{};
     if (logic != null) {
       final currentList =
-          logic.dividedComics?[logic.current] ?? logic.comics ?? const <BaseComic>[];
+          appdata.settings[25] == '0'
+              ? logic.comics ?? const <BaseComic>[]
+              : logic.dividedComics?[logic.current] ?? const <BaseComic>[];
       for (final c in currentList) {
         existing.add('${_comicSources[c] ?? '__aggregated__'}:${c.id}');
       }
@@ -275,11 +293,9 @@ class _MergedSearchComicListState extends State<_MergedSearchComicList> {
       logic.message = null;
       logic.loading = false;
     } else {
-      logic.comics!.addAll(added);
-      final pageList = logic.dividedComics?[logic.current];
-      if (pageList != null && !identical(pageList, logic.comics)) {
-        pageList.addAll(added);
-      }
+      final pageList = appdata.settings[25] == '0'
+          ? logic.comics : logic.dividedComics?[logic.current];
+      pageList?.addAll(added);
     }
     logic.update();
   }
@@ -289,6 +305,7 @@ class _MergedSearchComicListState extends State<_MergedSearchComicList> {
     return _MergedComicsPage(
       key: ValueKey(widget.keyword),
       keyword: widget.keyword,
+      tagName: _tag,
       comicSources: _comicSources,
       failed: _failed,
       retrying: _retrying,
@@ -302,6 +319,7 @@ class _MergedComicsPage extends ComicsPage<BaseComic> {
   const _MergedComicsPage({
     super.key,
     required this.keyword,
+    required this.tagName,
     required this.comicSources,
     required this.failed,
     required this.retrying,
@@ -309,7 +327,7 @@ class _MergedComicsPage extends ComicsPage<BaseComic> {
     required this.onRetry,
   });
 
-  static const tagName = "aggregated_merged";
+  final String tagName;
 
   final String keyword;
   final Map<BaseComic, String> comicSources;
@@ -348,29 +366,36 @@ class _MergedComicsPage extends ComicsPage<BaseComic> {
       return const Res.error('没有可用的搜索源');
     }
 
+    final logic = StateController.find<ComicsPageLogic<BaseComic>>(tag: tagName);
+    final generation = logic.generation;
     // Fetch all sources in parallel
-    final results = await Future.wait(
-      sources.map((source) async {
+    final results = <String, Res<List<BaseComic>>>{};
+    await forEachSourceLimited(sources, (source) async {
+        if (!logic.isCurrent(generation)) return;
         final options = (source.searchPageData!.searchOptions ?? [])
             .map((e) => e.defaultValue)
             .toList();
         final res = await loadSearchSource(
           () => source.searchPageData!.loadPage!(keyword, i, options),
         );
-        return (source: source, res: res);
-      }),
-    );
+        results[source.key] = res;
+      }, parallel: 8);
 
+    if (!logic.isCurrent(generation)) {
+      return const Res.error('搜索已刷新');
+    }
+    if (i == 1) comicSources.clear();
     final pages = <String, List<BaseComic>>{};
     int? maxPages;
     final failures = <String, String>{};
-    for (final r in results) {
-      if (r.res.error) {
-        failures[r.source.key] = _shortSearchFailure(r.res.errorMessage);
+    for (final source in sources) {
+      final result = results[source.key]!;
+      if (result.error) {
+        failures[source.key] = _shortSearchFailure(result.errorMessage);
         continue;
       }
-      pages[r.source.key] = r.res.data;
-      final count = r.res.subData;
+      pages[source.key] = result.data;
+      final count = result.subData;
       if (count is int && (maxPages == null || count > maxPages)) {
         maxPages = count;
       }

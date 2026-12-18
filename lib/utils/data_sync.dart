@@ -42,7 +42,7 @@ class DataSync extends StateController {
     try {
       var result = await Webdav.uploadData(appdata.settings[45]);
       if (!result) {
-        _lastError = 'Upload failed';
+        _lastError = '上传失败，请稍后重试';
       }
     } catch (e) {
       _lastError = e.toString();
@@ -62,7 +62,7 @@ class DataSync extends StateController {
     try {
       var result = await Webdav.downloadData();
       if (!result) {
-        _lastError = 'Download failed';
+        _lastError = '下载失败，请稍后重试';
       }
     } catch (e) {
       _lastError = e.toString();

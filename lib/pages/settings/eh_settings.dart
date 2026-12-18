@@ -140,23 +140,24 @@ class _EhProfileSelectPageState extends State<EhProfileSelectPage> {
     if(keys != null){
       keys.sort();
     }
-    return ListView.builder(
-      itemCount: profiles!.length,
-      itemBuilder: (context, index) {
-        var key = keys!.elementAt(index);
-        var value = profiles![key]!;
-        return RadioListTile<String>(
-          title: Text(value),
-          value: key,
-          groupValue: appdata.settings[75],
-          onChanged: (value) async {
-            setState(() {
-              appdata.settings[75] = key;
-            });
-            appdata.updateSettings();
-          },
-        );
+    return RadioGroup<String>(
+      groupValue: appdata.settings[75],
+      onChanged: (key) {
+        if (key == null) return;
+        setState(() => appdata.settings[75] = key);
+        appdata.updateSettings();
       },
+      child: ListView.builder(
+        itemCount: profiles!.length,
+        itemBuilder: (context, index) {
+          var key = keys!.elementAt(index);
+          var value = profiles![key]!;
+          return RadioListTile<String>(
+            title: Text(value),
+            value: key,
+          );
+        },
+      ),
     );
   }
 }

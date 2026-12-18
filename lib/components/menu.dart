@@ -59,8 +59,8 @@ class DesktopMenuRoute<T> extends PopupRoute<T> {
                       return Container(
                         height: 32,
                         padding: const EdgeInsets.symmetric(horizontal: 12),
-                        color: state.isHovering
-                            ? fluent.FluentTheme.of(context).menuColor.withOpacity(0.1)
+                        color: state.isHovered
+                            ? fluent.FluentTheme.of(context).menuColor.withValues(alpha: 0.1)
                             : Colors.transparent,
                         child: Row(
                           children: [
@@ -95,7 +95,7 @@ class DesktopMenuRoute<T> extends PopupRoute<T> {
                 borderRadius: BorderRadius.circular(4),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withOpacity(0.2),
+                    color: Colors.black.withValues(alpha: 0.2),
                     blurRadius: 4,
                     offset: const Offset(0, 2),
                   ),
@@ -216,7 +216,7 @@ class _MenuRoute<T> extends PopupRoute<T> {
             child: GlassContainer(
               width: width,
               useOwnLayer: true,
-              shape: LiquidRoundedSuperellipse(borderRadius: 20),
+              shape: const LiquidRoundedSuperellipse(borderRadius: 20),
               settings: LiquidGlassSettings(
                 blur: 18,
                 glassColor: isDark
@@ -268,7 +268,7 @@ class _MenuRoute<T> extends PopupRoute<T> {
                   : null,
               boxShadow: [
                 BoxShadow(
-                  color: context.colorScheme.shadow.withOpacity(0.2),
+                  color: context.colorScheme.shadow.withValues(alpha: 0.2),
                   blurRadius: 8,
                 ),
               ],

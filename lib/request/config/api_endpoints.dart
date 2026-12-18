@@ -1,3 +1,4 @@
+import 'package:pica_comic/foundation/def.dart' show appVersion;
 import 'package:pica_comic/network/update.dart';
 
 class ApiEndpoints {
@@ -5,7 +6,7 @@ class ApiEndpoints {
   static const String githubRepo = 'PicaComic';
 
   /// 当前版本
-  static const String version = '5.1.3';
+  static const String version = appVersion;
 
   /// 规则API级别
   static const int apiLevel = 7;

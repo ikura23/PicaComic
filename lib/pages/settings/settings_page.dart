@@ -25,7 +25,7 @@ import 'package:pica_comic/pages/settings/image_enhance_preview.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/main.dart';
-import 'package:pica_comic/network/app_dio.dart';
+import 'package:pica_comic/network/source_catalog.dart';
 import 'package:pica_comic/pages/about/about_page.dart';
 import 'package:pica_comic/pages/guide_page.dart';
 import 'package:pica_comic/pages/disclaimer.dart';
@@ -59,6 +59,7 @@ import 'package:pica_comic/utils/translations.dart';
 import 'package:pica_comic/utils/font_manager.dart';
 import 'package:pica_comic/pages/settings/font_management_page.dart';
 import 'package:pica_comic/pages/settings/file_manager_page.dart';
+import 'package:pica_comic/pages/translated_comics_page.dart';
 import 'user_comments_page.dart';
 import 'pikacg_leavemsg_page.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
@@ -1318,6 +1319,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             );
             await CacheManager().clear();
             loadingDialog.close();
+            if (!mounted || !context.mounted) return;
             context.showMessage(message: "Cache cleared".tl);
             setState(() {});
           },
@@ -1330,6 +1332,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
               );
               await CacheManager().clear();
               loadingDialog.close();
+              if (!mounted || !context.mounted) return;
               context.showMessage(message: "Cache cleared".tl);
               setState(() {});
             },
@@ -1339,7 +1342,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
         fluent.ListTile(
             title: Text("缓存限制".tl),
             subtitle:
-                Text('${bytesLengthToReadableSize(CacheManager().limitSize)}'),
+                Text(bytesLengthToReadableSize(CacheManager().limitSize)),
             onPressed: setCacheLimit,
             trailing: fluent.Button(
               onPressed: setCacheLimit,
@@ -2809,6 +2812,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             );
             await CacheManager().clear();
             loadingDialog.close();
+            if (!mounted || !context.mounted) return;
             context.showMessage(message: "Cache cleared".tl);
             setState(() {});
           },
@@ -2824,7 +2828,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
         ListTile(
             title: Text("缓存限制".tl),
             subtitle:
-                Text('${bytesLengthToReadableSize(CacheManager().limitSize)}'),
+                Text(bytesLengthToReadableSize(CacheManager().limitSize)),
             onTap: setCacheLimit,
             //trailing: const Icon(Icons.arrow_right),
             trailing: TextButton(

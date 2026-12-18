@@ -140,14 +140,15 @@ class _PositionedListState extends State<PositionedList> {
   final Key _centerKey = UniqueKey();
 
   final registeredElements = ValueNotifier<Set<Element>?>(null);
-  late final ScrollController scrollController;
+  ScrollController? _fallback;
+  ScrollController get scrollController =>
+      widget.controller ?? (_fallback ??= ScrollController());
 
   bool updateScheduled = false;
 
   @override
   void initState() {
     super.initState();
-    scrollController = widget.controller ?? ScrollController();
     scrollController.addListener(_schedulePositionNotificationUpdate);
     _schedulePositionNotificationUpdate();
   }
@@ -155,12 +156,18 @@ class _PositionedListState extends State<PositionedList> {
   @override
   void dispose() {
     scrollController.removeListener(_schedulePositionNotificationUpdate);
+    _fallback?.dispose();
     super.dispose();
   }
 
   @override
   void didUpdateWidget(PositionedList oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      (oldWidget.controller ?? _fallback)
+          ?.removeListener(_schedulePositionNotificationUpdate);
+      scrollController.addListener(_schedulePositionNotificationUpdate);
+    }
     _schedulePositionNotificationUpdate();
   }
 
@@ -173,7 +180,9 @@ class _PositionedListState extends State<PositionedList> {
           controller: scrollController,
           scrollDirection: widget.scrollDirection,
           reverse: widget.reverse,
-          cacheExtent: widget.cacheExtent,
+          scrollCacheExtent: widget.cacheExtent == null
+              ? null
+              : ScrollCacheExtent.pixels(widget.cacheExtent!),
           physics: widget.physics,
           shrinkWrap: widget.shrinkWrap,
           semanticChildCount: widget.semanticChildCount ?? widget.itemCount,
@@ -310,6 +319,10 @@ class _PositionedListState extends State<PositionedList> {
     if (!updateScheduled) {
       updateScheduled = true;
       SchedulerBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !scrollController.hasClients) {
+          updateScheduled = false;
+          return;
+        }
         final elements = registeredElements.value;
         if (elements == null) {
           updateScheduled = false;

@@ -244,7 +244,7 @@ class _SettingsSearchEntry {
 /// 初始化之前安全创建。
 final _settingsSearchIndex = <_SettingsSearchEntry>[
   // --- 0：外观与交互 ---
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '主题选择',
     0,
     keywords: [
@@ -263,22 +263,22 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
       'dynamic',
     ],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '字体',
     0,
     keywords: ['字体', '字型', '字号', '默认字体', '系统字体', 'font', 'font family'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '导入字体',
     0,
     keywords: ['添加字体', '安装字体', '字体文件', 'ttf', 'otf', '导入', 'font'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '字体管理器',
     0,
     keywords: ['管理字体', '删除字体', '字体列表', '字体', 'font'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '深色模式',
     0,
     keywords: [
@@ -295,7 +295,7 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
       'mode',
     ],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '纯黑色模式',
     0,
     keywords: [
@@ -310,7 +310,7 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
       'dark',
     ],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     'Fluent UI',
     0,
     keywords: [
@@ -325,7 +325,7 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
       'windows',
     ],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '液态玻璃效果和导航栏',
     0,
     keywords: [
@@ -340,7 +340,7 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
       'glass',
     ],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '语言',
     0,
     keywords: [
@@ -380,22 +380,22 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
   ),
 
   // --- 1：浏览与过滤 ---
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '初始页面',
     1,
     keywords: ['启动页', '首页', '默认页面', '起始页', '打开应用', 'home', 'initial', 'start'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '默认搜索源',
     1,
     keywords: ['搜索源', '搜索目标', '默认源', '搜索', 'search', 'source'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '关键词屏蔽',
     1,
     keywords: ['屏蔽', '过滤', '黑名单', '关键词', '敏感词', '防和谐', 'block', 'filter', 'keyword'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '检查剪切板中的链接',
     1,
     keywords: [
@@ -410,7 +410,7 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
       'paste',
     ],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '自动识别剪贴板 JM 号',
     1,
     keywords: [
@@ -428,99 +428,99 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
       'paste',
     ],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '页面入口自定义',
     1,
     keywords: ['页面入口', '入口', '自定义页面', '导航', '页面显示', 'tabs', 'pages'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '网络收藏页面',
     1,
     keywords: ['网络收藏', '收藏页面', '收藏夹页面', '入口', '页面'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '探索页面',
     1,
     keywords: ['发现页', '探索', '发现', '入口', '页面', 'explore'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '分类页面',
     1,
     keywords: ['分类', '分类页', '入口', '页面', 'category'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '列表与封面微调',
     1,
     keywords: ['列表', '封面', '微调', '显示', '布局', '缩略图', '纯封面', 'cover', 'list'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '漫画列表显示方式',
     1,
     keywords: ['列表模式', '连续模式', '分页模式', '翻页', '列表', 'layout', 'list'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '完全隐藏屏蔽的作品',
     1,
     keywords: ['隐藏', '屏蔽', '屏蔽作品', '过滤', '黑名单', 'hide', 'block'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '启用侧边翻页栏',
     1,
     keywords: ['侧边栏', '翻页栏', '侧边', '快速翻页', 'sidebar'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '自动添加语言筛选',
     1,
     keywords: ['语言筛选', '自动筛选', '语言', '筛选', 'language', 'filter'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '隐藏列表中的已读内容',
     1,
     keywords: ['已读', '隐藏已读', '列表', '阅读进度', '已读隐藏', 'hide', 'read'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '隐藏的阅读进度阈值',
     1,
     keywords: ['已读阈值', '阅读进度', '进度', '隐藏', '阈值', 'threshold'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '主页历史记录样式',
     1,
     keywords: ['历史记录', '主页历史', '封面', '纯封面', 'history', 'cover'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '漫画块显示模式',
     1,
     keywords: ['漫画块', '显示模式', '详细', '简略', '卡片', 'grid'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '漫画块大小',
     1,
     keywords: ['卡片大小', '漫画块', '大小', '缩放', '尺寸', 'size', 'grid'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '漫画块缩略图布局',
     1,
     keywords: ['缩略图', '封面', '布局', '覆盖', '容纳', '裁剪', 'thumbnail', 'cover'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '显示收藏状态',
     1,
     keywords: ['收藏状态', '收藏标记', '缩略图', '封面', 'favorite', 'bookmark'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '显示阅读位置',
     1,
     keywords: ['阅读位置', '阅读进度', '缩略图', '封面', 'progress'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '图片收藏大小',
     1,
     keywords: ['图片收藏', '大小', '尺寸', '收藏', 'image'],
   ),
 
   // --- 2：阅读设置 ---
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '阅读模式',
     2,
     keywords: [
@@ -537,27 +537,27 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
       'continuous',
     ],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '画面对齐方式',
     2,
     keywords: ['对齐', '居中', '靠上', '靠下', '贴边', '画面', 'align'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '点按翻页',
     2,
     keywords: ['点击翻页', '点屏', '点按', '手势', '翻页', 'tap'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '点按翻页动效',
     2,
     keywords: ['翻页动画', '丝滑', '缓动', '动画', '动效', '瞬切', 'animation', 'transition', 'smooth'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '左右点击均向下一页',
     2,
     keywords: ['点击', '左右', '下一页', '单手', '翻页', 'tap'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '反转点按翻页',
     2,
     keywords: ['反转', '反向', '点击方向', '翻页', 'reverse'],
@@ -568,27 +568,27 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
     keywords: ['音量键', '音量', '按键', '翻页', 'volume'],
     visible: () => App.isAndroid || PlatformUtils.isOhos,
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '自动翻页时间间隔',
     2,
     keywords: ['自动翻页', '自动播放', '间隔', '定时翻页', 'auto', 'interval'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '宽屏时显示控制按钮',
     2,
     keywords: ['宽屏', '控制按钮', '按钮', '平板', '横屏', 'control'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '图片预加载',
     2,
     keywords: ['预加载', '预读', '缓存', '图片加载', 'preload'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '双击缩放',
     2,
     keywords: ['双击', '缩放', '放大', '手势', 'zoom'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '显示页面信息',
     2,
     keywords: ['页码', '页面信息', '信息', '页数', 'page info'],
@@ -599,7 +599,7 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
     keywords: ['屏幕常亮', '常亮', '不熄屏', '亮屏', 'awake', 'screen'],
     visible: () => App.isAndroid,
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '深色模式下降低图片亮度',
     2,
     keywords: ['亮度', '降低亮度', '夜间', '深色', '护眼', 'brightness'],
@@ -622,290 +622,290 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
     keywords: ['时间', '电量', '电池', '状态栏', '时钟', 'battery', 'clock'],
     visible: () => App.isMobile,
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '使用深色背景',
     2,
     keywords: ['深色背景', '背景色', '黑色背景', '夜间', 'background'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '动图播放倍速',
     2,
     keywords: ['动图', 'gif', 'webp', '倍速', '播放速度', '动画速度', '速度', '动画'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '动图循环方式（重新加载生效）',
     2,
     keywords: ['动图', 'gif', 'webp', '循环', '单次', '播放一次', '无限循环', 'loop'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '显示章节评论',
     2,
     keywords: ['章节评论', '评论', '显示评论', 'comment'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '章节末尾显示评论',
     2,
     keywords: ['末尾评论', '章节评论', '评论', 'comment'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '下载时保存章节评论',
     2,
     keywords: ['离线评论', '保存评论', '下载评论', '章节评论', '离线', 'comment'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '管理已保存的章节评论',
     2,
     keywords: ['离线评论管理', '章节评论管理', '已保存评论', '删除评论', '评论管理', 'comment'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '下载漫画时保存普通评论',
     2,
     keywords: ['普通评论', '漫画评论', '保存评论', '离线评论', '下载', 'comment'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '管理已保存的普通评论',
     2,
     keywords: ['普通评论管理', '漫画评论管理', '已保存评论', '删除评论', '评论管理', 'comment'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '图像增强',
     2,
     keywords: ['锐化', '清晰度', '画质', '增强', '滤镜', '图像处理', 'sharpen', 'enhance'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '锐化强度',
     2,
     keywords: ['锐化', '清晰', '画质', '增强', 'sharpen'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '清晰度',
     2,
     keywords: ['清晰', '锐化', '画质', '增强', 'clarity'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '对比度',
     2,
     keywords: ['对比', '画质', '增强', 'contrast'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '色彩鲜艳度',
     2,
     keywords: ['鲜艳', '色彩', '饱和度', '滤镜', '增强', 'vibrance', 'color'],
   ),
 
   // --- 3：收藏与历史 ---
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '快速收藏',
     3,
     keywords: ['快速收藏', '长按收藏', '快捷收藏', '收藏', 'folder', 'quick'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '新收藏添加至',
     3,
     keywords: ['收藏位置', '添加收藏', '收藏夹', '最前', '最后', '排序', 'favorite'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '阅读后移动本地收藏至',
     3,
     keywords: ['阅读后移动', '收藏排序', '本地收藏', '移动收藏', '最前', '最后', 'favorite'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '点击漫画时',
     3,
     keywords: ['点击行为', '点击漫画', '打开方式', '查看信息', '阅读', 'click'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '下拉更新拉取页数',
     3,
     keywords: ['下拉更新', '更新页数', '拉取页数', '刷新', '收藏更新', 'sync', 'update'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '排序方式',
     3,
     keywords: ['收藏排序', '排序', '按收藏数', '按页数', '本地收藏排序', 'sort'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '按最新收藏更新页数',
     3,
     keywords: ['自动同步收藏更新', '收藏更新', '更新页数', '同步收藏', '最新收藏', 'sync', 'update'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '筛选与排序',
     3,
     keywords: ['筛选', '排序', '过滤', '本地收藏', 'filter', 'sort'],
   ),
 
   // --- 4：漫画源 ---
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '漫画源',
     4,
     keywords: ['源', '漫画源管理', '插件', '扩展', 'source', 'extension'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '添加漫画源',
     4,
     keywords: ['添加源', '安装源', '新增漫画源', '导入源', 'add', 'source'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '仓库地址',
     4,
     keywords: ['源仓库', '仓库', '来源库', 'repo', 'repository', 'github'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '常用漫画源(github)',
     4,
     keywords: ['常用源', '漫画源列表', 'github', 'source'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '源状态',
     4,
     keywords: ['源状态检查', '源体检', '健康检查', '状态', 'source health'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '自动更新源与分流',
     4,
     keywords: ['自动更新', '源更新', '分流', '自动更新源', 'update'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '深度体检',
     4,
     keywords: ['体检', '深度检查', '源检查', '诊断', 'health check'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '回退上一版本',
     4,
     keywords: ['回退', '上一版本', '恢复旧版', '脚本回退', '回滚', 'rollback'],
   ),
 
   // --- 5：AI 翻译 ---
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     'AI 翻译',
     5,
     keywords: ['ai翻译', '翻译', '机翻', '汉化', 'translate', 'llm', 'ocr'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     'AI 翻译怎么用',
     5,
     keywords: ['翻译帮助', '使用说明', '教程', '帮助', 'guide', 'help'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '阅读时翻译页面',
     5,
     keywords: ['页面翻译', '翻译页面', '阅读翻译', '实时翻译', 'translate'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     'LLM 服务商',
     5,
     keywords: ['服务商', 'api', 'api key', '模型服务', 'openai', '谷歌翻译', '端点', 'provider'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '翻译提示词',
     5,
     keywords: ['提示词', '翻译指令', '系统提示词', 'prompt'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '测试翻译',
     5,
     keywords: ['测试', '翻译测试', '检测端点', 'api', 'test'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '源语言',
     5,
     keywords: ['原语言', '来源语言', '识别语言', '语言', 'source language'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '目标语言',
     5,
     keywords: ['译文语言', '目标', '翻译成', '语言', 'target language'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '自定义语言',
     5,
     keywords: ['添加语言', '自定义', '语言列表', 'language'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '性能模式',
     5,
     keywords: ['省电', '均衡', '极速', '性能', '速度', 'performance'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '高级设置',
     5,
     keywords: ['高级', '并发', '设置', 'advanced'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '文字消除',
     5,
     keywords: ['消除原文', '去字', '擦除', '文字消除', 'inpaint'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '预翻译每次请求合并页数',
     5,
     keywords: ['预翻译', '合并页数', '批量', 'batch'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     'OCR 并行数（0 = 自动）',
     5,
     keywords: ['ocr', '并行', '并发', '识别线程', 'worker'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '图片下载并发数',
     5,
     keywords: ['图片下载', '并发', '下载线程', 'download'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '翻译请求并发数',
     5,
     keywords: ['翻译并发', '请求并发', '并发', 'api', 'concurrency'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '翻译模型',
     5,
     keywords: ['ocr模型', '识别模型', '模型下载', '离线模型', 'model', 'ocr'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '清除翻译结果',
     5,
     keywords: ['清缓存', '翻译缓存', '清除翻译', '删除翻译', 'cache', 'cleanup'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '自定义翻译脚本',
     5,
     keywords: ['翻译脚本', '脚本', '自定义脚本', 'javascript', 'script'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     'LLM 模型',
     5,
     keywords: ['模型选择', '选择模型', 'llm', 'model'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '选择模型',
     5,
     keywords: ['模型列表', '选择模型', 'model'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '模型下载源',
     5,
     keywords: ['模型源', '下载源', '模型下载', 'model'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '模型占用空间',
     5,
     keywords: ['模型大小', '占用空间', '存储', 'model'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '提示词格式',
     5,
     keywords: ['提示词', '格式', 'prompt'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '文字检测模型',
     5,
     keywords: ['检测模型', 'ocr', '文字检测', 'model'],
   ),
 
   // --- 6：存储、下载与同步 ---
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '本地漫画的存储路径',
     6,
     keywords: ['下载路径', '存储路径', '漫画路径', '保存位置', '目录', 'path', 'storage'],
@@ -916,27 +916,27 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
     keywords: ['下载目录', '下载路径', '修改路径', '选择目录', '文件夹', 'download', 'path'],
     visible: () => App.isDesktop || App.isAndroid,
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '下载线程数',
     6,
     keywords: ['线程', '下载线程', '并发下载', '并行下载', '下载速度', 'thread', 'download'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '缓存大小',
     6,
     keywords: ['缓存', '空间', '占用', '缓存大小', 'cache', 'storage'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '清除缓存',
     6,
     keywords: ['清缓存', '清理缓存', '删除缓存', '释放空间', 'cache', 'clear'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '缓存限制',
     6,
     keywords: ['缓存上限', '自动清理', '清理限制', '缓存大小限制', '限制', 'cache', 'limit'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '设置缓存限制',
     6,
     keywords: ['缓存上限', '自动清理限制', '缓存限制', 'cache', 'limit'],
@@ -947,57 +947,57 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
     keywords: ['文件管理', '浏览文件', '私有目录', '文件夹', 'file manager', 'files'],
     visible: () => App.isMobile || App.isDesktop,
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '删除所有数据',
     6,
     keywords: ['清空所有数据', '清空数据', '重置应用', '恢复出厂', '删除数据', 'clear', 'reset'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '导出用户数据',
     6,
     keywords: ['导出数据', '备份', '导出备份', '数据迁移', '导出', 'backup', 'export'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '导入用户数据',
     6,
     keywords: ['导入数据', '恢复备份', '数据迁移', '导入', '迁移', 'import', 'restore'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '数据同步',
     6,
     keywords: ['云同步', 'webdav', '同步', '备份', '云备份', 'sync', 'cloud'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '从 WebDAV 恢复',
     6,
     keywords: ['webdav', '恢复', '云恢复', '迁移', 'restore', 'webdav'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '选择本地备份',
     6,
     keywords: ['本地备份', '导入备份', '恢复', '迁移', 'backup', 'import'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '自动同步数据',
     6,
     keywords: ['自动同步', '同步', '云同步', 'webdav', 'auto sync'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '跳过同步字段',
     6,
     keywords: ['跳过同步', '同步排除', '不同步', '字段', 'skip', 'sync'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '从文件补导历史搜索',
     6,
     keywords: ['历史搜索', '补导', '搜索历史', '导入历史', '迁移', 'search history'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     'App数据目录',
     6,
     keywords: ['数据目录', '应用目录', '存储路径', '目录', 'app data'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '转移数据',
     6,
     keywords: ['迁移数据', '转移', '移动数据', 'transfer', 'migrate'],
@@ -1010,22 +1010,22 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
   ),
 
   // --- 7：网络与安全 ---
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '网络诊断',
     7,
     keywords: ['网络检测', '诊断', '网络状态', '连接测试', 'jm线路', 'network'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     'JM 线路',
     7,
     keywords: ['jm', '禁漫线路', '线路', '线路选择', '延迟', '选优', 'jm line'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '重新选优',
     7,
     keywords: ['重新选择', '选优', '线路优化', '重新测速', '延迟', 'optimize'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '代理设置',
     7,
     keywords: [
@@ -1041,7 +1041,7 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
       'proxy',
     ],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '需要身份验证',
     7,
     keywords: [
@@ -1077,89 +1077,89 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
     keywords: ['深度链接', 'deeplink', '链接', '打开方式', 'app link'],
     visible: () => App.isAndroid,
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     'Hosts',
     7,
     keywords: ['hosts', 'dns', '域名', 'hosts规则', '已废弃', 'deprecated'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '高级 / 已废弃',
     7,
     keywords: ['高级', '已废弃', 'hosts', '实验性', '旧功能'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '规则',
     7,
     keywords: ['规则', 'rule', 'rule.json', 'hosts', '代理规则'],
   ),
 
   // --- 8：关于与诊断 ---
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '检查更新',
     8,
     keywords: ['更新', '版本', '升级', '新版本', 'update', 'version'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '启动时检查更新',
     8,
     keywords: ['自动检查更新', '启动检查', '更新', 'update'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '历史版本',
     8,
     keywords: ['版本历史', '更新日志', '旧版本', 'release notes', 'history'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '使用方法',
     8,
     keywords: ['使用说明', '教程', '帮助', '指南', '怎么用', 'guide', 'help', 'manual'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '开源许可证',
     8,
     keywords: ['许可证', '开源', 'license', 'licenses'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '项目地址',
     8,
     keywords: ['仓库', 'github', '源码', '项目主页', 'repo', 'source'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '问题反馈 (Github)',
     8,
     keywords: ['反馈', '问题', 'bug', 'issue', 'github'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '用户协议与免责声明',
     8,
     keywords: ['用户协议', '免责声明', '隐私政策', '协议', 'disclaimer', 'agreement'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '应用日志',
     8,
     keywords: ['日志', '运行日志', '报错', '错误', '诊断', 'log', 'logs', 'crash', 'error', 'diagnostics'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     'Debug',
     8,
     keywords: ['调试', '调试工具', '排查', 'debug', '开发'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '重新加载配置文件',
     8,
     keywords: ['重载', '重新加载', '配置', '刷新配置', 'reload'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '打开日志',
     8,
     keywords: ['日志', '查看日志', '报错', 'log', 'open log'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     '忽略证书错误',
     8,
     keywords: ['证书', 'ssl', 'tls', '证书错误', '忽略证书'],
   ),
-  _SettingsSearchEntry(
+  const _SettingsSearchEntry(
     'JS Evaluator',
     8,
     keywords: ['js', 'javascript', '求值器', 'js 求值器', '脚本', 'eval'],

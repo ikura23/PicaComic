@@ -316,6 +316,7 @@ class TranslationWorker {
   final _workers = <_IsolateWorker>[];
 
   bool _isWarm = false;
+  int _generation = 0;
 
   /// Whether a recognition request has already come back. Until it has, the
   /// next one also pays for loading the ONNX models into a fresh isolate —
@@ -345,6 +346,7 @@ class TranslationWorker {
     // Keep total ONNX intra-op threads ~= cores: dividing by the pool size
     // avoids oversubscribing the CPU (which would make more workers slower).
     var intraThreads = (Platform.numberOfProcessors ~/ poolSize).clamp(1, 4);
+    final generation = _generation;
     var worker = _pickWorker(poolSize);
     return worker
         .ocrPage(
@@ -353,7 +355,10 @@ class TranslationWorker {
           paths: paths,
           intraThreads: intraThreads,
         )
-        .whenComplete(() => _isWarm = true);
+        .then((blocks) {
+          if (generation == _generation) _isWarm = true;
+          return blocks;
+        });
   }
 
   _IsolateWorker _pickWorker(int poolSize) {
@@ -385,6 +390,7 @@ class TranslationWorker {
 
   /// Frees model memory in every worker (sessions re-create lazily).
   void release() {
+    _generation++;
     for (var w in _workers) {
       w.release();
     }
@@ -394,6 +400,8 @@ class TranslationWorker {
 
   /// Kills all worker isolates; they restart lazily on the next request.
   void dispose() {
+    _generation++;
+    _isWarm = false;
     for (var w in _workers) {
       w.dispose();
     }
@@ -406,56 +414,84 @@ class TranslationWorker {
 class _IsolateWorker {
   Isolate? _isolate;
   SendPort? _sendPort;
-  Future<void>? _starting;
+  Completer<SendPort?>? _starting;
+  int _waitingForStart = 0;
   ReceivePort? _receivePort;
   final _pending = <int, Completer<Object?>>{};
   int _nextId = 0;
 
-  int get pendingCount => _pending.length;
+  // The first request occupies a slot even before the isolate is ready.
+  int get pendingCount => _pending.length + _waitingForStart;
 
-  Future<void> _ensureStarted() async {
-    if (_sendPort != null) return;
-    if (_starting != null) return _starting;
-    var completer = Completer<void>();
-    _starting = completer.future;
-    var port = ReceivePort();
-    _receivePort = port;
+  Future<SendPort?> _ensureStarted() {
+    if (_sendPort != null) return Future.value(_sendPort);
+    if (_starting != null) return _starting!.future;
+    final ready = _starting = Completer<SendPort?>();
+    final port = _receivePort = ReceivePort();
     port.listen((message) {
+      if (!identical(_receivePort, port)) return;
       if (message is SendPort) {
         _sendPort = message;
-        completer.complete();
+        _starting = null;
+        ready.complete(message);
       } else if (message is _WorkerResponse) {
-        var pending = _pending.remove(message.id);
+        final pending = _pending.remove(message.id);
         if (pending == null) return;
         if (message.error != null) {
           pending.completeError(Exception(message.error));
         } else {
           pending.complete(message.result);
         }
+      } else {
+        dispose();
       }
     });
+    unawaited(_spawn(port));
+    return ready.future;
+  }
+
+  Future<void> _spawn(ReceivePort port) async {
     try {
-      _isolate = await Isolate.spawn(
+      final worker = await Isolate.spawn(
         _workerMain,
         port.sendPort,
         debugName: 'imageTranslationWorker',
+        onExit: port.sendPort,
+        onError: port.sendPort,
       );
-    } catch (e) {
+      if (identical(_receivePort, port)) {
+        _isolate = worker;
+      } else {
+        worker.kill(priority: Isolate.immediate);
+      }
+    } catch (error, stack) {
+      if (!identical(_receivePort, port)) return;
+      _starting?.completeError(error, stack);
       _starting = null;
-      completer.completeError(e);
-      rethrow;
+      dispose();
     }
-    await completer.future;
-    _starting = null;
   }
 
   Future<T> _request<T>(Object Function(int id) build) async {
-    await _ensureStarted();
-    var id = _nextId++;
-    var completer = Completer<Object?>();
+    _waitingForStart++;
+    final SendPort? port;
+    try {
+      port = await _ensureStarted();
+    } finally {
+      _waitingForStart--;
+    }
+    if (port == null || !identical(port, _sendPort)) {
+      throw StateError('图片识别任务已停止');
+    }
+    final id = _nextId++;
+    final completer = Completer<Object?>();
     _pending[id] = completer;
-    _sendPort!.send(build(id));
-    return await completer.future as T;
+    try {
+      port.send(build(id));
+      return await completer.future as T;
+    } finally {
+      _pending.remove(id);
+    }
   }
 
   Future<List<OcrBlock>> ocrPage(
@@ -485,6 +521,7 @@ class _IsolateWorker {
     _isolate?.kill(priority: Isolate.immediate);
     _isolate = null;
     _sendPort = null;
+    _starting?.complete(null);
     _starting = null;
     _receivePort?.close();
     _receivePort = null;

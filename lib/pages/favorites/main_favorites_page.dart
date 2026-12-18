@@ -163,7 +163,7 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
                 Expanded(
                   child: Padding(
                     // 添加顶部内边距，避免内容被顶部栏遮挡
-                    padding: EdgeInsets.only(top: _kTopBarHeight),
+                    padding: const EdgeInsets.only(top: _kTopBarHeight),
                     child: controller.current != null
                         ? buildContent(context)
                         : Container(
@@ -262,9 +262,6 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
 
   Widget buildTopBar(BuildContext context) {
     final iconColor = Theme.of(context).colorScheme.primary;
-    final screenWidth = MediaQuery.of(context).size.width;
-    final isSmallScreen = screenWidth < 1024;
-
     if (controller.isSelectingComics) {
       final content = SizedBox(
         height: _kSecondaryTopBarHeight,
@@ -414,9 +411,6 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
       transitionDuration: const Duration(milliseconds: 300),
       pageBuilder: (BuildContext buildContext, Animation<double> animation,
           Animation<double> secondaryAnimation) {
-        // 保存原始context的引用，用于按钮点击事件
-        final originalContext = context;
-
         return StateBuilder<FavoritesPageController>(
           builder: (controller) => SlideTransition(
             position: Tween<Offset>(
@@ -430,7 +424,7 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
             alignment: Alignment.centerLeft,
             child: Material(
               color: Theme.of(buildContext).colorScheme.surface,
-              child: Container(
+              child: SizedBox(
                 width: 280, // 设置抽屉宽度
                 height: double.infinity,
                 child: Column(
@@ -850,7 +844,7 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
                     ? Theme.of(context)
                         .colorScheme
                         .primaryContainer
-                        .withOpacity(0.3)
+                        .withValues(alpha: 0.3)
                     : null,
                 border: Border(
                   left: BorderSide(
@@ -938,7 +932,7 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
                     ? Theme.of(context)
                         .colorScheme
                         .primaryContainer
-                        .withOpacity(0.3)
+                        .withValues(alpha: 0.3)
                     : null,
                 border: Border(
                   left: BorderSide(
@@ -972,7 +966,7 @@ class FavoritesPage extends StatelessWidget with _LocalFavoritesManager {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.surfaceVariant,
+                      color: Theme.of(context).colorScheme.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
@@ -1331,13 +1325,18 @@ class _ComicsPageViewState extends StateWithController<ComicsPageView> {
   }
 
   Future<void> onRefresh(context) async {
-    return startFolderSync(context, folderSync()!);
+    final sync = folderSync();
+    if (sync == null) return;
+    return startFolderSync(context, sync);
   }
 
   Widget buildFolderComics(String folder) {
     if (comics.isEmpty) {
       return buildEmptyView();
     }
+    final hasFolderSync = folderSync() != null;
+    final pageController = StateController.find<FavoritesPageController>();
+    final selectedComics = widget.selectedComics.toSet();
 
     return Scaffold(
       resizeToAvoidBottomInset: false,
@@ -1347,7 +1346,7 @@ class _ComicsPageViewState extends StateWithController<ComicsPageView> {
         context: context,
         child: RefreshIndicator(
           notificationPredicate: (notify) {
-            return folderSync() != null;
+            return hasFolderSync;
           },
           onRefresh: () => onRefresh(context),
           child: Scrollbar(
@@ -1388,12 +1387,11 @@ class _ComicsPageViewState extends StateWithController<ComicsPageView> {
                         onLongPressed: () => widget.onLongPressed(comic),
                         showFolderInfo: true,
                       );
-                      StateController.find<FavoritesPageController>()
-                          .openComicMenuFuncs[comic] = tile.showMenu;
+                      pageController.openComicMenuFuncs[comic] = tile.showMenu;
 
                       Color? color;
 
-                      if (widget.selectedComics.contains(comic)) {
+                      if (selectedComics.contains(comic)) {
                         color = Theme.of(context)
                             .colorScheme
                             .surfaceContainerHighest;
@@ -1419,7 +1417,7 @@ class _ComicsPageViewState extends StateWithController<ComicsPageView> {
       floatingActionButton: AnimatedSwitcher(
         duration: const Duration(milliseconds: 150),
         reverseDuration: const Duration(milliseconds: 150),
-        child: showFB && folderSync() != null ? buildFAB() : const SizedBox(),
+        child: showFB && hasFolderSync ? buildFAB() : const SizedBox(),
         transitionBuilder: (widget, animation) {
           var tween =
               Tween<Offset>(begin: const Offset(0, 1), end: const Offset(0, 0));
@@ -1504,14 +1502,6 @@ class _FoldersReorderPageState extends State<_FoldersReorderPage> {
   final _scrollController = ScrollController();
   final _key = GlobalKey();
 
-  Color lightenColor(Color color, double lightenValue) {
-    int red = (color.red + ((255 - color.red) * lightenValue)).round();
-    int green = (color.green + ((255 - color.green) * lightenValue)).round();
-    int blue = (color.blue + ((255 - color.blue) * lightenValue)).round();
-
-    return Color.fromARGB(color.alpha, red, green, blue);
-  }
-
   @override
   void dispose() {
     if (changed) {
@@ -1570,8 +1560,8 @@ class _FoldersReorderPageState extends State<_FoldersReorderPage> {
               },
               dragChildBoxDecoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(8),
-                  color: lightenColor(
-                      Theme.of(context).splashColor.withOpacity(1), 0.2)),
+                  color: Color.lerp(Theme.of(context).splashColor.withValues(alpha: 1),
+                      Colors.white, 0.2)),
               builder: (children) {
                 return GridView(
                   key: _key,

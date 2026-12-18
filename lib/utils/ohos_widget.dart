@@ -138,10 +138,8 @@ class OhosWidgetService {
   }
 
   String _toHex(Color color) {
-    return '#${color.red.toRadixString(16).padLeft(2, '0')}'
-            '${color.green.toRadixString(16).padLeft(2, '0')}'
-            '${color.blue.toRadixString(16).padLeft(2, '0')}'
-        .toUpperCase();
+    final rgb = color.toARGB32() & 0xffffff;
+    return '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
   }
 
   Future<void> _flushPendingHistorySnapshot() async {

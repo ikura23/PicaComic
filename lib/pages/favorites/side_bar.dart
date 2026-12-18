@@ -244,7 +244,7 @@ class _LeftBarState extends State<_LeftBar> implements FolderList {
       alignment: Alignment.centerLeft,
       decoration: BoxDecoration(
         color: isSelected
-            ? Theme.of(context).colorScheme.primaryContainer.withOpacity(0.36)
+            ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.36)
             : null,
         border: Border(
           left: BorderSide(
@@ -325,7 +325,7 @@ class _LeftBarState extends State<_LeftBar> implements FolderList {
       alignment: Alignment.centerLeft,
       decoration: BoxDecoration(
         color: isSelected
-            ? Theme.of(context).colorScheme.primaryContainer.withOpacity(0.36)
+            ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.36)
             : null,
         border: Border(
           left: BorderSide(

@@ -41,7 +41,8 @@ class _HitomiSettingsState extends State<HitomiSettings> {
         }else {
           appdata.settings[87] = text;
           appdata.updateSettings();
-          setState(() {});
+          if (mounted) setState(() {});
+          return null;
         }
       },
     );

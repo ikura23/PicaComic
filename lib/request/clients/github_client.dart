@@ -3,7 +3,6 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/request/config/api_endpoints.dart';
 import 'package:pica_comic/request/core/dio_factory.dart';
-import 'package:pica_comic/utils/extensions.dart';
 
 import '../../utils/translations.dart';
 

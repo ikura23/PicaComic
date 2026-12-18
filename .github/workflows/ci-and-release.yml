@@ -35,10 +35,42 @@ jobs:
         run: sudo apt-get update -y && sudo apt-get install -y libsqlite3-dev
       - name: Get dependencies
         run: flutter pub get
+      - name: Build flutter_qjs native library for Dart VM tests
+        run: |
+          set -euo pipefail
+          FLUTTER_QJS_DIR="$(python3 - <<'PY'
+          import json
+          import pathlib
+          import urllib.parse
+
+          config = json.loads(pathlib.Path(".dart_tool/package_config.json").read_text(encoding="utf-8"))
+          for package in config["packages"]:
+              if package["name"] != "flutter_qjs":
+                  continue
+              root_uri = package["rootUri"]
+              if not root_uri.startswith("file://"):
+                  raise SystemExit(f"flutter_qjs rootUri 不是本地 file URI: {root_uri}")
+              print(pathlib.Path(urllib.parse.unquote(root_uri[len("file://"):])).resolve())
+              break
+          else:
+              raise SystemExit("package_config.json 中未找到 flutter_qjs")
+          PY
+          )"
+          test -f "$FLUTTER_QJS_DIR/cxx/quickjs.cmake"
+          test -f "$FLUTTER_QJS_DIR/cxx/ffi.cpp"
+          test -f "$FLUTTER_QJS_DIR/cxx/quickjs-ng/quickjs.c"
+          cmake -S scripts/test_qjs -B build/test_qjs -DCMAKE_BUILD_TYPE=Release -DFLUTTER_QJS_DIR="$FLUTTER_QJS_DIR"
+          cmake --build build/test_qjs --config Release --parallel "$(nproc)"
+          test -f build/test_qjs/libflutter_qjs_plugin.so
       - name: Analyze full workspace
         run: flutter analyze --no-pub --no-fatal-infos --no-fatal-warnings
+      - name: Test APK validation
+        run: python3 -m unittest discover -s scripts -p test_verify_apks.py
       - name: Run offline tests
-        run: flutter test --exclude-tags live
+        run: |
+          set -euo pipefail
+          export LD_LIBRARY_PATH="$PWD/build/test_qjs${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          flutter test --exclude-tags live
 
   build-android:
     name: Build Android APKs
@@ -82,14 +114,26 @@ jobs:
       - name: Get dependencies
         run: flutter pub get
       - name: Build release APKs (arm64-v8a + x86_64 + universal)
-        run: flutter build apk --release --split-debug-info=build/app/outputs/symbols
+        run: flutter build apk --release --target-platform=android-arm64,android-x64 --split-debug-info=build/app/outputs/symbols
       - name: Collect APKs & SHA256
         run: |
+          set -euo pipefail
+          APK_DIR="build/app/outputs/apk/release"
+          shopt -s nullglob
+          ARM64=("$APK_DIR"/PicaComic-*-arm64-v8a.apk)
+          [ "${#ARM64[@]}" -eq 1 ] || { echo "::error::期望恰好 1 个 arm64-v8a APK，实际 ${#ARM64[@]} 个"; exit 1; }
+          BASE="$(basename "${ARM64[0]%-arm64-v8a.apk}")"
           mkdir -p dist-android
-          find build/app/outputs/flutter-apk build/app/outputs/apk/release -maxdepth 2 -type f -name '*.apk' -exec cp -f {} dist-android/ \; 2>/dev/null || true
-          ls -lh dist-android/
+          for name in "${BASE}-arm64-v8a.apk" "${BASE}-x86_64.apk" "${BASE}.apk"; do
+            [ -s "$APK_DIR/$name" ] || { echo "::error::缺少或为空: $APK_DIR/$name"; exit 1; }
+            cp -f "$APK_DIR/$name" "dist-android/$name"
+          done
+          APK_COUNT="$(find dist-android -maxdepth 1 -type f -name '*.apk' | wc -l | tr -d ' ')"
+          [ "$APK_COUNT" -eq 3 ] || { echo "::error::期望恰好收集 3 份正式 APK（arm64-v8a、x86_64、通用），实际为 $APK_COUNT 份。"; exit 1; }
           (cd dist-android && sha256sum *.apk > SHA256SUMS-android.txt)
           cat dist-android/SHA256SUMS-android.txt
+      - name: Verify native libraries and ABI coverage
+        run: python3 scripts/verify_apks.py dist-android
       - uses: actions/upload-artifact@v4
         with:
           name: dist-android

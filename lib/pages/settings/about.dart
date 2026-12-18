@@ -38,9 +38,9 @@ class _AboutSettingsState extends State<AboutSettings> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
+                const Text(
                   "Pica Comic · V$appVersion",
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 17,
                     fontWeight: FontWeight.w600,
                   ),
@@ -149,15 +149,15 @@ class _AboutSettingsState extends State<AboutSettings> {
           common: true,
           children: [
             ListTile(
-              title: Text('应用日志'),
-              subtitle: Text('搜索、筛选和导出运行日志'),
-              leading: Icon(Icons.receipt_long_outlined),
+              title: const Text('应用日志'),
+              subtitle: const Text('搜索、筛选和导出运行日志'),
+              leading: const Icon(Icons.receipt_long_outlined),
               onTap: () => context.to(() => const LogsPage()),
             ),
             ListTile(
               title: const Text('Debug'),
               subtitle: const Text('高级排查工具'),
-              leading: Icon(Icons.code),
+              leading: const Icon(Icons.code),
               onTap: () => context.to(
                 () => Scaffold(
                   appBar: Appbar(
@@ -203,7 +203,6 @@ class _SettingsPageView extends StatelessWidget {
     required this.sections,
     this.description,
     this.intro,
-    this.showHeader = true,
     this.onBack,
   });
 
@@ -211,7 +210,6 @@ class _SettingsPageView extends StatelessWidget {
   final String? description;
   final List<_SettingsSection> sections;
   final Widget? intro;
-  final bool showHeader;
   final VoidCallback? onBack;
 
   @override
@@ -299,20 +297,19 @@ class _SettingsPageView extends StatelessWidget {
         color: colors.surface,
         child: Column(
           children: [
-            if (showHeader)
-              Appbar(
-                title: Text(
-                  "设置".tl,
-                  style: const TextStyle(fontSize: 14),
-                ),
-                leading: onBack == null
-                    ? null
-                    : IconButton(
-                        icon: const Icon(Icons.arrow_back),
-                        onPressed: onBack,
-                      ),
-                backgroundColor: colors.surface,
+            Appbar(
+              title: Text(
+                "设置".tl,
+                style: const TextStyle(fontSize: 14),
               ),
+              leading: onBack == null
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.arrow_back),
+                      onPressed: onBack,
+                    ),
+              backgroundColor: colors.surface,
+            ),
             Expanded(child: body),
           ],
         ),
@@ -323,11 +320,10 @@ class _SettingsPageView extends StatelessWidget {
 
 /// Mirrors Pica Comic's `_SettingsGroup`: a titled, rounded card with dividers.
 class _SettingsGroup extends StatelessWidget {
-  const _SettingsGroup({this.title, required this.children, this.columns = 1});
+  const _SettingsGroup({this.title, required this.children});
 
   final String? title;
   final List<Widget> children;
-  final int columns;
 
   @override
   Widget build(BuildContext context) {
@@ -358,21 +354,9 @@ class _SettingsGroup extends StatelessWidget {
             clipBehavior: Clip.antiAlias,
             child: Column(
               children: [
-                for (var i = 0; i < children.length; i += columns) ...[
+                for (var i = 0; i < children.length; i++) ...[
                   if (i > 0) const Divider(indent: 16, endIndent: 16),
-                  if (columns == 1 || i + 1 == children.length)
-                    children[i]
-                  else
-                    IntrinsicHeight(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(child: children[i]),
-                          const VerticalDivider(width: 1, thickness: 0.6),
-                          Expanded(child: children[i + 1]),
-                        ],
-                      ),
-                    ),
+                  children[i],
                 ],
               ],
             ),

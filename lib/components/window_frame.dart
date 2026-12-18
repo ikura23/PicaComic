@@ -4,20 +4,9 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
-import 'package:pica_comic/pages/accounts_page.dart';
-import 'package:pica_comic/pages/history_page.dart';
-import 'package:pica_comic/pages/image_favorites.dart';
-import 'package:pica_comic/pages/main_page.dart';
-import 'package:pica_comic/pages/pre_search_page.dart';
-import 'package:pica_comic/pages/settings/settings_page.dart';
-import 'package:pica_comic/utils/translations.dart';
-import 'package:pica_comic/pages/download_page.dart';
-import 'package:pica_comic/pages/downloading_page.dart';
 import 'package:window_manager/window_manager.dart';
 import '../foundation/comic_source/comic_source.dart';
-import 'components.dart';
 
 const _kTitleBarHeight = 36.0;
 
@@ -597,7 +586,7 @@ class _VirtualWindowFrameState extends State<VirtualWindowFrame>
         color: Colors.transparent,
         boxShadow: <BoxShadow>[
           BoxShadow(
-            color: Colors.black.withOpacity(_isFocused ? 0.4 : 0.2),
+            color: Colors.black.withValues(alpha: _isFocused ? 0.4 : 0.2),
             blurRadius: 4,
           )
         ],

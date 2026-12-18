@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/network/picacg_network/methods.dart';
-import 'package:pica_comic/network/picacg_network/models.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/picacg/comments_page.dart';
 import 'package:pica_comic/utils/translations.dart';
@@ -226,7 +225,7 @@ class UserCommentTile extends StatelessWidget {
           ),
         ),
         Divider(
-          color: theme.outline.withOpacity(0.5),
+          color: theme.outline.withValues(alpha: 0.5),
           thickness: 1,
           height: 1,
           indent: 16,

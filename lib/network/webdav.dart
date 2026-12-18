@@ -17,23 +17,10 @@ import 'package:webdav_client/webdav_client.dart';
 
 import '../base.dart';
 
-Future<bool> _retryZone(Future<bool> Function() fn) async {
-  int time = 1;
-  while (time < 1 << 3) {
-    var res = await fn();
-    if (res) {
-      return true;
-    }
-    await Future.delayed(Duration(seconds: time));
-    time *= 2;
-  }
-  return false;
-}
-
 class Webdav {
   static bool _isOperating = false;
 
-  static bool _haveWaitingTask = false;
+  static String? _waitingAutoConfig;
 
   /// 导入/预合并期间抑制内部子模块反手触发二次上传。
   static bool suppressAutoUpload = false;
@@ -41,6 +28,8 @@ class Webdav {
   static Timer? _autoUploadDebounce;
 
   static final SyncRateLimitBackoff _rateLimitBackoff = SyncRateLimitBackoff();
+
+  static final WebDavConfigGuard _configGuard = WebDavConfigGuard();
 
   static int _lastSyncedFavCount = 0;
   static int _lastSyncedHistoryCount = 0;
@@ -53,6 +42,39 @@ class Webdav {
     _lastSyncedHistoryCount = HistoryManager().length;
   }
 
+  static void _discardStaleTasksOnConfigSwitch() {
+    _autoUploadDebounce?.cancel();
+    _autoUploadDebounce = null;
+    _waitingAutoConfig = null;
+    _rateLimitBackoff.recordSuccess();
+  }
+
+  static WebDavTaskConfigSnapshot _beginTask(
+    String config, {
+    required String savedConfigAtStart,
+    required bool isManualExplicit,
+  }) {
+    final previous = _configGuard.lastConfig;
+    // 每个操作只捕获自己启动时的已保存配置局部快照，不共享全生命周期基线。
+    final task = _configGuard.captureTask(
+      taskConfig: config,
+      savedConfigAtStart: savedConfigAtStart,
+      isManualExplicit: isManualExplicit,
+    );
+    if (previous != null && previous != config) {
+      _discardStaleTasksOnConfigSwitch();
+    }
+    return task;
+  }
+
+  static bool _isTaskCurrent(WebDavTaskConfigSnapshot task) {
+    // 旧任务只丢弃自己，绝不清理/取消新账号的待办或退避状态。
+    return _configGuard.isStillCurrent(
+      task,
+      currentConfig: appdata.settings[45],
+    );
+  }
+
   /// 后台自动同步入口：带 6 秒防抖与 429 冷却退避，避免频繁写入触发网盘限流。
   static void scheduleAutoUpload() {
     if (suppressAutoUpload || !appdata.autoSyncEnabled) return;
@@ -60,16 +82,18 @@ class Webdav {
     if (configs.length != 4 || configs.elementAtOrNull(0) == "") {
       return;
     }
-    if (_rateLimitBackoff.isCoolingDown(DateTime.now())) {
-      LogManager.addLog(
-        LogLevel.warning,
-        "Sync",
-        "WebDAV is cooling down after 429 rate limit until ${_rateLimitBackoff.cooldownUntil}",
-      );
-      return;
-    }
+    final observedConfig = appdata.settings[45];
+    _beginTask(
+      observedConfig,
+      savedConfigAtStart: observedConfig,
+      isManualExplicit: false,
+    );
+    final delay = _rateLimitBackoff.nextUploadDelay(DateTime.now(), _autoUploadDelay);
+    final scheduledConfig = observedConfig;
     _autoUploadDebounce?.cancel();
-    _autoUploadDebounce = Timer(_autoUploadDelay, () {
+    _autoUploadDebounce = Timer(delay, () {
+      _autoUploadDebounce = null;
+      if (appdata.settings[45] != scheduledConfig) return;
       unawaited(uploadData());
     });
   }
@@ -81,23 +105,41 @@ class Webdav {
       return true;
     }
     if (!isManual && _rateLimitBackoff.isCoolingDown(DateTime.now())) {
+      scheduleAutoUpload();
       return true;
     }
-    if (!isManual && _haveWaitingTask) {
+    final savedConfigAtStart = appdata.settings[45];
+    final entryConfig = isManual ? config : savedConfigAtStart;
+    if (!isManual && _waitingAutoConfig == entryConfig) {
       return true;
     }
     if (_isOperating) {
-      if (!isManual) _haveWaitingTask = true;
+      if (!isManual) _waitingAutoConfig = entryConfig;
       while (_isOperating) {
         await Future.delayed(const Duration(milliseconds: 100));
+        if (!isManual) {
+          // 等待锁期间被新账号待办取代，或账号已切换：旧等待任务直接放弃。
+          if (_waitingAutoConfig != entryConfig) return true;
+          if (appdata.settings[45] != entryConfig) {
+            _waitingAutoConfig = null;
+            return true;
+          }
+        }
       }
+      if (!isManual && _waitingAutoConfig != entryConfig) return true;
     }
-    if (!isManual) _haveWaitingTask = false;
+    if (!isManual && _waitingAutoConfig == entryConfig) {
+      _waitingAutoConfig = null;
+    }
     _isOperating = true;
     io.File? uploadFile;
 
     try {
-      if (!isManual && !appdata.autoSyncEnabled) return true;
+      if (!isManual && (suppressAutoUpload || !appdata.autoSyncEnabled)) return true;
+      if (!isManual && _rateLimitBackoff.isCoolingDown(DateTime.now())) {
+        scheduleAutoUpload();
+        return true;
+      }
       final effectiveConfig = config ?? appdata.settings[45];
       var configs = effectiveConfig.split(';');
       if (configs.length != 4 || configs.elementAtOrNull(0) == "") {
@@ -106,18 +148,29 @@ class Webdav {
       if (!configs[3].endsWith('/') && !configs[3].endsWith('\\')) {
         configs[3] += '/';
       }
+      final task = _beginTask(
+        effectiveConfig,
+        savedConfigAtStart: savedConfigAtStart,
+        isManualExplicit: isManual,
+      );
+      bool stillCurrent() => _isTaskCurrent(task);
+      if (!stillCurrent()) return false;
 
       // 空库防误覆盖保护：阻止新装机或异常空库在未拉取云端前静默清空远端备份
       final favCount = LocalFavoritesManager().totalComics;
       final histCount = HistoryManager().length;
-      final tombCount = await LocalFavoritesManager().getTombstoneCount() +
-          await HistoryManager().getTombstoneCount();
+      final favoriteTombstoneCount =
+          await LocalFavoritesManager().getTombstoneCount();
+      final historyTombstoneCount = await HistoryManager().getTombstoneCount();
+      final tombCount = favoriteTombstoneCount + historyTombstoneCount;
       if (shouldBlockEmptyUpload(
         localFavoriteCount: favCount,
         localHistoryCount: histCount,
         lastSyncedFavoriteCount: _lastSyncedFavCount,
         lastSyncedHistoryCount: _lastSyncedHistoryCount,
         tombstoneCount: tombCount,
+        favoriteTombstoneCount: favoriteTombstoneCount,
+        historyTombstoneCount: historyTombstoneCount,
         isManualForce: isManual,
       )) {
         LogManager.addLog(
@@ -139,6 +192,7 @@ class Webdav {
 
       client.setConnectTimeout(8000);
       final files = await client.readDir(configs[3]);
+      if (!stillCurrent()) return false;
       final remoteFileNames = <String>[];
       int? maxRemoteVersion;
       for (final file in files) {
@@ -151,53 +205,82 @@ class Webdav {
         }
       }
 
-      // 云端有较新备份时先合并，失败时禁止继续上传。
+      // 云端最新版本与本机不一致（含本机版本因时钟/恢复而偏高）时只合并最新一份；
+      // 手动上传遇到冲突直接终止，绝不隐式导入；任何读取/合并失败都禁止继续上传或清理远端。
       final localVersion = int.tryParse(appdata.settings[46]) ?? 0;
-      if (maxRemoteVersion != null && maxRemoteVersion > localVersion) {
-        if (isManual) {
-          // 手动上传不应悄悄导入云端设置。先请用户明确选择下载。
-          showToast(message: "云端有更新，请先下载合并，再上传");
-          return false;
-        }
+      final uploadPlan = planWebDavUpload(
+        localVersion: localVersion,
+        remoteFileNames: remoteFileNames,
+        isManual: isManual,
+      );
+      if (uploadPlan.action == WebDavUploadAction.manualConflict) {
+        showToast(message: uploadPlan.message ?? "云端版本不一致，请先下载合并，再上传");
+        return false;
+      }
+      if (uploadPlan.action == WebDavUploadAction.mergeLatest) {
         final cachePath = (await getApplicationCacheDirectory()).path;
-        final mergeDownloadPath = "$cachePath/picadata_premerge";
         final prevSuppress = suppressAutoUpload;
         suppressAutoUpload = true;
+        late WebDavPreUploadMergeResult mergeOutcome;
         try {
-          await client.read2File(
-            "${configs[3]}$maxRemoteVersion.picadata",
-            mergeDownloadPath,
+          mergeOutcome = await executeWebDavPreUploadMerge(
+            remoteFileNames: remoteFileNames,
+            allocateTempPath: (candidate) async =>
+                "$cachePath/picadata_premerge_${candidate.version ?? 'legacy'}",
+            downloadCandidate: (candidate, path) async {
+              await client.read2File("${configs[3]}${candidate.name}", path);
+            },
+            importCandidate: (path, candidate, checkTimestamp) async {
+              if (!stillCurrent()) return false;
+              final result = await importBackupFileSafe(
+                path,
+                checkTimestamp: checkTimestamp,
+                keepSyncConfig: true,
+              );
+              if (!result.success || result.skippedByTimestamp) {
+                LogManager.addLog(
+                  LogLevel.warning,
+                  "Sync",
+                  "Pre-upload merge candidate ${candidate.name} was rejected "
+                  "(skippedByTimestamp: ${result.skippedByTimestamp}); "
+                  "aborting upload and remote cleanup.",
+                );
+                return false;
+              }
+              return true;
+            },
+            cleanupTemp: (path) async {
+              final tempFile = io.File(path);
+              if (tempFile.existsSync()) tempFile.deleteSync();
+            },
+            isStillCurrent: stillCurrent,
           );
-          final mergeOk = (await importBackupFileSafe(mergeDownloadPath, keepSyncConfig: true)).success;
-          if (!mergeOk) {
+        } finally {
+          suppressAutoUpload = prevSuppress;
+        }
+        if (!mergeOutcome.success) {
+          if (mergeOutcome.rateLimited) {
+            final cooldown = _rateLimitBackoff.recordRateLimit(DateTime.now());
             LogManager.addLog(
               LogLevel.warning,
               "Sync",
-              "Pre-upload merge returned false ($maxRemoteVersion > $localVersion), aborting upload to prevent overwrite.",
+              "Pre-upload merge rate limited (429), backing off for ${cooldown.inSeconds}s.",
             );
-            return false;
+            if (!isManual) scheduleAutoUpload();
           }
-          LogManager.addLog(
-            LogLevel.info,
-            "Sync",
-            "Merged newer remote backup ($maxRemoteVersion > $localVersion) before uploading.",
-          );
-        } catch (e, s) {
           LogManager.addLog(
             LogLevel.warning,
             "Sync",
-            "Upload aborted after pre-merge error: $e\n$s",
+            "Pre-upload merge failed for latest remote backup, aborting upload and remote cleanup: ${mergeOutcome.error ?? ''}",
           );
-          rethrow;
-        } finally {
-          suppressAutoUpload = prevSuppress;
-          final tempMergeFile = io.File(mergeDownloadPath);
-          if (tempMergeFile.existsSync()) {
-            try {
-              tempMergeFile.deleteSync();
-            } catch (_) {}
-          }
+          return false;
         }
+        LogManager.addLog(
+          LogLevel.info,
+          "Sync",
+          "Merged remote backup ${mergeOutcome.importedName} before uploading.",
+        );
+        if (!stillCurrent()) return false;
       }
 
       final newVersion = nextBackupVersion(
@@ -212,21 +295,28 @@ class Webdav {
         uploadFile.path,
         syncVersion: newVersion,
       );
+      if (!stillCurrent()) return false;
       // 导出期间另一设备可能已上传。留到下次合并，不抢写新版本。
       final latest = await client.readDir(configs[3]);
-      if (latest.any((f) => (backupVersion(f.name ?? '') ?? -1) >
-          (maxRemoteVersion ?? -1))) {
+      if (!stillCurrent()) return false;
+      if (hasNewerRemoteBackup(
+        latest.map((f) => f.name ?? ''),
+        maxRemoteVersion,
+      )) {
         if (!isManual) scheduleAutoUpload();
         return false;
       }
       if (!isManual && (!appdata.autoSyncEnabled || appdata.settings[45] != effectiveConfig)) return false;
+      if (!stillCurrent()) return false;
       client.c.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
         if (options.method == 'PUT') options.headers['If-None-Match'] = '*';
         handler.next(options);
       }));
       await client.writeFromFile(localZip, "${configs[3]}$uploadName");
+      if (!stillCurrent()) return false;
       appdata.settings[46] = newVersion.toString();
       await appdata.updateSettings(false);
+      await appdata.flushPendingSettingsWrite();
       _rateLimitBackoff.recordSuccess();
       _recordSyncedBaseline();
 
@@ -237,6 +327,7 @@ class Webdav {
         keepCount: _maxRemoteBackups,
       );
       for (final oldName in expired) {
+        if (!stillCurrent()) break;
         try {
           await client.remove("${configs[3]}$oldName");
         } catch (_) {
@@ -247,6 +338,7 @@ class Webdav {
     } catch (e, s) {
       if (isRateLimitError(e)) {
         final cooldown = _rateLimitBackoff.recordRateLimit(DateTime.now());
+        if (!isManual) scheduleAutoUpload();
         LogManager.addLog(
           LogLevel.warning,
           "Sync",
@@ -267,23 +359,42 @@ class Webdav {
     }
   }
 
-  static Future<bool> downloadData([String? config]) async {
+  /// [selectedBackupName] 是用户明确选中的旧备份候选文件名；只有显式提供时
+  /// 才允许定向恢复旧备份，自动下载与未指定候选的手动恢复只尝试最新一份。
+  static Future<bool> downloadData([
+    String? config,
+    String? selectedBackupName,
+  ]) async {
+    final savedConfigAtStart = appdata.settings[45];
+    final entryBaseConfig = config ?? savedConfigAtStart;
     while (_isOperating) {
       await Future.delayed(const Duration(milliseconds: 100));
+      // 等待期间账号配置切换：旧等待任务直接放弃，交给新账号自己的任务。
+      if (config == null && appdata.settings[45] != entryBaseConfig) return false;
     }
     _isOperating = true;
     final prevSuppress = suppressAutoUpload;
     suppressAutoUpload = true;
-    bool force = config != null;
+    final isManual = config != null || selectedBackupName != null;
     try {
-      config ??= appdata.settings[45];
-      var configs = config.split(';');
+      if (!isManual && _rateLimitBackoff.isCoolingDown(DateTime.now())) {
+        return false;
+      }
+      final effectiveConfig = config ?? appdata.settings[45];
+      var configs = effectiveConfig.split(';');
       if (configs.length != 4 || configs.elementAtOrNull(0) == "") {
-        return !force;
+        return !isManual;
       }
       if (!configs[3].endsWith('/') && !configs[3].endsWith('\\')) {
         configs[3] += '/';
       }
+      final task = _beginTask(
+        effectiveConfig,
+        savedConfigAtStart: savedConfigAtStart,
+        isManualExplicit: isManual,
+      );
+      bool stillCurrent() => _isTaskCurrent(task);
+      if (!stillCurrent()) return false;
       LogManager.addLog(LogLevel.info, "network", "Downloading Data");
       var client = newClient(
         configs[0],
@@ -294,39 +405,98 @@ class Webdav {
       client.setConnectTimeout(8000);
       try {
         var files = await client.readDir(configs[3]);
-        int? maxVersion;
+        if (!stillCurrent()) return false;
+        final remoteNames = <String>[];
         for (var file in files) {
           var name = file.name;
-          if (name != null) {
-            final version = backupVersion(name);
-            if (version != null) {
-              maxVersion = max(maxVersion ?? 0, version);
-            }
-          }
+          if (name != null) remoteNames.add(name);
         }
-
-        if (!force && maxVersion.toString() == appdata.settings[46]) {
+        final localVersion = int.tryParse(appdata.settings[46]) ?? 0;
+        final plan = planWebDavDownload(
+          remoteFileNames: remoteNames,
+          localVersion: localVersion,
+          isManual: isManual,
+          selectedBackupName: selectedBackupName,
+        );
+        if (plan.action == WebDavDownloadPlanAction.failure) {
+          LogManager.addLog(
+            LogLevel.warning,
+            "Sync",
+            plan.message ?? "No available remote backup.",
+          );
+          return false;
+        }
+        if (plan.action == WebDavDownloadPlanAction.noUpdate) {
           LogManager.addLog(LogLevel.info, "Sync",
               "No updated version of data.\nStop downloading data.");
-          _recordSyncedBaseline();
+          // 无更新不重置空库保护基线。
           return true;
         }
-
-        final fileName =
-            maxVersion != null ? "$maxVersion.picadata" : "picadata";
-
-        var cachePath = (await getApplicationCacheDirectory()).path;
-        await client.read2File("${configs[3]}$fileName", "$cachePath/picadata");
-        final res = (await importBackupFileSafe("$cachePath/picadata",
-            checkTimestamp: !force, keepSyncConfig: true)).success;
-        if (res) {
+        final cachePath = (await getApplicationCacheDirectory()).path;
+        final stamp = DateTime.now().microsecondsSinceEpoch;
+        final outcome = await executeWebDavDownloadAttempt(
+          plan: plan,
+          allocateTempPath: (candidate) async =>
+              '$cachePath/picadata_${stamp}_${candidate.version ?? 'legacy'}.tmp',
+          downloadCandidate: (candidate, path) async {
+            await client.read2File("${configs[3]}${candidate.name}", path);
+          },
+          importCandidate: (path, candidate, checkTimestamp) async {
+            if (!stillCurrent()) {
+              return const WebDavImportOutcome(success: false);
+            }
+            final result = await importBackupFileSafe(
+              path,
+              checkTimestamp: checkTimestamp,
+              keepSyncConfig: true,
+            );
+            return WebDavImportOutcome(
+              success: result.success,
+              skippedByTimestamp: result.skippedByTimestamp,
+            );
+          },
+          cleanupTemp: (path) async {
+            final tempFile = io.File(path);
+            if (tempFile.existsSync()) tempFile.deleteSync();
+          },
+          isStillCurrent: stillCurrent,
+        );
+        if (outcome.rateLimited) {
+          final cooldown = _rateLimitBackoff.recordRateLimit(DateTime.now());
+          LogManager.addLog(
+            LogLevel.warning,
+            "Sync",
+            "WebDAV download rate limited (429), backing off for ${cooldown.inSeconds}s.",
+          );
+          return false;
+        }
+        if (!outcome.success) {
+          LogManager.addLog(
+            LogLevel.error,
+            "Sync",
+            "Failed to download latest backup from webdav server: ${outcome.error ?? ''}",
+          );
+          return false;
+        }
+        if (outcome.imported) {
           _rateLimitBackoff.recordSuccess();
           _recordSyncedBaseline();
+        } else if (outcome.skippedByTimestamp) {
+          LogManager.addLog(
+            LogLevel.info,
+            "Sync",
+            "Remote backup ${outcome.candidateName} skipped by version check; keeping local data.",
+          );
         }
-        return res;
+        return true;
       } catch (e, s) {
         if (isRateLimitError(e)) {
-          _rateLimitBackoff.recordRateLimit(DateTime.now());
+          final cooldown = _rateLimitBackoff.recordRateLimit(DateTime.now());
+          LogManager.addLog(
+            LogLevel.warning,
+            "Sync",
+            "WebDAV request rate limited (429), backing off for ${cooldown.inSeconds}s.",
+          );
         }
         LogManager.addLog(LogLevel.error, "Sync",
             "Failed to download data from webdav server.\n$e\n$s");
@@ -338,8 +508,11 @@ class Webdav {
     }
   }
 
-  /// 仅从 WebDAV 拉取最新备份到本地缓存路径，供欢迎页与设置页做“体检预览后再确认导入”。
-  static Future<String> downloadLatestBackupToCache(String config) async {
+  /// 列出远端合法备份候选（版本降序，旧版 picadata 最后兜底），
+  /// 供显式旧备份选择使用；不自动选择或导入任何候选。
+  static Future<List<WebDavBackupCandidate>> listRemoteBackupCandidates(
+    String config,
+  ) async {
     final configs = config.split(';');
     if (configs.length != 4 || configs[0].trim().isEmpty) {
       throw Exception('请完整填写 WebDAV 服务器地址、用户名、密码与远端路径。');
@@ -359,21 +532,67 @@ class Webdav {
     );
     client.setConnectTimeout(10000);
     final files = await client.readDir(remoteDir);
-    int? maxVersion;
-    String? fallbackPicadata;
-    for (final file in files) {
-      final name = file.name;
-      if (name == null || name.isEmpty) continue;
-      final version = backupVersion(name);
-      if (version != null) {
-        maxVersion = max(maxVersion ?? 0, version);
-      } else if (name.endsWith('.picadata') || name == 'picadata') {
-        fallbackPicadata = name;
+    return webDavBackupCandidates([
+      for (final file in files)
+        if (file.name != null && file.name!.isNotEmpty) file.name!,
+    ]);
+  }
+
+  /// 仅从 WebDAV 拉取最新备份到本地缓存路径，供欢迎页与设置页做“体检预览后再确认导入”。
+  static Future<String> downloadLatestBackupToCache(
+    String config, {
+    String? selectedBackupName,
+  }) async {
+    final configs = config.split(';');
+    if (configs.length != 4 || configs[0].trim().isEmpty) {
+      throw Exception('请完整填写 WebDAV 服务器地址、用户名、密码与远端路径。');
+    }
+    var remoteDir = configs[3].trim();
+    if (remoteDir.isEmpty) {
+      remoteDir = '/';
+    }
+    if (!remoteDir.endsWith('/') && !remoteDir.endsWith('\\')) {
+      remoteDir += '/';
+    }
+    final client = newClient(
+      configs[0].trim(),
+      user: configs[1].trim(),
+      password: configs[2],
+      debug: false,
+    );
+    client.setConnectTimeout(10000);
+    final files = await client.readDir(remoteDir);
+    final candidates = webDavBackupCandidates([
+      for (final file in files)
+        if (file.name != null && file.name!.isNotEmpty) file.name!,
+    ]);
+    String? fileName;
+    if (selectedBackupName != null) {
+      for (final candidate in candidates) {
+        if (candidate.name == selectedBackupName) {
+          fileName = candidate.name;
+          break;
+        }
+      }
+      if (fileName == null) {
+        throw Exception('未找到指定的远端备份：$selectedBackupName');
+      }
+    } else if (candidates.isNotEmpty) {
+      fileName = candidates.first.name;
+    }
+    if (fileName == null) {
+      // 兼容仅存在旧版无编号 picadata 的服务器。
+      for (final file in files) {
+        final name = file.name;
+        if (name != null && (name == 'picadata' || name.endsWith('.picadata'))) {
+          fileName = name;
+          break;
+        }
       }
     }
-    final fileName = maxVersion != null
-        ? '$maxVersion.picadata'
-        : (fallbackPicadata ?? 'picadata');
+    if (fileName == null) {
+      throw Exception('远端未找到可用备份文件。');
+    }
     final cachePath = (await getApplicationCacheDirectory()).path;
     final outPath =
         '$cachePath/webdav_migrate_${DateTime.now().millisecondsSinceEpoch}.picadata';
@@ -383,22 +602,47 @@ class Webdav {
 
   static void syncData() async {
     if (!appdata.autoSyncEnabled) return;
-    var configs = appdata.settings[45].split(';');
+    final syncConfig = appdata.settings[45];
+    var configs = syncConfig.split(';');
     if (configs.length != 4 || configs.elementAtOrNull(0) == "") {
       return;
     }
-    var controller = showLoadingDialog(
-      App.globalContext!,
+    final task = _beginTask(
+      syncConfig,
+      savedConfigAtStart: syncConfig,
+      isManualExplicit: false,
+    );
+    bool stillCurrent() => _isTaskCurrent(task);
+    final context = App.globalContext;
+    if (context == null || !context.mounted) return;
+    final controller = showLoadingDialog(
+      context,
       barrierDismissible: false,
       allowCancel: true,
       message: "同步数据中".tl,
       cancelButtonText: "隐藏".tl,
     );
-    var res = await _retryZone(Webdav.downloadData);
-    await Future.delayed(const Duration(milliseconds: 50));
-    if (!res) {
-      // 网络超时、断网、5xx 或 429 限流只提示失败，绝不静默永久关闭用户的自动同步开关。
+    var succeeded = false;
+    try {
+      for (var attempt = 0; attempt < 3; attempt++) {
+        if (!appdata.autoSyncEnabled || !stillCurrent()) return;
+        if (_rateLimitBackoff.isCoolingDown(DateTime.now())) break;
+        if (await downloadData()) {
+          succeeded = true;
+          break;
+        }
+        if (!stillCurrent()) return;
+        if (attempt < 2 && !_rateLimitBackoff.isCoolingDown(DateTime.now())) {
+          await Future<void>.delayed(Duration(seconds: 1 << attempt));
+          if (!stillCurrent()) return;
+        }
+      }
+    } catch (error) {
+      LogManager.addLog(LogLevel.warning, 'Sync', '同步失败：${error.runtimeType}');
+    } finally {
       controller.close();
+    }
+    if (!succeeded && context.mounted) {
       showToast(
         message: "下载数据失败, 请检查网络后重试".tl,
         trailing: Button.icon(
@@ -406,8 +650,6 @@ class Webdav {
           icon: const Icon(Icons.refresh),
         ),
       );
-    } else {
-      controller.close();
     }
   }
 }

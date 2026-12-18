@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import '../foundation/app.dart';
+import '../foundation/log.dart';
 
 class HttpProxyRequest {
   String host;
@@ -109,8 +110,7 @@ class HttpProxyServer {
       socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
       socket?.listen((event) => _HttpProxyHandler().handle(event, handler));
     }, (error, stack) async{
-      print(error);
-      print(stack);
+      LogManager.addLog(LogLevel.error, 'HttpProxy', '$error\n$stack');
     });
   }
 

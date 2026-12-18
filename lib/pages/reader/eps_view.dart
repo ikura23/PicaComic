@@ -144,14 +144,8 @@ class _EpsViewState extends State<EpsView>
     var groups = _groupedChapters!.groups.toList();
     var currentGroupIndex = _selectedGroupIndex;
     var group = _groupedChapters!.getGroupByIndex(currentGroupIndex);
-    var groupKeys = group.keys.toList();
     var groupValues = group.values.toList();
     var current = logic.order - 1;
-
-    int currentEpInGroup = current;
-    for (int i = 0; i < currentGroupIndex; i++) {
-      currentEpInGroup -= _groupedChapters!.getGroupByIndex(i).length;
-    }
 
     return Scaffold(
       body: Column(

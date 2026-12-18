@@ -4,14 +4,12 @@ import 'dart:io' as io;
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
-import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
-import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/network/cloudflare.dart';
@@ -207,10 +205,6 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
   final TextEditingController _passwordController = TextEditingController();
   final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
 
-  // 验证状态
-  bool _needCloudflare = false;
-  bool _isVerifying = false;
-  bool _cloudflarePassed = false;
   bool _loading = false;
 
   // PoW 相关
@@ -225,32 +219,6 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
     _usernameController.dispose();
     _passwordController.dispose();
     super.dispose();
-  }
-
-  /// 使用 passCloudflare 进行验证
-  Future<void> _passCloudflareVerification() async {
-    final url = '${NhentaiNetwork().baseUrl}/login/?next=/';
-
-    passCloudflare(
-      CloudflareException(url),
-      () {
-        setState(() {
-          _cloudflarePassed = true;
-          _needCloudflare = false;
-        });
-        _getCookiesAfterCloudflare();
-      },
-    );
-  }
-
-  /// Cloudflare 验证后获取 cookies
-  Future<void> _getCookiesAfterCloudflare() async {
-    try {
-      // 尝试获取 PoW 和 CAPTCHA 配置
-      await _initializeChallenge();
-    } catch (e) {
-      Log.error('NHentaiLogin', 'Error after cloudflare: $e');
-    }
   }
 
   Future<void> _initializeChallenge() async {
@@ -293,7 +261,6 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
       if (_captchaToken == null || _captchaToken!.isEmpty) {
         setState(() {
           _loading = false;
-          _needCloudflare = true;
         });
         showToast(message: '请先完成验证'.tl);
         return;
@@ -324,7 +291,6 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
         if (e is CloudflareException || e.response?.statusCode == 403) {
           setState(() {
             _loading = false;
-            _needCloudflare = true;
           });
           showToast(message: '需要先进行Cloudflare验证'.tl);
           return;
@@ -335,7 +301,6 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
           if (errorData.toString().contains('captcha')) {
             setState(() {
               _loading = false;
-              _needCloudflare = true;
             });
             showToast(message: '需要先进行Cloudflare验证'.tl);
             return;
@@ -352,9 +317,6 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
         errorMsg = '登录失败：用户名或密码错误'.tl;
       } else if (errorMsg.contains('captcha') || errorMsg.contains('CAPTCHA')) {
         errorMsg = '需要先进行Cloudflare验证'.tl;
-        setState(() {
-          _needCloudflare = true;
-        });
       } else {
         errorMsg = '登录失败: $errorMsg'.tl;
       }
@@ -487,10 +449,10 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
         color: Theme.of(context)
             .colorScheme
             .surfaceContainerHighest
-            .withOpacity(0.5),
+            .withValues(alpha: 0.5),
         borderRadius: BorderRadius.circular(8),
         border: Border.all(
-          color: Theme.of(context).colorScheme.outline.withOpacity(0.2),
+          color: Theme.of(context).colorScheme.outline.withValues(alpha: 0.2),
         ),
       ),
       child: Column(
@@ -516,9 +478,9 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.green.withOpacity(0.1),
+        color: Colors.green.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.green.withOpacity(0.3)),
+        border: Border.all(color: Colors.green.withValues(alpha: 0.3)),
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.center,
@@ -546,6 +508,7 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
       }
     }
 
+    if (!mounted) return;
     final token = await Navigator.of(context).push<String>(
       MaterialPageRoute(
         builder: (context) => NhentaiCaptchaPage(
@@ -554,6 +517,7 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
       ),
     );
 
+    if (!mounted) return;
     if (token != null && token.isNotEmpty) {
       setState(() {
         _captchaToken = token;
@@ -616,6 +580,7 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
                   loginSuccess = true;
                   Log.info('NHentaiLogin', 'Login successful, closing WebView');
                   // 关闭 WebView 页面
+                  if (!outerContext.mounted) return;
                   if (Navigator.canPop(outerContext)) {
                     Navigator.of(outerContext).pop();
                   }
@@ -652,7 +617,6 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
 
   /// 使用 WebView 登录（桌面端）
   void _loginWithWebViewDesktop() {
-    bool loginSuccess = false;
     var webview = DesktopWebview(
       initialUrl: "${NhentaiNetwork().baseUrl}/login/?next=/",
       onTitleChange: (title, controller) async {
@@ -669,30 +633,27 @@ class _NhentaiLoginPageState extends State<NhentaiLoginPage> {
           var cookies =
               await controller.getCookies("${NhentaiNetwork().baseUrl}/");
           Log.info('NHentaiLogin',
-              'Desktop cookies received: ${cookies?.length ?? 0}');
+              'Desktop cookies received: ${cookies.length}');
           List<io.Cookie> cookiesList = [];
           bool hasSession = false;
-          if (cookies != null) {
-            cookies.forEach((key, value) {
-              Log.info('NHentaiLogin', 'Desktop cookie: $key');
-              // NHentai 使用 access_token 或 sessionid 表示登录状态
-              if (key == "access_token" ||
-                  key == "sessionid" ||
-                  key == "XSRF-TOKEN") {
-                hasSession = true;
-              }
-              var cookie = io.Cookie(key, value);
-              cookie.domain = ".nhentai.net";
-              if (key != "cf_clearance") {
-                cookiesList.add(cookie);
-              }
-            });
-          }
+          cookies.forEach((key, value) {
+            Log.info('NHentaiLogin', 'Desktop cookie: $key');
+            // NHentai 使用 access_token 或 sessionid 表示登录状态
+            if (key == "access_token" ||
+                key == "sessionid" ||
+                key == "XSRF-TOKEN") {
+              hasSession = true;
+            }
+            var cookie = io.Cookie(key, value);
+            cookie.domain = ".nhentai.net";
+            if (key != "cf_clearance") {
+              cookiesList.add(cookie);
+            }
+          });
           await NhentaiNetwork().cookieJar!.saveFromResponse(
               Uri.parse(NhentaiNetwork().baseUrl), cookiesList);
           if (hasSession) {
             NhentaiNetwork().logged = true;
-            loginSuccess = true;
             Log.info('NHentaiLogin', 'Desktop login successful');
             controller.close();
             if (mounted) {
@@ -713,7 +674,6 @@ void nhLoginWebView(void Function() onFinished) async {
     var webview = DesktopWebview(
       initialUrl: "${NhentaiNetwork().baseUrl}/login/?next=/",
       onTitleChange: (title, controller) async {
-        print(title);
         if (title == "nhentai.net") return;
         if (!title.contains("Login") &&
             !title.contains("Register") &&
@@ -726,18 +686,16 @@ void nhLoginWebView(void Function() onFinished) async {
           var cookies =
               await controller.getCookies("${NhentaiNetwork().baseUrl}/");
           List<io.Cookie> cookiesList = [];
-          if (cookies != null) {
-            cookies.forEach((key, value) {
-              var cookie = io.Cookie(key, value);
-              if (key == "sessionid" || key == "XSRF-TOKEN") {
-                NhentaiNetwork().logged = true;
-              }
-              cookie.domain = ".nhentai.net";
-              if (key != "cf_clearance") {
-                cookiesList.add(cookie);
-              }
-            });
-          }
+          cookies.forEach((key, value) {
+            var cookie = io.Cookie(key, value);
+            if (key == "sessionid" || key == "XSRF-TOKEN") {
+              NhentaiNetwork().logged = true;
+            }
+            cookie.domain = ".nhentai.net";
+            if (key != "cf_clearance") {
+              cookiesList.add(cookie);
+            }
+          });
           await NhentaiNetwork().cookieJar!.saveFromResponse(
               Uri.parse(NhentaiNetwork().baseUrl), cookiesList);
           if (NhentaiNetwork().logged) {
@@ -915,6 +873,7 @@ class _NhentaiCaptchaPageState extends State<NhentaiCaptchaPage> {
         '';
       ''');
 
+      if (!mounted) return;
       if (token != null && token.toString().isNotEmpty && !_popped) {
         _popped = true;
         Navigator.of(context).pop(token.toString());

@@ -87,6 +87,7 @@ class NaviPaneState extends State<NaviPane>
   set currentPage(int value) {
     if (value == _currentPage) return;
     _currentPage = value;
+    if (value == 0) _refreshHome();
     widget.onPageChanged?.call(value);
   }
 
@@ -100,7 +101,7 @@ class NaviPaneState extends State<NaviPane>
   // search, downloads, and history. Keep positions by route so a status-bar
   // tap targets the route that is actually visible.
   final _routeScrollPositions = <Route<dynamic>, ScrollPosition>{};
-  ScrollPosition? _lastScrollPosition;
+  final _tabScrollPositions = <int, ScrollPosition>{};
 
   late final StatusBarTapObserver _statusBarTapObserver;
 
@@ -119,9 +120,10 @@ class NaviPaneState extends State<NaviPane>
     final context = notification.context;
     if (context != null) {
       final position = Scrollable.of(context).position;
-      _lastScrollPosition = position;
       final route = ModalRoute.of(context);
-      if (route != null) {
+      if (route == null || route == widget.observer.routes.firstOrNull) {
+        _tabScrollPositions[currentPage] = position;
+      } else {
         _routeScrollPositions[route] = position;
       }
     }
@@ -131,9 +133,11 @@ class NaviPaneState extends State<NaviPane>
   void _scrollCurrentPageToTop() {
     final route =
         widget.observer.routes.isEmpty ? null : widget.observer.routes.last;
-    final position = (route == null ? null : _routeScrollPositions[route]) ??
-        _lastScrollPosition;
-    if (position == null || !position.hasPixels) {
+    final position = widget.observer.routes.length <= 1
+        ? _tabScrollPositions[currentPage]
+        : _routeScrollPositions[route];
+    if (position == null || !position.hasPixels ||
+        !position.hasContentDimensions || !position.context.storageContext.mounted) {
       return;
     }
     position.animateTo(
@@ -176,7 +180,22 @@ class NaviPaneState extends State<NaviPane>
       (_kSideBarWidth - _kFoldedSideBarWidth) *
           ((controller.value - 2.0).clamp(0.0, 1.0));
 
+  bool _homeRefreshScheduled = false;
+
+  void _refreshHome() {
+    if (_homeRefreshScheduled) return;
+    _homeRefreshScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _homeRefreshScheduled = false;
+      if (!mounted || currentPage != 0) return;
+      StateController.findOrNull(tag: "me_page")?.update();
+      StateController.findOrNull(tag: "me_page_history")?.update();
+    });
+  }
+
   void onNavigatorStateChange() {
+    _routeScrollPositions.removeWhere((route, _) => !widget.observer.routes.contains(route));
+    if (currentPage == 0 && widget.observer.routes.length == 1) _refreshHome();
     if (SchedulerBinding.instance.schedulerPhase ==
         SchedulerPhase.persistentCallbacks) {
       SchedulerBinding.instance.addPostFrameCallback((_) {
@@ -486,21 +505,19 @@ class NaviPaneState extends State<NaviPane>
     // 懒加载保活已访问的主 Tab 页面，切换 Tab 或看漫返回时保留滚动位置与页面状态
     final nextPage = widget.pageBuilder(currentPage);
     final existing = _cachedPages[currentPage];
-    if (existing == null || existing.key != nextPage.key) {
+    if (existing == null || !Widget.canUpdate(existing, nextPage)) {
+      _tabScrollPositions.remove(currentPage);
       _cachedPages[currentPage] = nextPage;
-    }
-    if (currentPage == 0) {
-      Future.microtask(() {
-        StateController.findOrNull(tag: "me_page")?.update();
-        StateController.findOrNull(tag: "me_page_history")?.update();
-      });
     }
     _cachedPages.removeWhere((k, _) => k < 0 || k >= widget.paneItems.length);
     return IndexedStack(
       index: currentPage,
       children: [
         for (int i = 0; i < widget.paneItems.length; i++)
-          _cachedPages[i] ?? const SizedBox.shrink(),
+          TickerMode(
+            enabled: currentPage == i,
+            child: _cachedPages[i] ?? const SizedBox.shrink(),
+          ),
       ],
     );
   }
@@ -646,26 +663,6 @@ class NaviPaneState extends State<NaviPane>
         ),
       ),
     );
-  }
-
-  List<PaneActionEntry> _wideBottomActions() {
-    final hasSearchAction =
-        widget.paneActions.any((action) => action.icon == Icons.search);
-    return [
-      if (!hasSearchAction)
-        PaneActionEntry(
-          label: "搜索".tl,
-          icon: Icons.search,
-          onTap: () {
-            final navContext = widget.navigatorKey.currentContext;
-            if (navContext == null) {
-              return;
-            }
-            App.to(navContext, () => PreSearchPage());
-          },
-        ),
-      ...widget.paneActions,
-    ];
   }
 
   Widget buildLeft({required bool useLiquidSelection}) {
@@ -941,104 +938,48 @@ class _GlassPaneActionButton extends StatelessWidget {
   }
 }
 
-class _SingleBottomNaviWidget extends StatefulWidget {
+class _SingleBottomNaviWidget extends StatelessWidget {
   const _SingleBottomNaviWidget({
-    required this.enabled,
-    required this.entry,
-    required this.onTap,
-    super.key,
+    required this.enabled, required this.entry, required this.onTap, super.key,
   });
 
   final bool enabled;
-
   final PaneItemEntry entry;
-
   final VoidCallback onTap;
 
   @override
-  State<_SingleBottomNaviWidget> createState() =>
-      _SingleBottomNaviWidgetState();
-}
-
-class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
-    with SingleTickerProviderStateMixin {
-  late AnimationController controller;
-
-  bool isHovering = false;
-
-  @override
-  void dispose() {
-    controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  void didUpdateWidget(covariant _SingleBottomNaviWidget oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.enabled != widget.enabled) {
-      if (widget.enabled) {
-        controller.forward(from: 0);
-      } else {
-        controller.reverse(from: 1);
-      }
-    }
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    controller = AnimationController(
-      value: widget.enabled ? 1 : 0,
-      vsync: this,
-      duration: _fastAnimationDuration,
-    );
-  }
-
-  @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: CurvedAnimation(parent: controller, curve: Curves.ease),
-      builder: (context, child) {
-        return MouseRegion(
-          cursor: SystemMouseCursors.click,
-          onEnter: (details) => setState(() => isHovering = true),
-          onExit: (details) => setState(() => isHovering = false),
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onTap: widget.onTap,
-            child: buildContent(),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget buildContent() {
-    final value = controller.value;
-    final colorScheme = Theme.of(context).colorScheme;
-    final icon = Icon(
-      widget.enabled ? widget.entry.activeIcon : widget.entry.icon,
-    );
-    return Center(
-      child: Container(
-        width: 64,
-        height: 28,
-        decoration: BoxDecoration(
-          borderRadius: const BorderRadius.all(Radius.circular(32)),
-          color: isHovering ? colorScheme.surfaceContainer : Colors.transparent,
-        ),
-        child: Center(
-          child: Container(
-            width: 32 + value * 32,
-            height: 28,
-            decoration: BoxDecoration(
-              borderRadius: const BorderRadius.all(Radius.circular(32)),
-              color: value != 0
-                  ? colorScheme.secondaryContainer
-                  : Colors.transparent,
-            ),
-            child: Center(child: icon),
-          ),
+    final colors = Theme.of(context).colorScheme;
+    final duration = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero : const Duration(milliseconds: 210);
+    return Semantics(
+      selected: enabled,
+      button: true,
+      label: entry.label,
+      onTap: onTap,
+      excludeSemantics: true,
+      child: InkResponse(
+        onTap: onTap,
+        containedInkWell: true,
+        highlightShape: BoxShape.rectangle,
+        borderRadius: BorderRadius.circular(16),
+        child: TweenAnimationBuilder<double>(
+          duration: duration,
+          curve: Curves.easeOutCubic,
+          tween: Tween<double>(end: enabled ? 1 : 0),
+          builder: (context, t, _) {
+            return Center(
+              child: Container(
+                width: 32 + 32 * t,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: Color.lerp(Colors.transparent, colors.secondaryContainer, t),
+                  borderRadius: BorderRadius.circular(32),
+                ),
+                child: Icon(enabled ? entry.activeIcon : entry.icon),
+              ),
+            );
+          },
         ),
       ),
     );
@@ -1094,7 +1035,7 @@ class NaviObserver extends NavigatorObserver implements Listenable {
 
   @override
   void didPop(Route route, Route? previousRoute) {
-    routes.removeLast();
+    routes.remove(route);
     notifyListeners();
   }
 
@@ -1112,10 +1053,13 @@ class NaviObserver extends NavigatorObserver implements Listenable {
 
   @override
   void didReplace({Route? newRoute, Route? oldRoute}) {
-    routes.remove(oldRoute);
+    final ordered = routes.toList();
+    final index = oldRoute == null ? -1 : ordered.indexOf(oldRoute);
+    if (index != -1) ordered.removeAt(index);
     if (newRoute != null) {
-      routes.add(newRoute);
+      ordered.insert(index == -1 ? ordered.length : index, newRoute);
     }
+    routes..clear()..addAll(ordered);
     notifyListeners();
   }
 
@@ -1132,7 +1076,7 @@ class NaviObserver extends NavigatorObserver implements Listenable {
   }
 
   void notifyListeners() {
-    for (var listener in listeners) {
+    for (final listener in listeners.toList(growable: false)) {
       listener();
     }
   }
@@ -1204,11 +1148,12 @@ class _NaviMainViewState extends State<_NaviMainView> {
     }
     return AnimatedBuilder(
       animation: state.controller,
-      builder: (context, _) {
+      child: state.buildMainViewContent(),
+      builder: (context, mainContent) {
         var shouldShowAppBar = state.controller.value < 2;
         var useLiquidGlassBottomBar =
             state.shouldUseLiquidGlassBottomNavigation;
-        final mainContent = state.buildMainViewContent();
+
         // Calculate left padding to account for the sidebar.
         // The Navigator now covers the full screen so that its Overlay
         // (used by GlassMenu) also covers the full screen. The content
@@ -1252,7 +1197,7 @@ class _NaviMainViewState extends State<_NaviMainView> {
             body: Stack(
               fit: StackFit.expand,
               children: [
-                Positioned.fill(child: mainContent),
+                Positioned.fill(child: mainContent!),
                 if (shouldShowAppBar)
                   Positioned(
                     left: 14,
@@ -1287,7 +1232,7 @@ class _NaviMainViewState extends State<_NaviMainView> {
                                     const SizedBox(width: 8),
                                     Expanded(
                                       child: Text(
-                                        '发现新版本 v${updateInfo.version}',
+                                        '发现新版本 ${updateInfo.version}',
                                         style: TextStyle(
                                           color: cs.onInverseSurface,
                                           fontSize: 13,

@@ -26,7 +26,7 @@ extension ImageExt on ComicReadingPage {
   Widget buildComicView(
       ComicReadingPageLogic logic, BuildContext context, String target) {
     ScrollExtension.futurePosition = null;
-    Widget buildType4() {
+    Widget buildType4(Size viewport) {
       final showChapterTransitionPage = _shouldShowChapterTransitionPage(logic);
       final alignMode = appdata.getReaderSetting(
         target,
@@ -68,8 +68,8 @@ extension ImageExt on ComicReadingPage {
             );
           }
 
-          double width = MediaQuery.of(context).size.width;
-          double height = MediaQuery.of(context).size.height;
+          final width = viewport.width;
+          final height = viewport.height;
 
           double imageWidth = width;
 
@@ -77,10 +77,19 @@ extension ImageExt on ComicReadingPage {
             imageWidth = height / 1.2;
           }
 
-          precacheComicImage(logic, context, index + 1, target);
+          final media = MediaQuery.of(context);
+          // 预取必须与实际绘制使用同一份静态解码限宽，确保共享同一个
+          // ResizeImage 缓存键，避免预取按原图尺寸重复硬解大图。
+          precacheComicImage(
+            logic,
+            context,
+            index + 1,
+            target,
+            logicalWidth: imageWidth,
+            devicePixelRatio: media.devicePixelRatio,
+          );
 
           ImageProvider image = createImageProvider(type, logic, index, target);
-          final media = MediaQuery.of(context);
           image = applyStaticDecodeWidthLimit(
             image,
             logicalWidth: imageWidth,
@@ -91,8 +100,8 @@ extension ImageExt on ComicReadingPage {
               filterQuality: FilterQuality.medium,
               image: image,
               width: imageWidth,
-              height: imageWidth * 1.2,
-              fit: BoxFit.cover,
+              // 连续阅读仅约束宽度，每页按实际宽高比展开。
+              fit: BoxFit.contain,
               alignment: Alignment.center,
               viewportWindow: logic.animatedViewportNotifier,
               pageIndex: index,
@@ -152,7 +161,14 @@ extension ImageExt on ComicReadingPage {
             );
           }
 
-          precacheComicImage(logic, context, index, target);
+          precacheComicImage(
+            logic,
+            context,
+            index,
+            target,
+            logicalWidth: MediaQuery.of(context).size.width,
+            devicePixelRatio: MediaQuery.of(context).devicePixelRatio,
+          );
 
           BoxFit getFit() {
             switch (appdata.settings[41]) {
@@ -336,7 +352,14 @@ extension ImageExt on ComicReadingPage {
             return PhotoViewGalleryPageOptions.customChild(
                 child: const SizedBox());
           }
-          precacheComicImage(logic, context, index * 2 + 1, target);
+          precacheComicImage(
+            logic,
+            context,
+            index * 2 + 1,
+            target,
+            logicalWidth: MediaQuery.of(context).size.width / 2,
+            devicePixelRatio: MediaQuery.of(context).devicePixelRatio,
+          );
 
           logic.photoViewControllers[index] ??= PhotoViewController();
 
@@ -425,7 +448,15 @@ extension ImageExt on ComicReadingPage {
       body = buildType123();
     } else if (appdata.settings[9] == "4") {
       logic.photoViewControllers[0] ??= PhotoViewController();
-      body = PhotoView.customChild(
+      // Use the actual reader viewport for both the zoom surface and every page.
+      body = LayoutBuilder(builder: (context, constraints) {
+        final viewport = constraints.constrain(
+          Size(
+            constraints.hasBoundedWidth ? constraints.maxWidth : MediaQuery.sizeOf(context).width,
+            constraints.hasBoundedHeight ? constraints.maxHeight : MediaQuery.sizeOf(context).height,
+          ),
+        );
+        return PhotoView.customChild(
           backgroundDecoration: decoration,
           key: Key(logic.order.toString()),
           minScale: 1.0,
@@ -444,10 +475,9 @@ extension ImageExt on ComicReadingPage {
             }
             return updateLocation(context, logic.photoViewController);
           },
-          child: SizedBox(
-              width: MediaQuery.of(context).size.width,
-              height: MediaQuery.of(context).size.height,
-              child: buildType4()));
+          child: SizedBox.fromSize(size: viewport, child: buildType4(viewport)),
+        );
+      });
     } else {
       body = buildType56();
     }
@@ -543,13 +573,6 @@ extension ImageExt on ComicReadingPage {
       return provider;
     }
     if (provider is FileImageProvider) return provider;
-    if (provider is StreamImageProvider) {
-      try {
-        if (StreamImageProvider.lookupResolvedFilePath(provider.key) != null) {
-          return provider;
-        }
-      } catch (_) {}
-    }
     if (ImageEnhanceShader.instance.isEnabled) {
       return provider;
     }
@@ -557,6 +580,11 @@ extension ImageExt on ComicReadingPage {
       logicalWidth: logicalWidth,
       devicePixelRatio: devicePixelRatio,
     );
+    // 译文 Provider 每次译文完成都会切换缓存键；记录本次限宽，供完成时
+    // 连同外层 ResizeImage 缓存条目一起驱逐，避免旧原图条目滞留内存。
+    if (provider is TranslatedImageProvider) {
+      provider.recordCacheWidth(cacheWidth);
+    }
     return ResizeImage.resizeIfNeeded(cacheWidth, null, provider);
   }
 
@@ -602,8 +630,10 @@ extension ImageExt on ComicReadingPage {
     ComicReadingPageLogic logic,
     BuildContext context,
     int index,
-    String target,
-  ) {
+    String target, {
+    double? logicalWidth,
+    double? devicePixelRatio,
+  }) {
     if (logic.requestedLoadingItems.length != logic.urls.length) {
       logic.requestedLoadingItems = List.filled(logic.urls.length, false);
     }
@@ -664,7 +694,12 @@ extension ImageExt on ComicReadingPage {
     for (; index < end && index < requested.length; index++) {
       if (requested[index]) continue;
       final page = index;
-      final provider = createImageProvider(type, logic, page, target);
+      final provider = applyStaticDecodeWidthLimit(
+        createImageProvider(type, logic, page, target),
+        logicalWidth: logicalWidth ?? MediaQuery.of(context).size.width,
+        devicePixelRatio:
+            devicePixelRatio ?? MediaQuery.of(context).devicePixelRatio,
+      );
       // 本地文件夹与已下载文件已在磁盘，跳过 Flutter precacheImage 防止把后方动图全塞进引擎硬解。
       if (provider is AcceleratedFileImage || provider is FileImageProvider) {
         requested[page] = true;

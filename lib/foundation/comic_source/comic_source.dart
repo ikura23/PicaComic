@@ -9,6 +9,7 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 import 'package:html/parser.dart' as html;
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/foundation/account_restore.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_translation/translation_store.dart';
@@ -179,7 +180,7 @@ class ComicSource {
     }
     final path = "${App.dataPath}/comic_source";
     if (!(await Directory(path).exists())) {
-      Directory(path).create();
+      await Directory(path).create(recursive: true);
       // 兜底去重，保证 sources 中不会出现同 key 的重复项
       sources = deduplicateSourcesByKey(sources);
       return;
@@ -266,7 +267,36 @@ class ComicSource {
 
   var data = <String, dynamic>{};
 
-  bool get isLogin => data["account"] != null;
+  static const _accountRestoreUnverifiedKey = '_accountRestoreUnverified';
+
+  bool get isLogin =>
+      data["account"] != null &&
+      data[_accountRestoreUnverifiedKey] != true &&
+      !AccountRestoreStatusStore.isLoginBlocked(key);
+
+  /// 导入后尚未完成验证的账号先按未登录处理，原账号数据保持不变。
+  Future<void> markImportedAccountUnverified() async {
+    final account = data["account"];
+    if (account == null) {
+      data.remove(_accountRestoreUnverifiedKey);
+      AccountRestoreStatusStore.clear(key);
+      return;
+    }
+    final alreadyPending = data[_accountRestoreUnverifiedKey] == true &&
+        AccountRestoreStatusStore.statusOf(key) ==
+            AccountRestoreStatus.pending;
+    if (alreadyPending) return;
+    data[_accountRestoreUnverifiedKey] = true;
+    if (AccountRestoreStatusStore.statusOf(key) !=
+        AccountRestoreStatus.pending) {
+      AccountRestoreStatusStore.markPending(key);
+    }
+    try {
+      await saveData();
+    } catch (_) {
+      // 写入失败时仍保留内存中的未登录状态，不阻断迁移流程。
+    }
+  }
 
   final String filePath;
 
@@ -308,6 +338,17 @@ class ComicSource {
         data = <String, dynamic>{};
       }
     }
+    final unverified = data[_accountRestoreUnverifiedKey] == true &&
+        data["account"] != null;
+    if (unverified) {
+      final status = AccountRestoreStatusStore.statusOf(key);
+      if (status == null || status == AccountRestoreStatus.verified) {
+        AccountRestoreStatusStore.markPending(key);
+      }
+    } else {
+      data.remove(_accountRestoreUnverifiedKey);
+      AccountRestoreStatusStore.clear(key);
+    }
   }
 
   /// 下载批次结束后调用，通知 JS 源重置其网页回退标记（若该源实现了
@@ -327,15 +368,31 @@ class ComicSource {
 
   Future<void> _saveQueue = Future.value();
 
-  Future<void> saveData() {
+  Future<void> _saveQueued({bool loginSuccess = false}) {
     final write = _saveQueue.then((_) async {
       final file = File("${App.dataPath}/comic_source/$key.data");
       await file.parent.create(recursive: true);
-      await file.writeAsString(jsonEncode(data), flush: true);
+      final snapshot = Map<String, dynamic>.of(data);
+      if (loginSuccess) snapshot.remove(_accountRestoreUnverifiedKey);
+      await file.writeAsString(jsonEncode(snapshot), flush: true);
+      if (loginSuccess) {
+        data.remove(_accountRestoreUnverifiedKey);
+        AccountRestoreStatusStore.markVerified(key);
+      }
     });
     // A failed write must not block later saves. Callers still see the error.
     _saveQueue = write.catchError((Object _) {});
     return write;
+  }
+
+  Future<void> saveData() => _saveQueued();
+
+  /// 登录确认成功后调用：只有成功写盘才解除未验证标记并标记已验证。
+  Future<void> saveDataAfterLoginSuccess() {
+    if (data["account"] == null) {
+      return saveData();
+    }
+    return _saveQueued(loginSuccess: true);
   }
 
   Future<bool> reLogin() async {
@@ -624,8 +681,7 @@ class SearchOptions {
   final String? _defaultValue;
 
   const SearchOptions(this.options, this.label,
-      {this.type = 'select', String? defaultValue})
-      : _defaultValue = defaultValue;
+      {this.type = 'select', this._defaultValue});
 
   String get defaultValue => _defaultValue ?? options.keys.first;
 
@@ -633,8 +689,8 @@ class SearchOptions {
     required this.options,
     required this.label,
     this.type = 'select',
-    String? defaultValue,
-  }) : _defaultValue = defaultValue;
+    this._defaultValue,
+  });
 }
 
 class SettingItem {
@@ -665,7 +721,7 @@ class ComicChapters {
       : _chapters = null;
 
   factory ComicChapters.fromJson(dynamic json) {
-    if (json is! Map) return ComicChapters(const {});
+    if (json is! Map) return const ComicChapters({});
     var chapters = <String, String>{};
     var groupedChapters = <String, Map<String, String>>{};
     for (var entry in json.entries) {
@@ -692,7 +748,7 @@ class ComicChapters {
     } else if (chapters.isNotEmpty) {
       return ComicChapters(chapters);
     } else {
-      return ComicChapters(const {});
+      return const ComicChapters({});
     }
   }
 

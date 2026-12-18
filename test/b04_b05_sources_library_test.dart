@@ -560,7 +560,7 @@ void main() {
             matchedAt: matchedAt,
           ),
         );
-        final localWithoutTime = UnifiedLocalComicRef(
+        const localWithoutTime = UnifiedLocalComicRef(
           id: 'local4',
           path: '/tmp/d.cbz',
           title: '3456789-原始标题',

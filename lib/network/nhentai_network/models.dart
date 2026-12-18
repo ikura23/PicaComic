@@ -13,7 +13,6 @@ class NhentaiComicBrief extends BaseComic{
   final String lang;
   @override
   final List<String> tags;
-  @override
   final int? pages;
 
   const NhentaiComicBrief(this.title, this.cover, this.id, this.lang, this.tags, {this.pages} );

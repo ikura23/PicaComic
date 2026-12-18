@@ -40,7 +40,6 @@ class SideBarRoute<T> extends PopupRoute<T> {
   @override
   Color? get barrierColor => showBarrier ? Colors.black54 : Colors.transparent;
 
-  @override
   bool _barrierDismissible = false;
 
   @override
@@ -463,7 +462,7 @@ class _FavoritesSideBarState extends State<FavoritesSideBar> {
       alignment: Alignment.centerLeft,
       decoration: BoxDecoration(
         color: isSelected
-            ? Theme.of(context).colorScheme.primaryContainer.withOpacity(0.36)
+            ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.36)
             : null,
         border: Border(
           left: BorderSide(
@@ -531,7 +530,7 @@ class _FavoritesSideBarState extends State<FavoritesSideBar> {
       alignment: Alignment.centerLeft,
       decoration: BoxDecoration(
         color: isSelected
-            ? Theme.of(context).colorScheme.primaryContainer.withOpacity(0.36)
+            ? Theme.of(context).colorScheme.primaryContainer.withValues(alpha: 0.36)
             : null,
         border: Border(
           left: BorderSide(
@@ -704,10 +703,7 @@ Future<void> sortFolders() async {
               width: 300,
               height: 400,
               child: ReorderableListView.builder(
-                onReorder: (oldIndex, newIndex) {
-                  if (oldIndex < newIndex) {
-                    newIndex--;
-                  }
+                onReorderItem: (oldIndex, newIndex) {
                   setState(() {
                     var item = folders.removeAt(oldIndex);
                     folders.insert(newIndex, item);
@@ -758,10 +754,7 @@ Future<void> sortFolders() async {
               width: 300,
               height: 400,
               child: ReorderableListView.builder(
-                onReorder: (oldIndex, newIndex) {
-                  if (oldIndex < newIndex) {
-                    newIndex--;
-                  }
+                onReorderItem: (oldIndex, newIndex) {
                   setState(() {
                     var item = folders.removeAt(oldIndex);
                     folders.insert(newIndex, item);

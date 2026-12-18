@@ -87,6 +87,7 @@ class ConcurrencyGate {
       maxWait,
       onTimeout: () {
         waiters.remove(completer);
+        if (waiters.isEmpty) _waiters.remove(bucket);
         throw TimeoutException('Waited too long for a slot', maxWait);
       },
     );
@@ -95,6 +96,7 @@ class ConcurrencyGate {
   void release(String bucket) {
     _active[bucket] = max(0, activeOf(bucket) - 1);
     _drain(bucket);
+    if (activeOf(bucket) == 0) _active.remove(bucket);
   }
 
   void _drain(String bucket) {
@@ -104,6 +106,7 @@ class ConcurrencyGate {
       _active[bucket] = activeOf(bucket) + 1;
       waiters.removeAt(0).complete();
     }
+    if (waiters.isEmpty) _waiters.remove(bucket);
   }
 }
 

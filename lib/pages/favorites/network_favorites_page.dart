@@ -1,64 +1,5 @@
 part of 'favorites_page.dart';
 
-Future<bool> _deleteComic(
-  String cid,
-  String? fid,
-  String sourceKey,
-  String? favId,
-) async {
-  var source = ComicSource.find(sourceKey);
-  if (source == null || source.isBuiltIn) {
-    showToast(message: "请先添加对应漫画源".tl);
-    return false;
-  }
-
-  var result = false;
-
-  await showDialog(
-    context: App.globalContext!,
-    builder: (context) {
-      bool loading = false;
-      return StatefulBuilder(builder: (context, setState) {
-        return ContentDialog(
-          title: "Remove".tl,
-          content: Text("从收藏中移除漫画".tl).paddingHorizontal(16),
-          actions: [
-            Button.filled(
-              isLoading: loading,
-              color: Theme.of(context).colorScheme.error,
-              onPressed: () async {
-                setState(() {
-                  loading = true;
-                });
-                if (source.favoriteData?.addOrDelFavorite != null) {
-                  var res = await source.favoriteData!.addOrDelFavorite!(
-                    cid,
-                    fid ?? '',
-                    false,
-                  );
-                  if (!res.error) {
-                    showToast(message: "Deleted".tl);
-                    result = true;
-                    Navigator.of(context).pop();
-                  } else {
-                    setState(() {
-                      loading = false;
-                    });
-                    showToast(message: res.errorMessage ?? "Error");
-                  }
-                }
-              },
-              child: Text("Confirm".tl),
-            ),
-          ],
-        );
-      });
-    },
-  );
-
-  return result;
-}
-
 class NetworkFavoritePage extends StatelessWidget {
   const NetworkFavoritePage(this.data, {super.key});
 
@@ -174,7 +115,7 @@ class _NormalFavoritePageState extends State<_NormalFavoritePage> {
 }
 
 class _NormalFavoriteComicsPage extends ComicsPage<BaseComic> {
-  _NormalFavoriteComicsPage(this.data, this.showFolders);
+  const _NormalFavoriteComicsPage(this.data, this.showFolders);
 
   final FavoriteData data;
   final VoidCallback showFolders;
@@ -320,6 +261,7 @@ class _MultiFolderFavoritesPage extends StatefulWidget {
 
 class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
   bool _loading = true;
+  bool _loadInProgress = false;
 
   String? _errorMessage;
 
@@ -332,35 +274,41 @@ class _MultiFolderFavoritesPageState extends State<_MultiFolderFavoritesPage> {
   }
 
   void loadPage() async {
-    await Future<void>.value();
-    if (!mounted) return;
-    final source = ComicSource.find(widget.data.key);
-    if (source == null || source.isBuiltIn) {
-      setState(() {
-        _loading = false;
-        _errorMessage = "请先添加对应漫画源".tl;
-      });
-      return;
-    }
-    final loadFolders = source.favoriteData?.loadFolders;
-    if (loadFolders != null) {
-      var res = await loadFolders();
+    if (_loadInProgress) return;
+    _loadInProgress = true;
+    try {
+      await Future<void>.value();
       if (!mounted) return;
-      _loading = false;
-      if (res.error) {
+      final source = ComicSource.find(widget.data.key);
+      if (source == null || source.isBuiltIn) {
         setState(() {
-          _errorMessage = res.errorMessage;
+          _loading = false;
+          _errorMessage = "请先添加对应漫画源".tl;
         });
+        return;
+      }
+      final loadFolders = source.favoriteData?.loadFolders;
+      if (loadFolders != null) {
+        var res = await loadFolders();
+        if (!mounted) return;
+        _loading = false;
+        if (res.error) {
+          setState(() {
+            _errorMessage = res.errorMessage;
+          });
+        } else {
+          setState(() {
+            folders = res.data;
+          });
+        }
       } else {
         setState(() {
-          folders = res.data;
+          _loading = false;
+          _errorMessage = "漫画源不支持网络收藏文件夹".tl;
         });
       }
-    } else {
-      setState(() {
-        _loading = false;
-        _errorMessage = "漫画源不支持网络收藏文件夹".tl;
-      });
+    } finally {
+      _loadInProgress = false;
     }
   }
 
@@ -624,6 +572,7 @@ class _FolderTile extends StatelessWidget {
                     loading = true;
                   });
                   var res = await deleteFolder!();
+                  if (!context.mounted) return;
                   if (!res.error) {
                     showToast(message: "Deleted".tl);
                     Navigator.of(context).pop();
@@ -689,6 +638,7 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
                 loading = true;
               });
               widget.data.addFolder!(controller.text).then((b) {
+                if (!context.mounted) return;
                 if (b.error) {
                   showToast(message: b.errorMessage ?? "Error");
                   setState(() {
@@ -735,7 +685,7 @@ class _FavoriteFolderState extends State<_FavoriteFolder> {
 }
 
 class _FavoriteFolderComicsPage extends ComicsPage<BaseComic> {
-  _FavoriteFolderComicsPage(
+  const _FavoriteFolderComicsPage(
       this.data, this.folderID, this.folderTitle, this.showFolders);
 
   final FavoriteData data;

@@ -8,6 +8,12 @@ const int kStaticDecodeWidthMin = 720;
 /// 静态图解码宽度上限的最大值（像素）。
 const int kStaticDecodeWidthMax = 2400;
 
+/// 静态文件兜底解码宽度上限（像素），复用阅读器静态图最大解码宽度。
+const int kStaticDecodeMaxWidth = kStaticDecodeWidthMax;
+
+/// 静态文件兜底解码像素总量上限（约 16MP），防止巨型长图展开撑爆内存。
+const int kStaticDecodeMaxPixels = 16 * 1024 * 1024;
+
 /// 超长图判定：原始高度超过该阈值（像素）。
 const int kLongImageHeightThreshold = 4096;
 
@@ -35,6 +41,55 @@ int computeStaticDecodeWidth({
   final safeScale = scale.isFinite && scale > 0 ? scale : 1.0;
   final raw = (safeLogical * safeRatio * safeScale * 1.25).round();
   return raw.clamp(kStaticDecodeWidthMin, kStaticDecodeWidthMax);
+}
+
+/// 计算静态文件的兜底解码目标尺寸。
+///
+/// 仅当原图宽度超过 [maxWidth] 或像素总量超过 [maxPixels] 时等比缩小；
+/// 普通图片保持原始尺寸，绝不放大，避免无谓降质。非法/非正尺寸按 1 像素兜底。
+({int width, int height, bool downscaled}) computeStaticDecodeDimensions({
+  required int width,
+  required int height,
+  int maxWidth = kStaticDecodeMaxWidth,
+  int maxPixels = kStaticDecodeMaxPixels,
+}) {
+  final srcWidth = width > 0 ? width : 1;
+  final srcHeight = height > 0 ? height : 1;
+  final safeMaxWidth = maxWidth > 0 ? maxWidth : kStaticDecodeMaxWidth;
+  final safeMaxPixels = maxPixels > 0 ? maxPixels : kStaticDecodeMaxPixels;
+  final totalPixels = srcWidth * srcHeight;
+  if (srcWidth <= safeMaxWidth && totalPixels <= safeMaxPixels) {
+    return (width: srcWidth, height: srcHeight, downscaled: false);
+  }
+
+  var scale = 1.0;
+  if (srcWidth > safeMaxWidth) {
+    scale = math.min(scale, safeMaxWidth / srcWidth);
+  }
+  if (totalPixels > safeMaxPixels) {
+    scale = math.min(scale, math.sqrt(safeMaxPixels / totalPixels));
+  }
+
+  var dstWidth = math.max(1, (srcWidth * scale).round());
+  var dstHeight = math.max(1, (srcHeight * scale).round());
+  dstWidth = math.min(dstWidth, math.min(srcWidth, safeMaxWidth));
+  dstHeight = math.min(dstHeight, srcHeight);
+  if (dstWidth * dstHeight > safeMaxPixels) {
+    final correction = math.sqrt(safeMaxPixels / (dstWidth * dstHeight));
+    dstWidth = math.max(1, (dstWidth * correction).floor());
+    dstHeight = math.max(1, (dstHeight * correction).floor());
+  }
+  if (dstWidth * dstHeight > safeMaxPixels) {
+    dstHeight = math.max(1, safeMaxPixels ~/ dstWidth);
+    if (dstWidth * dstHeight > safeMaxPixels) {
+      dstWidth = safeMaxPixels;
+    }
+  }
+  return (
+    width: dstWidth,
+    height: dstHeight,
+    downscaled: dstWidth < srcWidth || dstHeight < srcHeight,
+  );
 }
 
 /// 超长图分段裁剪计划。

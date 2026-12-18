@@ -346,7 +346,7 @@ void main() {
 
     testWidgets('视口窗口精确控制：可见页全播、紧邻待命页暂停、远页立即释放', (tester) async {
       final window = ValueNotifier<AnimatedViewportWindow>(
-        AnimatedViewportWindow.fromVisible([2, 3, 4], totalPages: 10),
+        AnimatedViewportWindow.fromVisible(const [2, 3, 4], totalPages: 10),
       );
       addTearDown(window.dispose);
 
@@ -379,15 +379,359 @@ void main() {
       expect(calls.where((c) => c.method == 'create').last.args['playing'], isFalse);
 
       // 滑动进入屏幕可见区（第 5 页可见）：应立刻切为 playing: true
-      window.value = AnimatedViewportWindow.fromVisible([4, 5], totalPages: 10);
+      window.value = AnimatedViewportWindow.fromVisible(const [4, 5], totalPages: 10);
       await tester.pump();
       expect(calls.where((c) => c.method == 'update').last.args['playing'], isTrue);
 
       // 继续滑远（屏幕可见 8/9，第 5 页滑出驻留窗 7..9）：应立刻 dispose 释放纹理
-      window.value = AnimatedViewportWindow.fromVisible([8, 9], totalPages: 10);
+      window.value = AnimatedViewportWindow.fromVisible(const [8, 9], totalPages: 10);
       await tester.pump();
       expect(calls.where((c) => c.method == 'dispose').last.args['textureId'], 55);
       expect(find.byType(Texture), findsNothing);
+    });
+
+    testWidgets('视口信息暂时清空时保持播放，明确离开预加载范围才释放', (tester) async {
+      final window = ValueNotifier<AnimatedViewportWindow>(
+        AnimatedViewportWindow.fromVisible(const [2], totalPages: 10),
+      );
+      addTearDown(window.dispose);
+      var nextId = 70;
+      final calls = _installHandler((call) async {
+        if (call.method == 'create') {
+          return _textureResult(textureId: nextId++);
+        }
+        return null;
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: NativeAnimatedImageWidget(
+              filePath: '/tmp/comic/page2.gif',
+              width: 200,
+              height: 200,
+              viewportWindow: window,
+              pageIndex: 2,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(Texture), findsOneWidget);
+      final firstId = tester.widget<Texture>(find.byType(Texture)).textureId;
+
+      window.value = const AnimatedViewportWindow(
+        playingPages: <int>{},
+        residentPages: <int>{},
+      );
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'dispose'), isEmpty);
+      expect(calls.where((c) => c.method == 'update').last.args['playing'], isTrue);
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, firstId);
+
+      window.value = AnimatedViewportWindow.fromVisible(const [6], totalPages: 10);
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'dispose').single.args['textureId'], firstId);
+      expect(find.byType(Texture), findsNothing);
+
+      window.value = AnimatedViewportWindow.fromVisible(const [2], totalPages: 10);
+      await tester.pump();
+      await tester.pump();
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, isNot(firstId));
+    });
+
+    testWidgets('初始视口未上报时可直接播放，同步页码后沿用同一纹理', (tester) async {
+      final window = ValueNotifier<AnimatedViewportWindow>(
+        const AnimatedViewportWindow(
+          playingPages: <int>{},
+          residentPages: <int>{},
+        ),
+      );
+      addTearDown(window.dispose);
+      final calls = _installHandler((call) async {
+        if (call.method == 'create') {
+          return _textureResult(textureId: 11, width: 120, height: 240);
+        }
+        return null;
+      });
+
+      // GitHub 版允许视口上报前先显示首帧。
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: NativeAnimatedImageWidget(
+              filePath: '/tmp/comic/page0.gif',
+              width: 200,
+              height: 300,
+              viewportWindow: window,
+              pageIndex: 0,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'create').single.args['playing'], isTrue);
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, 11);
+
+      window.value =
+          AnimatedViewportWindow.fromVisible(const [0], totalPages: 5);
+      await tester.pump();
+      await tester.pump();
+
+      final createCalls = calls.where((c) => c.method == 'create').toList();
+      expect(createCalls, hasLength(1));
+      expect(createCalls.single.args['playing'], isTrue);
+      expect(find.byType(Texture), findsOneWidget);
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, 11);
+    });
+
+    testWidgets('短时翻页离开再回来只暂停并恢复，不释放也不重建', (tester) async {
+      final window = ValueNotifier<AnimatedViewportWindow>(
+        AnimatedViewportWindow.fromVisible(const [1], totalPages: 10),
+      );
+      addTearDown(window.dispose);
+      final calls = _installHandler((call) async {
+        if (call.method == 'create') {
+          return _textureResult(textureId: 21);
+        }
+        return null;
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: NativeAnimatedImageWidget(
+              filePath: '/tmp/comic/page1.gif',
+              width: 200,
+              height: 200,
+              viewportWindow: window,
+              pageIndex: 1,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'create'), hasLength(1));
+      expect(find.byType(Texture), findsOneWidget);
+
+      // 翻到下一页：第 1 页仍在驻留窗口内但不可见，只应暂停。
+      window.value =
+          AnimatedViewportWindow.fromVisible(const [2], totalPages: 10);
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'update').last.args['playing'], isFalse);
+      expect(calls.where((c) => c.method == 'update').last.args['textureId'], 21);
+      expect(calls.where((c) => c.method == 'dispose'), isEmpty);
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, 21);
+
+      // 短暂离开后翻回来：恢复播放，不重建。
+      await tester.pump(const Duration(seconds: 10));
+      window.value =
+          AnimatedViewportWindow.fromVisible(const [1], totalPages: 10);
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'create'), hasLength(1));
+      expect(calls.where((c) => c.method == 'dispose'), isEmpty);
+      expect(calls.where((c) => c.method == 'update').last.args['playing'], isTrue);
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, 21);
+    });
+
+    testWidgets('紧邻页离屏超过 30 秒保留暂停的纹理，返回即恢复', (tester) async {
+      final window = ValueNotifier<AnimatedViewportWindow>(
+        AnimatedViewportWindow.fromVisible(const [1], totalPages: 10),
+      );
+      addTearDown(window.dispose);
+      var nextId = 30;
+      final calls = _installHandler((call) async {
+        if (call.method == 'create') {
+          return _textureResult(textureId: nextId++);
+        }
+        return null;
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: NativeAnimatedImageWidget(
+              filePath: '/tmp/comic/page1.gif',
+              width: 200,
+              height: 200,
+              viewportWindow: window,
+              pageIndex: 1,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, 30);
+
+      window.value =
+          AnimatedViewportWindow.fromVisible(const [2], totalPages: 10);
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'dispose'), isEmpty);
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, 30);
+
+      await tester.pump(const Duration(seconds: 60));
+      expect(calls.where((c) => c.method == 'dispose'), isEmpty);
+      expect(calls.where((c) => c.method == 'update').last.args['playing'], isFalse);
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, 30);
+
+      window.value = AnimatedViewportWindow.fromVisible(const [1], totalPages: 10);
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'create'), hasLength(1));
+      expect(calls.where((c) => c.method == 'update').last.args['playing'], isTrue);
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, 30);
+    });
+
+    testWidgets('非可见驻留页在驻留窗口收缩（内存压力）时立即释放且不延迟', (tester) async {
+      final window = ValueNotifier<AnimatedViewportWindow>(
+        AnimatedViewportWindow.fromVisible(const [2, 3, 4], totalPages: 10),
+      );
+      addTearDown(window.dispose);
+      final calls = _installHandler((call) async {
+        if (call.method == 'create') {
+          return _textureResult(textureId: 40);
+        }
+        return null;
+      });
+
+      // 第 5 页处于紧邻预加载位（驻留但不可见），创建后保持暂停。
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: NativeAnimatedImageWidget(
+              filePath: '/tmp/comic/page5.webp',
+              width: 200,
+              height: 200,
+              viewportWindow: window,
+              pageIndex: 5,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'create').last.args['playing'], isFalse);
+      expect(find.byType(Texture), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 5));
+      // 模拟内存压力：阅读器将 residentPages 收缩为仅 playingPages。
+      window.value = AnimatedViewportWindow(
+        playingPages: window.value.playingPages,
+        residentPages: window.value.playingPages,
+      );
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'dispose').last.args['textureId'], 40);
+      expect(find.byType(Texture), findsNothing);
+
+      // 已被释放，之后不应再产生重复释放或重建。
+      final disposeCount = calls.where((c) => c.method == 'dispose').length;
+      await tester.pump(const Duration(seconds: 35));
+      expect(calls.where((c) => c.method == 'dispose'), hasLength(disposeCount));
+      expect(calls.where((c) => c.method == 'create'), hasLength(1));
+    });
+
+    testWidgets('暂停期间销毁只释放一次，不产生延迟回调或泄漏', (tester) async {
+      final window = ValueNotifier<AnimatedViewportWindow>(
+        AnimatedViewportWindow.fromVisible(const [2, 3, 4], totalPages: 10),
+      );
+      addTearDown(window.dispose);
+      final calls = _installHandler((call) async {
+        if (call.method == 'create') {
+          return _textureResult(textureId: 50);
+        }
+        return null;
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: NativeAnimatedImageWidget(
+              filePath: '/tmp/comic/page5.webp',
+              width: 200,
+              height: 200,
+              viewportWindow: window,
+              pageIndex: 5,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(Texture), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 10));
+      await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
+      await tester.pump();
+
+      final disposeCalls = calls.where((c) => c.method == 'dispose').toList();
+      expect(disposeCalls, hasLength(1));
+      expect(disposeCalls.single.args['textureId'], 50);
+      final updateCount = calls.where((c) => c.method == 'update').length;
+
+      // 组件已销毁，不得再次 dispose 或产生 update。
+      await tester.pump(const Duration(seconds: 35));
+      expect(calls.where((c) => c.method == 'dispose'), hasLength(1));
+      expect(calls.where((c) => c.method == 'update'), hasLength(updateCount));
+    });
+
+    testWidgets('前后台切换仅恢复可见页，邻页在后台和恢复时持续暂停', (tester) async {
+      final window = ValueNotifier<AnimatedViewportWindow>(
+        AnimatedViewportWindow.fromVisible(const [1], totalPages: 10),
+      );
+      addTearDown(window.dispose);
+      var nextId = 60;
+      final calls = _installHandler((call) async {
+        if (call.method == 'create') {
+          return _textureResult(textureId: nextId++);
+        }
+        return null;
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Center(
+            child: NativeAnimatedImageWidget(
+              filePath: '/tmp/comic/page1.gif',
+              width: 200,
+              height: 200,
+              viewportWindow: window,
+              pageIndex: 1,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'create'), hasLength(1));
+
+      // 可见页切后台：仅暂停，不释放；回前台恢复播放且不重建。
+      animatedPlaybackActive.value = false;
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'update').last.args['playing'], isFalse);
+      expect(calls.where((c) => c.method == 'dispose'), isEmpty);
+      expect(find.byType(Texture), findsOneWidget);
+
+      animatedPlaybackActive.value = true;
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'update').last.args['playing'], isTrue);
+      expect(calls.where((c) => c.method == 'create'), hasLength(1));
+      expect(calls.where((c) => c.method == 'dispose'), isEmpty);
+
+      // 翻到下一页使第 1 页进入非可见驻留态。
+      window.value =
+          AnimatedViewportWindow.fromVisible(const [2], totalPages: 10);
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'dispose'), isEmpty);
+
+      animatedPlaybackActive.value = false;
+      await tester.pump(const Duration(seconds: 60));
+      animatedPlaybackActive.value = true;
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'update').last.args['playing'], isFalse);
+      expect(calls.where((c) => c.method == 'dispose'), isEmpty);
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, 60);
+
+      window.value = AnimatedViewportWindow.fromVisible(const [1], totalPages: 10);
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'create'), hasLength(1));
+      expect(calls.where((c) => c.method == 'update').last.args['playing'], isTrue);
+      expect(tester.widget<Texture>(find.byType(Texture)).textureId, 60);
     });
   });
 }

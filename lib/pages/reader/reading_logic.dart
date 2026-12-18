@@ -90,19 +90,25 @@ class ComicReadingPageLogic extends StateController {
 
   /// 标记短期内存压力并收缩预取窗口。
   void _onMemoryPressure() {
+    if (isDisposed) {
+      return;
+    }
     _memoryPressureUntil = DateTime.now().add(const Duration(seconds: 15));
     _trimRequestedLoadingItems(forceFarCleanup: true);
+    // 释放当前没有监听者的已解码静图缓存，仅保留屏幕上仍存活的图片。
+    try {
+      PaintingBinding.instance.imageCache.clear();
+    } catch (_) {}
     // 通知非当前可见的驻留动图立即释放原生纹理，仅保当前可见主图。
-    final current = animatedViewportNotifier.value;
-    if (current.playingPages.isNotEmpty) {
-      final visibleOnly = AnimatedViewportWindow(
-        playingPages: current.playingPages,
-        residentPages: current.playingPages,
-      );
-      if (animatedViewportNotifier.value != visibleOnly) {
-        animatedViewportNotifier.value = visibleOnly;
-      }
-    }
+    // 复用统一视口同步逻辑：压力窗口内 preloadBefore/After 为 0，
+    // 防止随后的滚动/翻页同步立刻把刚释放的邻页纹理又重建回来。
+    syncAnimatedViewport();
+  }
+
+  /// 供离线测试调整低内存压力窗口的截止时间。
+  @visibleForTesting
+  void debugSetMemoryPressureUntil(DateTime? until) {
+    _memoryPressureUntil = until;
   }
 
   /// 清理远页预取请求标记，[forceFarCleanup] 为 true 时窗口半径收紧为 0。
@@ -230,7 +236,13 @@ class ComicReadingPageLogic extends StateController {
 
   void _bindItemScrollListener() {
     _unbindItemScrollListener();
+    if (isDisposed) {
+      return;
+    }
     _itemScrollListenerCallback = () {
+      if (isDisposed) {
+        return;
+      }
       if (itemScrollListener.itemPositions.value.isEmpty) {
         return;
       }
@@ -276,6 +288,9 @@ class ComicReadingPageLogic extends StateController {
 
   /// 根据当前阅读模式同步屏幕上真正可见的动图页码与紧邻待命窗口。
   void syncAnimatedViewport() {
+    if (isDisposed) {
+      return;
+    }
     if (urls.isEmpty) {
       animatedViewportNotifier.value = const AnimatedViewportWindow(
         playingPages: <int>{},
@@ -312,6 +327,8 @@ class ComicReadingPageLogic extends StateController {
     final nextWindow = AnimatedViewportWindow.fromVisible(
       visible,
       totalPages: urls.length,
+      preloadBefore: memoryPressureActive ? 0 : 1,
+      preloadAfter: memoryPressureActive ? 0 : 1,
     );
     if (animatedViewportNotifier.value != nextWindow) {
       animatedViewportNotifier.value = nextWindow;
@@ -321,13 +338,17 @@ class ComicReadingPageLogic extends StateController {
   PageController _createPageController(int initialPage) {
     final controller = PageController(initialPage: initialPage);
     controller.addListener(() {
+      if (isDisposed) {
+        return;
+      }
       _syncIndexFromPageController();
     });
     return controller;
   }
 
   void _syncIndexFromPageController() {
-    if (urls.isEmpty ||
+    if (isDisposed ||
+        urls.isEmpty ||
         readingMethod == ReadingMethod.topToBottomContinuously ||
         !pageController.hasClients) {
       return;
@@ -359,6 +380,8 @@ class ComicReadingPageLogic extends StateController {
   ReadingData data;
 
   bool isLoading = true;
+  bool loadingChapter = false;
+  bool hasReadChapter = false;
 
   /// 并发加载代际令牌：每次触发重新加载自增，用于丢弃过期的异步加载结果。
   int loadToken = 0;
@@ -376,6 +399,9 @@ class ComicReadingPageLogic extends StateController {
 
   ///当前的页面, 0和最后一个为空白页, 用于进行章节跳转
   set index(int value) {
+    if (isDisposed) {
+      return;
+    }
     if (_index == value) {
       return;
     }
@@ -429,6 +455,9 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void reload() {
+    if (isDisposed) {
+      return;
+    }
     index = 1;
     isOnChapterCommentsPage = false;
     replacePageController(1);
@@ -438,6 +467,9 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void change() {
+    if (isDisposed) {
+      return;
+    }
     if (!isLoading) {
       loadToken++;
     }
@@ -472,6 +504,9 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void _animatePageControllerTo(int targetPage) {
+    if (isDisposed) {
+      return;
+    }
     if (useTapPageAnimation && !mouseScroll) {
       pageController.animateToPage(
         targetPage,
@@ -485,7 +520,7 @@ class ComicReadingPageLogic extends StateController {
 
   /// 对标 EhViewer WebtoonPageScroll：条漫连续模式下按页边缘与对齐偏好丝滑翻页。
   void _scrollContinuousPage({required bool forward}) {
-    if (!scrollController.hasClients) return;
+    if (isDisposed || !scrollController.hasClients) return;
     final viewportHeight = scrollController.position.viewportDimension;
     final step = viewportHeight > 0 ? viewportHeight * 0.82 : 600.0;
     final animate = useTapPageAnimation && !mouseScroll;
@@ -579,6 +614,9 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void jumpToNextPage() {
+    if (isDisposed) {
+      return;
+    }
     if (isAtChapterEnd) {
       jumpToNextChapter();
       return;
@@ -593,6 +631,9 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void jumpToLastPage() {
+    if (isDisposed) {
+      return;
+    }
     if (isAtChapterStart) {
       jumpToLastChapter(jumpToLast: true);
       return;
@@ -607,6 +648,9 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void jumpToPage(int i, [bool updateWidget = false]) {
+    if (isDisposed) {
+      return;
+    }
     i = i.clamp(1, length);
     if (readingMethod == ReadingMethod.topToBottomContinuously) {
       itemScrollController.jumpTo(index: i - 1);
@@ -629,16 +673,26 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void jumpByDeviceType(int page) {
+    if (isDisposed) {
+      return;
+    }
+    final controller = pageController;
     Future.microtask(() {
+      if (isDisposed || !identical(controller, pageController)) {
+        return;
+      }
       if (mouseScroll) {
-        pageController.jumpToPage(page);
+        controller.jumpToPage(page);
       } else {
-        pageController.animatedJumpToPage(page);
+        controller.animatedJumpToPage(page);
       }
     });
   }
 
   void jumpToNextChapter() {
+    if (isDisposed) {
+      return;
+    }
     var eps = data.eps;
     if (!data.hasEp || order == eps?.length) {
       if (readingMethod != ReadingMethod.topToBottomContinuously) {
@@ -667,6 +721,9 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void _replacePageController(int initialPage) {
+    if (isDisposed) {
+      return;
+    }
     final old = pageController;
     pageController = _createPageController(initialPage);
     Future.microtask(() {
@@ -683,6 +740,9 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void _replaceScrollController() {
+    if (isDisposed) {
+      return;
+    }
     final old = scrollController;
     scrollController = ScrollController(keepScrollOffset: true);
     Future.microtask(() {
@@ -694,8 +754,16 @@ class ComicReadingPageLogic extends StateController {
 
   /// 退出阅读器时统一释放控制器与焦点资源，防止长时阅读累积内存泄漏。
   void disposeResources() {
+    if (isDisposed) {
+      return;
+    }
     isDisposed = true;
     runningAutoPageTurning = false;
+    try {
+      listenVolume?.stop();
+    } catch (_) {}
+    listenVolume = null;
+    scrollManager = null;
     ReaderMemoryPressureBus.instance.pressureTick
         .removeListener(_onMemoryPressure);
     _unbindItemScrollListener();
@@ -718,6 +786,9 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void jumpToChapter(int index) {
+    if (isDisposed) {
+      return;
+    }
     order = index;
     urls = [];
     isLoading = true;
@@ -731,6 +802,9 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void jumpToLastChapter({bool jumpToLast = false}) {
+    if (isDisposed) {
+      return;
+    }
     if (order == 1 || !data.hasEp) {
       if (readingMethod != ReadingMethod.topToBottomContinuously) {
         jumpByDeviceType(1);
@@ -763,6 +837,9 @@ class ComicReadingPageLogic extends StateController {
 
   /// 自动翻页
   void autoPageTurning() async {
+    if (isDisposed) {
+      return;
+    }
     if (index == urls.length - 1) {
       runningAutoPageTurning = false;
       update();
@@ -771,11 +848,17 @@ class ComicReadingPageLogic extends StateController {
     int sec = int.parse(appdata.settings[33]);
     for (int i = 0; i < sec * 10; i++) {
       await Future.delayed(const Duration(milliseconds: 100));
-      if (!runningAutoPageTurning) {
+      if (isDisposed || !runningAutoPageTurning) {
         return;
       }
     }
+    if (isDisposed || !runningAutoPageTurning) {
+      return;
+    }
     jumpToNextPage();
+    if (isDisposed || !runningAutoPageTurning) {
+      return;
+    }
     autoPageTurning();
   }
 
@@ -794,6 +877,9 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void refresh_() {
+    if (isDisposed) {
+      return;
+    }
     _unbindItemScrollListener();
     _replacePageController(1);
     itemScrollController = ItemScrollController();
@@ -839,11 +925,22 @@ class ComicReadingPageLogic extends StateController {
       channel.invokeMethod("set", !isFullScreen);
       isFullScreen = !isFullScreen;
     }
-    WindowFrame.of(App.globalContext!).setWindowFrame(!isFullScreen);
-    focusNode.requestFocus();
+    if (isDisposed) {
+      return;
+    }
+    final context = App.globalContext;
+    if (context != null && context.mounted) {
+      WindowFrame.of(context).setWindowFrame(!isFullScreen);
+    }
+    if (!isDisposed) {
+      focusNode.requestFocus();
+    }
   }
 
   void handleKeyboard(KeyEvent event) {
+    if (isDisposed) {
+      return;
+    }
     if (event is KeyDownEvent || event is KeyRepeatEvent) {
       bool reverse = appdata.settings[9] == "2" || appdata.settings[9] == "6";
       switch (event.logicalKey) {

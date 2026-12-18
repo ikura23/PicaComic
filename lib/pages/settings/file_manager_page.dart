@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
@@ -165,7 +164,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
                 title: Text('打开'.tl),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _navigateTo(e as Directory);
+                  _navigateTo(e);
                 },
               ),
             ListTile(
@@ -191,7 +190,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
                 title: Text('查看/编辑'.tl),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _viewOrEditFile(e as File);
+                  _viewOrEditFile(e);
                 },
               ),
             if (!isDir && _isImageFile(e as File))
@@ -200,7 +199,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
                 title: Text('查看图片'.tl),
                 onTap: () {
                   Navigator.pop(ctx);
-                  _viewImage(e as File);
+                  _viewImage(e);
                 },
               ),
             if (!isDir)
@@ -283,6 +282,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
 
   void _showDetail(FileSystemEntity e) async {
     final detail = await _entityDetail(e);
+    if (!mounted) return;
     showDialog(
       context: context,
       builder: (ctx) => ContentDialog(
@@ -531,7 +531,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
                                 onPressed: () => _showEntityActions(e),
                               ),
                               onTap: isDir
-                                  ? () => _navigateTo(e as Directory)
+                                  ? () => _navigateTo(e)
                                   : !isDir && _isImageFile(e as File)
                                       ? () => _viewImage(e)
                                       : !isDir && _isTextFile(e as File)

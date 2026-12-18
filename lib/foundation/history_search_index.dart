@@ -72,6 +72,31 @@ bool _isWithinEditDistanceOne(String a, String b) {
   return edits <= 1;
 }
 
+/// 预解析后的查询串：归一化、分词与去标点只执行一次，避免对每条历史重复计算。
+class HistorySearchQuery {
+  HistorySearchQuery._(this.tokens, this._compactTokens);
+
+  factory HistorySearchQuery.parse(String rawQuery) {
+    final normalized = normalizeFuzzyText(rawQuery);
+    if (normalized.isEmpty) {
+      return HistorySearchQuery._(const <String>[], const <String>[]);
+    }
+    final tokens = normalized
+        .split(' ')
+        .where((token) => token.isNotEmpty)
+        .toList(growable: false);
+    return HistorySearchQuery._(
+      tokens,
+      tokens.map(_compactText).toList(growable: false),
+    );
+  }
+
+  final List<String> tokens;
+  final List<String> _compactTokens;
+
+  bool get isEmpty => tokens.isEmpty;
+}
+
 /// 单条历史的预构建多维搜索条目（包含标题、作者、标签原词与中文译名）。
 class HistorySearchDoc {
   HistorySearchDoc({
@@ -134,33 +159,26 @@ class HistorySearchDoc {
   late final List<String> _wordSegments;
 
   /// 对输入查询串执行宽泛模糊匹配（空格多词 AND，支持标题/作者/Tag、简繁互通与容错匹配）。
-  bool matchesQuery(String rawQuery) {
-    final normalizedQuery = normalizeFuzzyText(rawQuery);
-    if (normalizedQuery.isEmpty) return true;
+  bool matchesQuery(String rawQuery) =>
+      matchesPrepared(HistorySearchQuery.parse(rawQuery));
 
-    final tokens = normalizedQuery
-        .split(' ')
-        .map((e) => e.trim())
-        .where((e) => e.isNotEmpty)
-        .toList();
-    if (tokens.isEmpty) return true;
-
-    for (final token in tokens) {
-      if (!_matchesSingleToken(token)) {
+  /// 使用已解析的查询串匹配，空查询视为全部命中。
+  bool matchesPrepared(HistorySearchQuery query) {
+    for (int i = 0; i < query.tokens.length; i++) {
+      if (!_matchesSingleToken(query.tokens[i], query._compactTokens[i])) {
         return false;
       }
     }
     return true;
   }
 
-  bool _matchesSingleToken(String token) {
+  bool _matchesSingleToken(String token, String compactToken) {
     // 1. 直接子串命中（最快最准）
     for (final field in _normalizedFields) {
       if (field.contains(token)) return true;
     }
 
     // 2. 去标点紧凑子串命中（如搜 "fullcolor" 命中 "full_color"）
-    final compactToken = _compactText(token);
     if (compactToken.isEmpty) return true;
     for (final cf in _compactFields) {
       if (cf.contains(compactToken)) return true;
@@ -192,9 +210,29 @@ class HistorySearchDoc {
 /// 为历史记录构建并缓存多路补齐的搜索索引（融合历史库、本地收藏、下载库、详情缓存与本地压缩包元数据）。
 class HistorySearchIndex {
   final Map<String, HistorySearchDoc> _docs = {};
+  final Map<String, ({String signature, HistorySearchDoc doc})> _fallbackDocs =
+      {};
+  int _generation = 0;
+
+  /// 已完成构建的文档数量（仅用于诊断与测试）。
+  int get indexedCount => _docs.length;
+
+  /// 立即清空已构建索引，并作废仍在异步构建中的旧结果；查询会自动回退到轻量文档。
+  void clear() {
+    _generation++;
+    _docs.clear();
+    _fallbackDocs.clear();
+  }
+
+  /// 移除单条历史对应的索引项，避免删除或清空后残留旧文档。
+  void remove(String target) {
+    _docs.remove(target);
+    _fallbackDocs.remove(target);
+  }
 
   Future<void> buildForHistories(List<History> histories) async {
-    _docs.clear();
+    final generation = ++_generation;
+    final snapshot = List<History>.of(histories);
 
     // 1. 收集本地收藏索引
     final favByTarget = <String, ({String author, List<String> tags})>{};
@@ -228,7 +266,13 @@ class HistorySearchIndex {
       await LocalComicMetadataStore.instance.ensureLoaded();
     } catch (_) {}
 
-    for (final h in histories) {
+    // 等待异步元数据期间若已有更新的一轮构建，则放弃本次旧结果。
+    if (generation != _generation) {
+      return;
+    }
+
+    final docs = <String, HistorySearchDoc>{};
+    for (final h in snapshot) {
       final authors = <String>[
         if (h.subtitle.trim().isNotEmpty) h.subtitle.trim(),
       ];
@@ -252,7 +296,7 @@ class HistorySearchIndex {
         tags.addAll(localMeta.tags);
       }
 
-      _docs[h.target] = HistorySearchDoc(
+      docs[h.target] = HistorySearchDoc(
         title: h.title,
         author: authors.toSet().join(' '),
         tags: tags.toList(),
@@ -260,18 +304,38 @@ class HistorySearchIndex {
         displayTitle: isLocalHistoryEntry(h) ? stripLeadingNumericId(h.title) : null,
       );
     }
+    _docs
+      ..clear()
+      ..addAll(docs);
+    _fallbackDocs.clear();
   }
 
   /// 匹配历史条目（若索引尚未就绪，临时构造轻量文档直接匹配，保证首帧可用）。
   bool matches(History h, String query) {
-    final doc = _docs[h.target] ??
-        HistorySearchDoc(
-          title: h.title,
-          author: h.subtitle,
-          tags: h.tags,
-          displayTitle:
-              isLocalHistoryEntry(h) ? stripLeadingNumericId(h.title) : null,
-        );
-    return doc.matchesQuery(query);
+    return matchesPrepared(h, HistorySearchQuery.parse(query));
+  }
+
+  /// 使用已解析查询匹配，避免每条历史重复归一化查询串。
+  bool matchesPrepared(History h, HistorySearchQuery query) {
+    final doc = _docs[h.target] ?? _fallbackDocFor(h);
+    return doc.matchesPrepared(query);
+  }
+
+  HistorySearchDoc _fallbackDocFor(History h) {
+    final signature =
+        '${h.title}\u0000${h.subtitle}\u0000${h.tags.join('\u0001')}';
+    final cached = _fallbackDocs[h.target];
+    if (cached != null && cached.signature == signature) {
+      return cached.doc;
+    }
+    final doc = HistorySearchDoc(
+      title: h.title,
+      author: h.subtitle,
+      tags: h.tags,
+      displayTitle:
+          isLocalHistoryEntry(h) ? stripLeadingNumericId(h.title) : null,
+    );
+    _fallbackDocs[h.target] = (signature: signature, doc: doc);
+    return doc;
   }
 }

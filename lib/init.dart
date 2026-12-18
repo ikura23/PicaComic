@@ -1,8 +1,7 @@
+import 'dart:async';
 import 'dart:io' as io;
 
 import 'package:app_links/app_links.dart';
-import 'package:cookie_jar/cookie_jar.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -54,7 +53,6 @@ Future<void> init() async {
       SharedPreferencesStorePlatform.instance =
           OhosSharedPreferencesStore("${App.dataPath}/shared_prefs.json");
     }
-    await FontManager().init();
     // 日志统一落盘至应用私有目录，避免写入公开外置存储引发隐私风险
     io.File? logFile = io.File("${App.dataPath}/log.txt");
     if (App.isIOS) {
@@ -85,14 +83,16 @@ Future<void> init() async {
     Log.syncVerboseNetwork(
       appdata.settings.length > 112 && appdata.settings[112] == "1",
     );
+    // 自定义字体可能影响首帧排版，仅在确实配置时提前扫描；默认字体延后加载。
+    if (_hasConfiguredCustomFont()) {
+      await _initializeFonts();
+    }
 
     SingleInstanceCookieJar("${App.dataPath}/cookies.db");
     HttpProxyServer.createConfigFile();
     if (appdata.settings[58] == "1") {
       HttpProxyServer.startServer();
     }
-    startClearCache();
-    AutoUpdater.cleanupResidualApks();
     if (App.isAndroid) {
       final appLinks = AppLinks();
       appLinks.allUriLinkStream.listen((uri) async {
@@ -135,10 +135,16 @@ Future<void> init() async {
       AppTranslation.init(),
       OpenCC.init(),
     ]);
+    // 登录状态依赖异步 Cookie 加载，复用上方已完成的初始化。
+    if (NhentaiNetwork().logged && nhentai.data['account'] != 'ok') {
+      try {
+        nhentai.data['account'] = 'ok';
+        await nhentai.saveData();
+      } catch (e, s) {
+        LogManager.addLog(LogLevel.error, 'Init', 'NH account migration failed: $e\n$s');
+      }
+    }
     CacheManager().setLimitSize(appdata.appSettings.cacheLimit);
-    PreTranslationTaskManager.instance.resumePendingTasks();
-
-    FollowUpdatesService.initChecker();
   } catch (e, s) {
     LogManager.addLog(
         LogLevel.error, "Init", "App initialization failed!\n$e$s");
@@ -154,6 +160,85 @@ Future<void> init() async {
           LogLevel.error, "Init", "Basic initialization failed!\n$e2$s2");
     }
   }
+}
+
+bool _hasConfiguredCustomFont() =>
+    appdata.settings.length > 95 && isCustomFontName(appdata.settings[95]);
+
+// 部分旧版将状态栏开关写在同一索引，不能当作字体名。
+bool isCustomFontName(String value) =>
+    value.isNotEmpty && value != '0' && value != '1';
+
+bool _fontManagerInitialized = false;
+
+Future<void> _initializeFonts() async {
+  if (_fontManagerInitialized) return;
+  _fontManagerInitialized = true;
+  try {
+    await FontManager().init();
+  } catch (e, s) {
+    LogManager.addLog(
+        LogLevel.error, "FontManager", "Startup font scan failed!\n$e\n$s");
+  }
+}
+
+typedef DeferredStartupTask = FutureOr<void> Function();
+
+/// 顺序执行首帧之后可安全推迟的初始化任务；单个任务失败不会中断其余任务。
+Future<void> runDeferredStartupTasks(
+  Iterable<DeferredStartupTask> tasks, {
+  void Function(Object error, StackTrace stack)? onError,
+}) async {
+  for (final task in tasks) {
+    try {
+      await task();
+    } catch (error, stack) {
+      onError?.call(error, stack);
+    }
+  }
+}
+
+/// 保证同一进程内只调度一次延后初始化，避免重复打开数据库或重复加载资源。
+class DeferredStartupCoordinator {
+  DeferredStartupCoordinator({this.onError});
+
+  final void Function(Object error, StackTrace stack)? onError;
+  Future<void>? _pending;
+
+  bool get isScheduled => _pending != null;
+
+  Future<void> schedule(Iterable<DeferredStartupTask> Function() buildTasks) {
+    return _pending ??= runDeferredStartupTasks(
+      buildTasks(),
+      onError: onError,
+    );
+  }
+}
+
+final _deferredStartupCoordinator = DeferredStartupCoordinator(
+  onError: (error, stack) {
+    LogManager.addLog(
+      LogLevel.error,
+      "Init",
+      "Deferred startup task failed!\n$error\n$stack",
+    );
+  },
+);
+
+/// 仅执行不参与首帧展示、且不阻塞账号/离线库/漫画源可用性的初始化。
+Future<void> initDeferred() {
+  return _deferredStartupCoordinator.schedule(() => [
+        () async {
+          FollowUpdatesService.initChecker();
+        },
+        () async {
+          PreTranslationTaskManager.instance.resumePendingTasks();
+        },
+        _cleanupLegacyData,
+        AutoUpdater.cleanupResidualApks,
+        _initializeFonts,
+        startClearCache,
+      ]);
 }
 
 Future<void> _checkOldData() async {
@@ -176,61 +261,15 @@ Future<void> _checkOldData() async {
     }
     appdata.blockingKeyword.removeWhere((value) => value.isEmpty);
 
-    if (io.Directory("${App.dataPath}/comic_source/cookies/").existsSync() ||
-        io.Directory("${App.dataPath}/eh_cookies").existsSync() ||
-        io.Directory("${App.dataPath}/comic_source/cookies").existsSync()) {
-      // cookies, old version use package cookie_jar
-      final cookieJars = [
-        PersistCookieJar(storage: FileStorage("${App.dataPath}/cookies")),
-        PersistCookieJar(storage: FileStorage("${App.dataPath}/eh_cookies")),
-        PersistCookieJar(
-            storage: FileStorage("${App.dataPath}/comic_source/cookies/"))
-      ];
-      var cookies = <io.Cookie>[];
-      for (var cookie in (await cookieJars[0]
-          .loadForRequest(Uri.parse("https://nhentai.net")))) {
-        cookie.domain ??= ".nhentai.net";
-        cookies.add(cookie);
-      }
-      for (var cookie in (await cookieJars[1]
-          .loadForRequest(Uri.parse("https://e-hentai.org")))) {
-        cookie.domain ??= ".e-hentai.org";
-        cookies.add(cookie);
-      }
-      for (var cookie in (await cookieJars[1]
-          .loadForRequest(Uri.parse("https://exhentai.org")))) {
-        cookie.domain ??= ".exhentai.org";
-        cookies.add(cookie);
-      }
-      try {
-        for (var file in io.Directory("${App.dataPath}/comic_source/cookies/")
-            .listSync()) {
-          var domain = file.path.split("/").last;
-          if (domain == '.domains' || domain == '.index') {
-            continue;
-          }
-          if (domain.startsWith('.')) {
-            domain = domain.substring(1);
-          }
-          for (var cookie in (await cookieJars[2]
-              .loadForRequest(Uri.parse("https://$domain")))) {
-            cookie.domain ??= ".$domain";
-            cookies.add(cookie);
-          }
-        }
-      } finally {}
-      if (io.Directory("${App.dataPath}/cookies").existsSync()) {
-        io.Directory("${App.dataPath}/cookies").deleteSync(recursive: true);
-      }
-      if (io.Directory("${App.dataPath}/eh_cookies").existsSync()) {
-        io.Directory("${App.dataPath}/eh_cookies").deleteSync(recursive: true);
-      }
-      if (io.Directory("${App.dataPath}/comic_source/cookies").existsSync()) {
-        io.Directory("${App.dataPath}/comic_source/cookies")
-            .deleteSync(recursive: true);
-      }
-    }
+    await _checkAccountData();
+  } catch (e, s) {
+    LogManager.addLog(LogLevel.error, "Init", "Check old data failed!\n$e$s");
+  }
+}
 
+Future<void> _cleanupLegacyData() async {
+  try {
+    // 仅清理废弃缓存。旧登录目录不属于缓存，不能在后台直接删除。
     if (io.File("${App.dataPath}/cache.json").existsSync()) {
       io.File("${App.dataPath}/cache.json").deleteIgnoreError();
     }
@@ -242,9 +281,9 @@ Future<void> _checkOldData() async {
       io.Directory("${App.cachePath}/cachedNetwork")
           .deleteIgnoreError(recursive: true);
     }
-    await _checkAccountData();
   } catch (e, s) {
-    LogManager.addLog(LogLevel.error, "Init", "Check old data failed!\n$e$s");
+    LogManager.addLog(
+        LogLevel.error, "Init", "Clean legacy data failed!\n$e$s");
   }
 }
 
@@ -294,10 +333,5 @@ Future<void> _checkAccountData() async {
     htManga.data['name'] = account;
     await s.remove('htName');
     await htManga.saveData();
-  }
-  NhentaiNetwork().init();
-  if (NhentaiNetwork().logged) {
-    nhentai.data['account'] = 'ok';
-    await nhentai.saveData();
   }
 }

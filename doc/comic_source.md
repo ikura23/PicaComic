@@ -8,7 +8,7 @@ v3.1.0版本对自定义漫画源功能进行了大幅改造
 
 ## 编写自定义漫画源
 
-在[这里](https://github.com/wgh136/pica_configs/blob/master/template.js)下载模板
+在[这里](https://github.com/ikura23/pica_configs/blob/master/template.js)下载模板
 
 模板中有详细的注释, 没必要在这里重复说明
 

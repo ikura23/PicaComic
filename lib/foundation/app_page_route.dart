@@ -2,8 +2,6 @@ import 'dart:math';
 import 'dart:ui';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
-import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/app.dart';
 
 const double _kBackGestureWidth = 20.0;
@@ -125,9 +123,6 @@ mixin _AppRouteTransitionMixin<T> on PageRoute<T> {
       child: result,
     );
 
-    page = GlassBackdropScope(
-      child: page,
-    );
 
     final routeInsets = RouteDisplayInsets.maybeOf(context)?.padding;
     if (!isFirst && routeInsets != null && routeInsets.left > 0) {

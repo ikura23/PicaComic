@@ -1,22 +1,20 @@
+import 'package:path_provider/path_provider.dart';
 import 'dart:convert';
 import 'dart:io';
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/bean/dialog/dialog_helper.dart';
 import 'package:pica_comic/request/clients/download_http_client.dart';
 import 'package:pica_comic/request/config/api_endpoints.dart';
 import 'package:pica_comic/services/logging/logger.dart';
 import 'package:pica_comic/base.dart';
-import 'package:pica_comic/components/components.dart';
 import 'package:open_filex/open_filex.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:pica_comic/utils/device.dart';
 import 'package:pica_comic/utils/date_time.dart';
-import 'package:pica_comic/utils/crypto.dart';
 import 'package:pica_comic/utils/app_url_launcher.dart';
 import 'package:pica_comic/foundation/platform_utils.dart';
 import 'package:pica_comic/utils/version.dart';
+import 'package:pica_comic/pages/settings/update_progress.dart';
 
 /// 安装类型枚举
 enum InstallationType {
@@ -120,6 +118,23 @@ String getUpdateFileHashFromAsset(Map<String, dynamic> asset) {
     return digest.substring(7);
   }
   return '';
+}
+
+int getUpdateFileSizeFromAsset(Map<String, dynamic>? asset) {
+  if (asset == null) return 0;
+  final rawSize = asset['size'];
+  if (rawSize is int) {
+    return rawSize > 0 ? rawSize : 0;
+  }
+  if (rawSize is num) {
+    final size = rawSize.toInt();
+    return size > 0 ? size : 0;
+  }
+  if (rawSize is String) {
+    final size = int.tryParse(rawSize);
+    return (size != null && size > 0) ? size : 0;
+  }
+  return 0;
 }
 
 int getUpdateAssetMatchScore(
@@ -355,7 +370,7 @@ class AutoUpdater {
       }
 
       final remoteVersion = data['tag_name'] as String;
-      final currentVersion = appVersion;
+      const currentVersion = appVersion;
 
       if (needUpdate(currentVersion, remoteVersion)) {
         final availableTypes = await _detectAvailableInstallationTypes();
@@ -412,10 +427,7 @@ class AutoUpdater {
         }
       }
 
-      final updateInfo = await checkForUpdates();
-      if (updateInfo != null) {
-        availableUpdate.value = updateInfo;
-      }
+      availableUpdate.value = await checkForUpdates();
     } catch (e) {
       // 自动检查失败时不显示错误
       KazumiLogger().w('Update: auto check for updates failed', error: e);
@@ -440,6 +452,7 @@ class AutoUpdater {
   Future<void> manualCheckForUpdates() async {
     try {
       final updateInfo = await checkForUpdates();
+      availableUpdate.value = null;
       if (updateInfo != null) {
         _showUpdateDialog(updateInfo, isAutoCheck: false);
       } else {
@@ -787,6 +800,11 @@ class AutoUpdater {
         return;
       }
 
+      if (UpdateProgressController.instance.isBusy) {
+        KazumiDialog.showToast(message: '更新正在下载中，请稍候');
+        return;
+      }
+
       final asset = selectedType == InstallationType.androidApk
           ? await _selectAndroidApkAsset(updateInfo.assets)
           : getUpdateAssetForType(updateInfo.assets, selectedType);
@@ -802,6 +820,7 @@ class AutoUpdater {
       }
 
       final expectedHash = getUpdateFileHashFromAsset(asset);
+      final expectedSize = getUpdateFileSizeFromAsset(asset);
 
       // 创建一个临时的 UpdateInfo 对象用于下载
       final downloadInfo = UpdateInfo(
@@ -815,285 +834,38 @@ class AutoUpdater {
         assets: updateInfo.assets,
       );
 
-      _downloadUpdate(downloadInfo, expectedHash);
+      _downloadUpdate(downloadInfo, expectedHash, expectedSize: expectedSize);
     } catch (e) {
       KazumiDialog.showToast(message: '下载失败: ${e.toString()}');
       KazumiLogger().e('Update: download update failed', error: e);
     }
   }
 
-  /// 下载更新
-  Future<void> _downloadUpdate(
-      UpdateInfo updateInfo, String expectedHash) async {
+  /// 启动应用级单任务更新下载，进度由根部轻量进度条跨路由持续显示。
+  void _downloadUpdate(UpdateInfo updateInfo, String expectedHash,
+      {int expectedSize = 0}) {
     if (updateInfo.downloadUrl.isEmpty) {
       KazumiDialog.showToast(message: '没有找到合适的下载链接');
       return;
     }
 
-    // 显示下载进度对话框
-    KazumiDialog.show(
-      clickMaskDismiss: false,
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('正在下载更新'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ValueListenableBuilder<double>(
-                valueListenable: _downloadProgress,
-                builder: (context, value, child) {
-                  return Column(
-                    children: [
-                      LinearProgressIndicator(value: value),
-                      const SizedBox(height: 8),
-                      Text('${(value * 100).toStringAsFixed(1)}%'),
-                    ],
-                  );
-                },
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                _cancelDownload();
-                KazumiDialog.dismiss();
-              },
-              child: const Text('取消'),
-            ),
-          ],
-        );
-      },
+    final installationType = updateInfo.recommendedInstallationType;
+    final started = UpdateProgressController.instance.startUpdate(
+      url: updateInfo.downloadUrl,
+      version: updateInfo.version,
+      expectedHash: expectedHash,
+      expectedSize: expectedSize,
+      onInstall: (filePath) => _installUpdate(filePath, installationType),
+      onReveal: isDesktop() ? _revealInFileManager : null,
+      collapsed: true,
     );
-
-    try {
-      final downloadPath = await _downloadFile(
-          updateInfo.downloadUrl, updateInfo.version, expectedHash);
-
-      // 不自动关闭对话框，而是显示下载完成状态
-      _showDownloadCompleteDialog(downloadPath, updateInfo);
-    } catch (e) {
-      KazumiDialog.dismiss();
-
-      // 显示详细的错误信息
-      String errorMessage = '下载失败';
-      if (e.toString().contains('Permission denied') ||
-          e.toString().contains('Operation not permitted')) {
-        errorMessage = '权限不足，文件已保存到应用临时目录';
-      } else if (e.toString().contains('No space left')) {
-        errorMessage = '磁盘空间不足';
-      } else if (e.toString().contains('Network')) {
-        errorMessage = '网络连接错误';
-      } else if (e.toString().contains('文件完整性验证失败')) {
-        errorMessage = '文件完整性验证失败，可能是网络传输错误';
-      }
-
-      KazumiDialog.show(
-        builder: (context) {
-          return AlertDialog(
-            title: const Text('下载失败'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(errorMessage),
-                const SizedBox(height: 8),
-                Text(
-                  '错误详情: ${e.toString()}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => KazumiDialog.dismiss(),
-                child: const Text('确定'),
-              ),
-              TextButton(
-                onPressed: () {
-                  KazumiDialog.dismiss();
-                  // 重新尝试下载
-                  _downloadUpdate(updateInfo, expectedHash);
-                },
-                child: const Text('重试'),
-              ),
-            ],
-          );
-        },
-      );
-
-      KazumiLogger().e('Update: download update failed', error: e);
+    if (!started) {
+      KazumiDialog.showToast(message: '更新正在下载中，请稍候');
     }
-  }
-
-  final ValueNotifier<double> _downloadProgress = ValueNotifier(0.0);
-  CancelToken? _cancelToken;
-
-  void _cancelDownload() {
-    _cancelToken?.cancel();
-  }
-
-  /// 显示下载完成对话框
-  void _showDownloadCompleteDialog(String filePath, UpdateInfo updateInfo) {
-    // 替换当前的下载进度对话框内容
-    KazumiDialog.dismiss();
-
-    KazumiDialog.show(
-      builder: (context) {
-        return AlertDialog(
-          title: const Text('下载完成'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(
-                    Icons.check_circle,
-                    color: Theme.of(context).colorScheme.primary,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text('新版本 ${updateInfo.version} 已下载完成'),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(
-                '安装过程中应用将会退出',
-                style: TextStyle(
-                  color: Theme.of(context).colorScheme.error,
-                  fontSize: 12,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '文件位置:',
-                      style: Theme.of(context).textTheme.labelSmall,
-                    ),
-                    const SizedBox(height: 4),
-                    NonScrollableSelectableText(
-                      filePath,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                            fontFamily: 'monospace',
-                          ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => KazumiDialog.dismiss(),
-              child: Text(
-                '稍后安装',
-                style: TextStyle(color: Theme.of(context).colorScheme.outline),
-              ),
-            ),
-            if (isDesktop())
-              TextButton(
-                onPressed: () {
-                  // 在文件管理器中显示文件
-                  _revealInFileManager(filePath);
-                },
-                child: const Text('打开文件夹'),
-              ),
-            TextButton(
-              onPressed: () {
-                KazumiDialog.dismiss();
-                _installUpdate(
-                    filePath, updateInfo.recommendedInstallationType);
-              },
-              child: const Text('立即安装'),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  /// 下载文件
-  Future<String> _downloadFile(
-      String url, String version, String expectedHash) async {
-    final fileName = _getFileNameFromUrl(url, version);
-
-    // 统一使用临时目录
-    final tempDir = await getTemporaryDirectory();
-    final filePath = '${tempDir.path}/$fileName';
-    final file = File(filePath);
-
-    // 检查文件是否已存在
-    if (await file.exists()) {
-      try {
-        //使用哈希验证文件完整性
-        final localHash = await calculateFileHash(file);
-        if (localHash == expectedHash) {
-          // 文件已存在且哈希匹配，直接返回
-          KazumiLogger().i(
-              'Update: file already exists and hash verified, skipping download: $filePath');
-          _downloadProgress.value = 1.0;
-          return filePath;
-        } else {
-          // 文件存在但哈希不匹配，删除后重新下载
-          KazumiLogger().i(
-              'Update: file hash mismatch detected (local: $localHash, expected: $expectedHash), deleting and re-downloading');
-          await file.delete();
-        }
-      } catch (e) {
-        // 验证过程中出错，删除文件重新下载
-        KazumiLogger().w(
-            'Update: file verification failed, deleting and re-downloading',
-            error: e);
-        if (await file.exists()) {
-          await file.delete();
-        }
-      }
-    }
-
-    _cancelToken = CancelToken();
-
-    final downloadRes = await _downloadClient.download(
-      url,
-      filePath,
-      cancelToken: _cancelToken,
-      onReceiveProgress: (received, total) {
-        if (total > 0) {
-          _downloadProgress.value = received / total;
-        }
-      },
-    );
-    if (downloadRes.error) {
-      throw Exception(downloadRes.errorMessageWithoutNull);
-    }
-
-    // 下载完成后仅在远端提供了预期哈希时验证文件完整性，避免无 digest 字段时误判失败
-    if (expectedHash.isNotEmpty) {
-      final downloadedHash = await calculateFileHash(file);
-      if (downloadedHash != expectedHash) {
-        await file.delete();
-        throw Exception('文件完整性验证失败: 期望 $expectedHash，实际 $downloadedHash');
-      }
-      KazumiLogger().i('Update: file downloaded and hash verified: $filePath');
-    } else {
-      KazumiLogger().i('Update: file downloaded (no remote digest provided): $filePath');
-    }
-
-    return filePath;
   }
 
   /// 安装更新
-  void _installUpdate(
+  Future<void> _installUpdate(
       String filePath, InstallationType installationType) async {
     try {
       // 显示准备退出的提示
@@ -1135,7 +907,7 @@ class AutoUpdater {
   }
 
   /// 在文件管理器中显示文件
-  void _revealInFileManager(String filePath) async {
+  Future<void> _revealInFileManager(String filePath) async {
     try {
       final type = await FileSystemEntity.type(filePath);
       String targetDirOrFile;
@@ -1181,30 +953,5 @@ class AutoUpdater {
         KazumiDialog.dismiss();
       } catch (_) {}
     }
-  }
-
-  /// 从URL获取文件名
-  String _getFileNameFromUrl(String url, String version) {
-    final uri = Uri.parse(url);
-    final fileName = uri.pathSegments.last;
-
-    if (fileName.isNotEmpty) {
-      return fileName;
-    }
-
-    // 回退方案
-    String extension = '';
-    if (Platform.isWindows) {
-      extension = '.msix';
-    } else if (Platform.isMacOS) {
-      extension = '.dmg';
-    } else if (Platform.isLinux) {
-      extension = '.deb';
-    } else if (Platform.isAndroid) {
-      extension = '.apk';
-    } else if (PlatformUtils.isOhos) {
-      extension = '.hap';
-    }
-    return 'Kazumi-$version$extension';
   }
 }

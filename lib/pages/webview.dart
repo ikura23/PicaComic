@@ -7,11 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
-import 'package:liquid_glass_widgets/widgets/overlays/glass_menu.dart';
-import 'package:liquid_glass_widgets/widgets/overlays/glass_menu_item.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
-import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/utils/app_url_launcher.dart';
 import 'package:pica_comic/utils/extensions.dart';
@@ -195,7 +192,7 @@ class _AppWebviewState extends State<AppWebview> {
         ? GlassContainerLite(
             width: double.infinity,
             height: _kLocalAppBarHeight + topPadding,
-            shape: LiquidRoundedSuperellipse(borderRadius: 28),
+            shape: const LiquidRoundedSuperellipse(borderRadius: 28),
             child: content,
           )
         : Material(

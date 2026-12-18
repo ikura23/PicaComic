@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/utils/extensions.dart';
@@ -15,7 +16,16 @@ import 'app_dio.dart';
 import 'download.dart';
 
 /// 仅在写完后将文件放到阅读器可见的页码路径。
-Future<void> writeDownloadedImage(File file, List<int> data) async {
+int _pageTempSequence = 0;
+final Map<String, Future<void>> _pageWriteLocks = {};
+
+String _pageWriteKey(File file) {
+  final normalized = p.normalize(p.absolute(file.path));
+  return Platform.isWindows ? normalized.toLowerCase() : normalized;
+}
+
+Future<void> writeDownloadedImage(File file, List<int> data,
+    {bool Function()? canceled}) async {
   if (data.isEmpty) throw const FormatException('下载图片为空');
   if (!detectFileType(data).mime.startsWith('image/')) {
     throw const FormatException('下载内容不是可识别的图片');
@@ -24,13 +34,120 @@ Future<void> writeDownloadedImage(File file, List<int> data) async {
   if (!isLikelyCompleteImageBytes(bytes)) {
     throw const FormatException('Downloaded image is truncated or invalid');
   }
-  await file.parent.create(recursive: true);
-  final temp = File('${file.parent.path}/.page-${DateTime.now().microsecondsSinceEpoch}-${file.uri.pathSegments.last}.part');
+  final key = _pageWriteKey(file);
+  final previous = _pageWriteLocks[key] ?? Future<void>.value();
+  final current = previous
+      .then<void>((_) {}, onError: (Object _) {})
+      .then((_) => _writePageFile(file, bytes, canceled));
+  _pageWriteLocks[key] = current;
   try {
-    await temp.writeAsBytes(data, flush: true);
-    await temp.rename(file.path);
+    await current;
   } finally {
-    if (await temp.exists()) await temp.delete();
+    if (identical(_pageWriteLocks[key], current)) {
+      _pageWriteLocks.remove(key);
+    }
+  }
+}
+
+Future<void> _writePageFile(
+    File file, Uint8List bytes, bool Function()? canceled) async {
+  if (canceled?.call() == true) return;
+  await file.parent.create(recursive: true);
+  final sequence = ++_pageTempSequence;
+  final name = file.uri.pathSegments.last;
+  final temp = File(
+      '${file.parent.path}${Platform.pathSeparator}.page-${DateTime.now().microsecondsSinceEpoch}-$sequence-$name.part');
+  File? backup;
+  try {
+    await temp.writeAsBytes(bytes, flush: true);
+    if (canceled?.call() == true) return;
+    try {
+      await temp.rename(file.path);
+    } on FileSystemException {
+      if (canceled?.call() == true) return;
+      if (!await file.exists()) rethrow;
+      // Windows 上目标被占用或无法直接替换时，先保留旧文件再替换，失败则还原。
+      backup = File(
+          '${file.parent.path}${Platform.pathSeparator}.page-${DateTime.now().microsecondsSinceEpoch}-$sequence-$name.tmp');
+      await file.rename(backup.path);
+      if (canceled?.call() == true) {
+        await backup.rename(file.path);
+        backup = null;
+        return;
+      }
+      try {
+        await temp.rename(file.path);
+      } catch (_) {
+        try {
+          if (await backup.exists() && !await file.exists()) {
+            await backup.rename(file.path);
+          }
+        } catch (_) {}
+        rethrow;
+      }
+      try {
+        if (await backup.exists()) await backup.delete();
+      } catch (_) {}
+      backup = null;
+    }
+    if (canceled?.call() != true) {
+      await _removeStalePageVariants(file);
+    }
+  } finally {
+    try {
+      if (await temp.exists()) await temp.delete();
+    } catch (_) {}
+    if (backup != null) {
+      try {
+        if (await backup.exists() && !await file.exists()) {
+          await backup.rename(file.path);
+        }
+      } catch (_) {}
+    }
+  }
+}
+
+/// 修正下载后清掉同一页码的其他扩展名旧文件，避免阅读器优先读到旧坏图。
+Future<void> _removeStalePageVariants(File file) async {
+  final name = file.uri.pathSegments.last;
+  final match = RegExp(r'^(\d+)\.([A-Za-z0-9]+)$').firstMatch(name);
+  if (match == null) return;
+  final stem = match.group(1)!;
+  try {
+    await for (final entity in file.parent.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final other = entity.uri.pathSegments.last;
+      if (other == name) continue;
+      final otherMatch =
+          RegExp(r'^(\d+)\.([A-Za-z0-9]+)$').firstMatch(other);
+      if (otherMatch != null && otherMatch.group(1) == stem) {
+        try {
+          await entity.delete();
+        } catch (_) {}
+      }
+    }
+  } catch (_) {}
+}
+
+/// Check only the first and last bytes of a saved page, even for large images.
+Future<bool> hasCompleteImage(File file) async {
+  try {
+    final handle = await file.open();
+    try {
+      final length = await handle.length();
+      if (length < 12) return false;
+      final head = await handle.read(128);
+      if (length <= 128) return isLikelyCompleteImageBytes(head);
+      await handle.setPosition(length - 64);
+      final tail = await handle.read(64);
+      if (tail.length != 64) return false;
+      return isLikelyCompleteImageBytes(
+        Uint8List.fromList([...head.take(64), ...tail]), fileLength: length);
+    } finally {
+      await handle.close();
+    }
+  } on FileSystemException {
+    return false;
   }
 }
 
@@ -117,6 +234,12 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   int _runtimeKey = 0;
 
   int _retryTimes = 0;
+  bool _refreshLinksPending = false;
+  bool _paused = false;
+  bool _stopped = false;
+  Timer? _retryTimer;
+  Completer<void>? _retryCompleter;
+  final Set<void Function()> _runWaiters = {};
 
   String? directory;
 
@@ -142,31 +265,135 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   /// all image urls
   Map<int, List<String>>? links;
 
-  int get allowedLoadingNumber => int.tryParse(appdata.settings[79]) ?? 6;
+  int get allowedLoadingNumber => (int.tryParse(appdata.settings[79]) ?? 6).clamp(1, 16);
+
+  /// 单次失败后最多自动重试次数。默认保持其他漫画源原有行为。
+  int get maxRetryAttempts => 4;
+
+  /// 失败自动重试前是否丢弃已缓存的页面链接并重新向源获取。
+  bool get refreshLinksOnRetry => false;
+
+  /// 第 [attempt] 次自动重试前的等待时间，默认沿用原有指数退避。
+  Duration retryDelay(int attempt) => Duration(seconds: 2 << attempt);
+
+  /// 当前下载运行的代号，用于忽略暂停/取消后的过期回调。
+  int get runKey => _runtimeKey;
+
+  /// 判断某次运行是否仍有效。
+  bool isRunActive(int key) => key == _runtimeKey && !_paused && !_stopped;
+
+  bool get _isCurrentQueueHead {
+    final queue = DownloadManager().downloading;
+    var inQueue = false;
+    for (final item in queue) {
+      if (identical(item, this)) {
+        inQueue = true;
+        break;
+      }
+    }
+    if (!inQueue) return true;
+    return identical(queue.firstOrNull, this);
+  }
 
   DownloadingItem(this.onFinish, this.onError, this.updateInfo, this.id,
       {required this.type});
 
   Future<void> downloadCover() async {
     var file = File("$path/cover.jpg");
-    if (await file.exists() && await file.length() > 0) return;
+    if (await hasCompleteImage(file)) return;
+    final run = _runtimeKey;
     var dio = logDio();
-    var res = await dio.get<Uint8List>(cover,
-        options: Options(responseType: ResponseType.bytes, headers: headers));
-    await writeDownloadedImage(file, res.data!);
+    try {
+      var res = await dio.get<Uint8List>(cover,
+          options: Options(responseType: ResponseType.bytes, headers: headers));
+      if (run != _runtimeKey) return;
+      await writeDownloadedImage(
+        file,
+        res.data!,
+        canceled: () => run != _runtimeKey,
+      );
+    } finally {
+      dio.close(force: true);
+    }
   }
 
   /// retry when error
   Future<void> retry() async {
-    _retryTimes++;
-    if (_retryTimes > 4) {
-      onError?.call();
+    if (_paused || _stopped) return;
+    if (refreshLinksOnRetry) _refreshLinksPending = true;
+    final attempt = ++_retryTimes;
+    if (attempt > maxRetryAttempts) {
       _retryTimes = 0;
-    } else {
-      final key = _runtimeKey;
-      await Future.delayed(Duration(seconds: 2 << _retryTimes));
-      if (key == _runtimeKey) start();
+      if (_isCurrentQueueHead) onError?.call();
+      return;
     }
+    final key = _runtimeKey;
+    await _waitRetryDelay(retryDelay(attempt));
+    if (!isRunActive(key) || !_isCurrentQueueHead) return;
+    start();
+  }
+
+  Future<void> _waitRetryDelay(Duration delay) {
+    if (delay <= Duration.zero) return Future<void>.value();
+    final completer = Completer<void>();
+    _retryCompleter = completer;
+    _retryTimer = Timer(delay, () {
+      if (!completer.isCompleted) completer.complete();
+    });
+    return completer.future.whenComplete(() {
+      if (identical(_retryCompleter, completer)) {
+        _retryTimer?.cancel();
+        _retryTimer = null;
+        _retryCompleter = null;
+      }
+    });
+  }
+
+  void _cancelPendingRetry() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    final completer = _retryCompleter;
+    _retryCompleter = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete();
+    }
+  }
+
+  void _invalidateRun() {
+    for (final waiter in _runWaiters.toList(growable: false)) {
+      try {
+        waiter();
+      } catch (_) {}
+    }
+  }
+
+  /// Wait [delay] unless this run is paused, stopped or restarted first.
+  Future<bool> waitActive(Duration delay, int key) {
+    if (!isRunActive(key)) return Future<bool>.value(false);
+    if (delay <= Duration.zero) return Future<bool>.value(true);
+    final completer = Completer<bool>();
+    Timer? timer;
+    late void Function() check;
+    void cleanup() {
+      timer?.cancel();
+      timer = null;
+      _runWaiters.remove(check);
+    }
+
+    check = () {
+      if (completer.isCompleted) return;
+      if (!isRunActive(key)) {
+        cleanup();
+        completer.complete(false);
+      }
+    };
+    timer = Timer(delay, () {
+      if (completer.isCompleted) return;
+      cleanup();
+      completer.complete(isRunActive(key));
+    });
+    _runWaiters.add(check);
+    return completer.future;
   }
 
   @mustCallSuper
@@ -183,59 +410,78 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
   final _downloading = <String, _ImageDownloadWrapper>{};
 
-  Future<void> _addDownloading(String link, int ep, int index) async {
+  /// Recover only pages in this job's saved progress. Rewind at the first
+  /// hole, preserving later valid pages so they are not downloaded twice.
+  Future<void> reconcileSavedPages() async {
+    if (links == null || directory == null) return;
     final run = _runtimeKey;
-    var downloadTo = '';
-    var basename = '';
-    if (haveEps) {
-      downloadTo = "$path/$ep";
-      basename = index.toString();
-    } else {
-      downloadTo = path;
-      basename = index.toString();
+    final saved = _downloading.entries.where((e) => e.value.isFinished)
+        .map((e) => e.key).toSet();
+    final available = <String>{};
+    final chapters = links!.keys.toList();
+    for (var slot = 0; slot < chapters.length; slot++) {
+      final ep = chapters[slot];
+      final count = links![ep]!.length;
+      final end = slot < _downloadingEp ? count : slot == _downloadingEp ? index : 0;
+      if (end == 0 && !saved.any((key) => key.startsWith('$ep:'))) continue;
+      final folder = Directory(haveEps ? '$path/$ep' : path);
+      if (!await folder.exists()) continue;
+      await for (final file in folder.list(followLinks: false)) {
+        if (run != _runtimeKey) return;
+        if (file is! File) continue;
+        final name = file.uri.pathSegments.last;
+        if (name.endsWith('.part') || name.endsWith('.tmp')) continue;
+        final page = int.tryParse(name.split('.').first);
+        if (page == null || page < 0 || page >= count) continue;
+        final key = '$ep:$page';
+        if (page >= end && !saved.contains(key)) continue;
+        if (await hasCompleteImage(file)) available.add(key);
+      }
     }
-    if (_downloading["$ep:$index"] == null ||
-        _downloading["$ep:$index"]!.error != null) {
-      final stream = await downloadImage(link);
-      if (run != _runtimeKey) return;
-      final existing = _downloading["$ep:$index"];
-      if (existing != null && existing.error == null) return;
-      _downloading["$ep:$index"] = _ImageDownloadWrapper(
-        stream,
-        downloadTo,
-        basename,
-        onData,
-        () {
-          if (run != _runtimeKey || links!.keys.elementAtOrNull(_downloadingEp) != ep) return;
-          updateInfo?.call();
-          if (_downloading["$ep:$index"]?.error == null) _scheduleTasks(ep, this.index);
-        },
-      );
+    if (run != _runtimeKey) return;
+    _downloading.clear();
+    _downloadingEp = index = _downloadedNum = 0;
+    while (_downloadingEp < chapters.length) {
+      final ep = chapters[_downloadingEp];
+      while (index < links![ep]!.length && available.remove('$ep:$index')) {
+        index++;
+        _downloadedNum++;
+      }
+      if (index < links![ep]!.length) break;
+      _downloadingEp++;
+      index = 0;
+    }
+    for (final key in available) {
+      _downloading[key] = _ImageDownloadWrapper.finished();
     }
   }
 
+  /// Only look ahead within the requested window. A slow page must not
+  /// cause the rest of a chapter to be fetched while the cursor is stuck.
   Future<void> _scheduleTasks(int ep, int index) async {
     final run = _runtimeKey;
-    var urls = links![ep]!;
-    int downloading = 0;
-    for (int i = index; i < urls.length; i++) {
-      var task = _downloading["$ep:$i"];
-      if (task == null || task.error != null) {
-        await _addDownloading(urls[i], ep, i);
-        if (run != _runtimeKey) return;
-        downloading++;
-      } else if (!task.isFinished) {
-        downloading++;
-      }
-      if (downloading >= allowedLoadingNumber) {
-        break;
-      }
+    final urls = links![ep]!;
+    final end = index + allowedLoadingNumber;
+    final folder = haveEps ? '$path/$ep' : path;
+    for (var i = index; i < urls.length && i < end; i++) {
+      final key = '$ep:$i';
+      final task = _downloading[key];
+      // 保留预取失败状态，等游标到达后统一退避和刷新链接。重启会清理未完成任务。
+      if (task != null) continue;
+      final stream = await downloadImage(urls[i]);
+      if (run != _runtimeKey) return;
+      _downloading[key] = _ImageDownloadWrapper(stream, folder, '$i', onData);
     }
   }
 
   /// begin or continue downloading
   void start() async {
+    _paused = false;
+    _stopped = false;
     _runtimeKey++;
+    _cancelPendingRetry();
+    _invalidateRun();
+    _stopAllTasks();
     var currentKey = _runtimeKey;
     try {
       await onStart();
@@ -244,7 +490,20 @@ abstract class DownloadingItem with _TransferSpeedMixin {
           "下载中".tl, "${downloadManager.downloading.length} Tasks");
 
       // get image links and cover
-      links ??= await getLinks();
+      final previousLinks = links;
+      final refresh = _refreshLinksPending && previousLinks != null;
+      final loaded = previousLinks == null || refresh
+          ? await getLinks()
+          : previousLinks;
+      if (currentKey != _runtimeKey) return;
+      if (loaded.isEmpty || loaded.values.any((urls) => urls.isEmpty)) {
+        throw StateError('没有可下载的页面，请稍后重试');
+      }
+      links = loaded;
+      _refreshLinksPending = false;
+      await reconcileSavedPages();
+      if (currentKey != _runtimeKey) return;
+      await updateInfo?.call();
       if (currentKey != _runtimeKey) return;
       await downloadCover();
       if (currentKey != _runtimeKey) return;
@@ -274,6 +533,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
           _downloading.remove("$ep:$index");
           index++;
           _downloadedNum++;
+          _retryTimes = 0;
           await updateInfo?.call();
         }
         if (currentKey != _runtimeKey) return;
@@ -283,13 +543,19 @@ abstract class DownloadingItem with _TransferSpeedMixin {
       }
 
       // finish downloading
-      if (DownloadManager().downloading.firstOrNull != this) return;
-      onFinish?.call();
+      if (currentKey != _runtimeKey) return;
+      stopRecorder();
+      if (!identical(DownloadManager().downloading.firstOrNull, this)) {
+        _stopAllTasks();
+        return;
+      }
       _stopAllTasks();
+      onFinish?.call();
     } catch (e, s) {
       if (currentKey != _runtimeKey) return;
+      stopRecorder();
       LogManager.addLog(LogLevel.error, "Download", "$e\n$s");
-      retry();
+      unawaited(retry());
     }
   }
 
@@ -308,7 +574,11 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
   /// pause downloading
   void pause() {
+    _paused = true;
     _runtimeKey++;
+    _retryTimes = 0;
+    _cancelPendingRetry();
+    _invalidateRun();
     stopRecorder();
     notifications.endProgress();
     _stopAllTasks();
@@ -317,7 +587,11 @@ abstract class DownloadingItem with _TransferSpeedMixin {
 
   /// stop downloading
   void stop() {
+    _stopped = true;
     _runtimeKey++;
+    _retryTimes = 0;
+    _cancelPendingRetry();
+    _invalidateRun();
     stopRecorder();
     _stopAllTasks();
     notifications.endProgress();
@@ -330,7 +604,7 @@ abstract class DownloadingItem with _TransferSpeedMixin {
           directory.deleteSync(recursive: true);
         }
       }
-    } else {
+    } else if (directory != null && directory!.isNotEmpty) {
       var file = Directory(path);
       if (file.existsSync()) {
         file.delete(recursive: true);
@@ -379,7 +653,13 @@ abstract class DownloadingItem with _TransferSpeedMixin {
         links![int.parse(key)] = List<String>.from(value);
       });
     }
-    directory = map["directory"];
+    final rawDirectory = map["directory"];
+    if (rawDirectory != null) {
+      if (rawDirectory is! String || !_isSafeDownloadDirectory(rawDirectory)) {
+        throw const FormatException('非法的下载目录');
+      }
+    }
+    directory = rawDirectory as String?;
     if(map["finishedTasks"] != null) {
       var finishedTasks = List<String>.from(map["finishedTasks"]);
       for (var task in finishedTasks) {
@@ -439,6 +719,16 @@ abstract class DownloadingItem with _TransferSpeedMixin {
   }
 }
 
+/// A restored queue entry must stay inside the download root. Historical
+/// snapshots only contain sanitized base names, so separators, absolute paths
+/// and dot names indicate a damaged or tampered snapshot.
+bool _isSafeDownloadDirectory(String directory) {
+  if (directory.isEmpty || directory == '.' || directory == '..') return false;
+  if (p.isAbsolute(directory)) return false;
+  if (directory.contains('/') || directory.contains('\\')) return false;
+  return p.basename(directory) == directory;
+}
+
 class _ImageDownloadWrapper {
   final Stream<DownloadProgress> stream;
 
@@ -448,18 +738,22 @@ class _ImageDownloadWrapper {
 
   final void Function(int length)? onReceiveData;
 
-  final void Function()? onFinished;
-
   Object? error;
 
   bool isFinished = false;
 
   bool _canceled = false;
+  StreamIterator<DownloadProgress>? _iterator;
 
   void cancel() {
     _canceled = true;
+    final iterator = _iterator;
+    _iterator = null;
+    if (iterator != null) {
+      unawaited(iterator.cancel());
+    }
     for (final c in completers) {
-      c.complete(this);
+      if (!c.isCompleted) c.complete(this);
     }
     completers.clear();
   }
@@ -469,7 +763,6 @@ class _ImageDownloadWrapper {
     this.path,
     this.fileBaseName,
     this.onReceiveData,
-    this.onFinished,
   ) {
     listen();
   }
@@ -479,35 +772,43 @@ class _ImageDownloadWrapper {
     path = "",
     fileBaseName = "",
     onReceiveData = null,
-    onFinished = null,
     isFinished = true;
 
   void listen() async {
+    final iterator = StreamIterator<DownloadProgress>(stream);
+    _iterator = iterator;
     try {
       var last = 0;
-      await for (var progress in stream) {
-        if (_canceled) return;
+      while (await iterator.moveNext()) {
+        if (_canceled) {
+          await iterator.cancel();
+          return;
+        }
+        final progress = iterator.current;
         onReceiveData?.call(progress.currentBytes - last);
         last = progress.currentBytes;
         if (progress.finished) {
-          var data = progress.data ?? await progress.getFile().readAsBytes();
+          final data = progress.data ?? await progress.getFile().readAsBytes();
           if (_canceled) return;
           final type = detectFileType(data);
           final file = File("$path/$fileBaseName${type.ext}");
-          await writeDownloadedImage(file, data);
+          await writeDownloadedImage(file, data, canceled: () => _canceled);
+          if (_canceled) return;
           isFinished = true;
+          break;
         }
       }
     } catch (e) {
-      error = e;
+      if (!_canceled) error = e;
+    } finally {
+      if (identical(_iterator, iterator)) _iterator = null;
     }
-    if (!isFinished && error == null) {
+    if (!_canceled && !isFinished && error == null) {
       error = Exception("Failed to download image");
     }
     if (_canceled) return;
-    onFinished?.call();
     for (var c in completers) {
-      c.complete(this);
+      if (!c.isCompleted) c.complete(this);
     }
     completers.clear();
   }

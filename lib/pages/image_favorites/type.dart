@@ -1,4 +1,3 @@
-import 'package:pica_comic/utils/ext.dart';
 
 enum ImageFavoriteSortType {
   title('标题'),
@@ -125,8 +124,6 @@ class TimeRange {
         return lastHalfYear;
       case TimeRangeType.lastYear:
         return lastYear;
-        //case TimeRangeType.custom:
-        return all;
     }
   }
 }

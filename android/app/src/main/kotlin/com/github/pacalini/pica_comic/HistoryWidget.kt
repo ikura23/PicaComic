@@ -41,7 +41,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
+import java.util.UUID
 
 // 与 Flutter 侧 AndroidWidgetService 的通道名保持一致
 const val ANDROID_WIDGET_CHANNEL = "pica_comic/android_widget"
@@ -189,6 +189,7 @@ object WidgetDataStore {
     private const val KEY_SNAPSHOT = "history_snapshot"
     private const val COVER_DIR = "widget_covers"
 
+    @Synchronized
     fun saveSnapshot(context: Context, snapshotJson: String) {
         val arr = try {
             JSONArray(snapshotJson)
@@ -199,12 +200,14 @@ object WidgetDataStore {
         coverDir.mkdirs()
 
         val out = JSONArray()
+        val currentCovers = mutableSetOf<String>()
         for (i in 0 until arr.length()) {
             val src = arr.optJSONObject(i) ?: continue
             val type = src.optInt("type")
             val target = src.optString("target")
             val cover = src.optString("cover")
             val coverFile = saveCover(coverDir, type, target, cover)
+            if (coverFile != null) currentCovers.add(coverFile)
 
             out.put(
                 JSONObject().apply {
@@ -224,6 +227,12 @@ object WidgetDataStore {
             .edit()
             .putString(KEY_SNAPSHOT, out.toString())
             .apply()
+        // Only remove the widget's own superseded thumbnails.
+        coverDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.extension == "jpg" && file.absolutePath !in currentCovers) {
+                file.delete()
+            }
+        }
     }
 
     private fun saveCover(
@@ -241,19 +250,26 @@ object WidgetDataStore {
                 return null
             }
             val bytes = Base64.decode(dataUri.substring(comma + 1), Base64.DEFAULT)
-            val name = sanitizeFileName(target).take(100)
-            val file = File(dir, "${type}_$name.jpg")
-            FileOutputStream(file).use { it.write(bytes) }
+            if (bytes.isEmpty()) return null
+            // Book IDs may contain non-ASCII characters. Key by image data so
+            // distinct thumbnails cannot collapse to the same sanitized name.
+            val file = File(dir, "${type}_${UUID.nameUUIDFromBytes(bytes)}.jpg")
+            if (!file.exists() || file.length() != bytes.size.toLong()) {
+                val temp = File.createTempFile("cover-", ".tmp", dir)
+                try {
+                    temp.writeBytes(bytes)
+                    if (!temp.renameTo(file)) return null
+                } finally {
+                    temp.delete()
+                }
+            }
             file.absolutePath
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun sanitizeFileName(value: String): String {
-        return value.replace(Regex("[^A-Za-z0-9_-]"), "_")
-    }
-
+    @Synchronized
     fun loadHistoryItems(context: Context): List<HistoryItem> {
         val json = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_SNAPSHOT, null) ?: return emptyList()

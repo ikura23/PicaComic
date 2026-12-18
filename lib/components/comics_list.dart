@@ -25,84 +25,109 @@ class ComicsPageLogic<T> extends StateController {
 
   final ScrollController scrollController = ScrollController();
 
+  int _generation = 0;
+  int _emptyPageCount = 0;
+  bool _disposed = false;
+  bool nextPageFailed = false;
+
+  int get generation => _generation;
+  bool isCurrent(int request) => !_disposed && request == _generation;
+
   @override
   void dispose() {
+    _disposed = true;
+    _generation++;
     scrollController.dispose();
     super.dispose();
   }
 
-  void get(Future<Res<List<T>>> Function(int) getComics) async {
-    if (loadingData) return;
-    loadingData = true;
-    Future.microtask(() => update());
-    if (comics == null) {
-      var res = await getComics(1);
-      if (res.error) {
-        message = res.errorMessage;
-      } else {
-        comics = res.data;
-        dividedComics = {};
-        dividedComics![1] = res.data;
-        if (res.subData is int) {
-          maxPage = res.subData;
-        }
-        if (res.data.isEmpty) {
-          maxPage = 1;
-        }
-      }
-      loading = false;
-      loadingData = false;
-      update();
-    } else {
-      var res = await getComics(current);
-      if (res.error) {
-        message = res.errorMessage;
-      } else {
-        dividedComics![current] = res.data;
-      }
-      loading = false;
-      loadingData = false;
-      update();
+  Future<Res<List<T>>> _request(
+      Future<Res<List<T>>> Function(int) loader, int page) async {
+    try {
+      return await Future.sync(() => loader(page));
+    } catch (e) {
+      return Res<List<T>>.error(formatFriendlyNetworkError(e, sourceName: '漫画列表'));
     }
   }
 
-  int _emptyPageCount = 0;
-
-  void loadNextPage(Future<Res<List<T>>> Function(int) getComics) async {
-    if (maxPage != null && current >= maxPage!) return;
-    if (loadingData) return;
+  Future<void> get(Future<Res<List<T>>> Function(int) getComics) async {
+    if (loadingData || _disposed) return;
+    final request = _generation;
+    final page = current;
     loadingData = true;
-    Future.microtask(() => update());
-    var res = await getComics(current + 1);
+    final res = await _request(getComics, page);
+    if (!isCurrent(request)) return;
+    loadingData = false;
+    loading = false;
     if (res.error) {
-      showToast(message: res.errorMessage!);
+      if (page == current) message = res.errorMessage;
     } else {
-      if (res.subData is int) {
-        maxPage = res.subData;
-      }
+      final items = List<T>.of(res.data);
+      comics ??= items;
+      (dividedComics ??= {})[page] = items;
+      if (res.subData is int) maxPage = res.subData;
+      if (page == 1 && items.isEmpty) maxPage ??= 1;
+      message = null;
+    }
+    update();
+  }
+
+  Future<void> loadNextPage(Future<Res<List<T>>> Function(int) getComics) async {
+    if (_disposed || comics == null || loadingData || nextPageFailed) return;
+    if (maxPage != null && current >= maxPage!) return;
+    final request = _generation;
+    final page = current + 1;
+    loadingData = true;
+    scheduleMicrotask(() {
+      if (isCurrent(request) && loadingData) update();
+    });
+    final res = await _request(getComics, page);
+    if (!isCurrent(request)) return;
+    if (res.error) {
+      // Keep the cursor on the last successful page and wait for explicit retry.
+      nextPageFailed = true;
+    } else {
+      if (res.subData is int) maxPage = res.subData;
       if (res.data.isEmpty) {
-        _emptyPageCount++;
-        if (_emptyPageCount > 3 && maxPage == null) {
-          // 某些漫画源不会返回总页数, 而app的网络代码会根据用户设置进行屏蔽操作
-          // 空页面既可能是因为没有更多页面, 也可能是因为被屏蔽了
-          // 如果连续3次加载空页面, 则认为已经加载完毕
-          maxPage = current;
+        if (++_emptyPageCount >= 3 && maxPage == null) {
+          maxPage = page;
+        } else if (maxPage == null || page < maxPage!) {
+          await Future<void>.delayed(const Duration(seconds: 1));
+          if (!isCurrent(request)) return;
         }
-        // 等待一会儿再加载, 避免因为某些错误导致无限加载
-        await Future.delayed(const Duration(seconds: 1));
       } else {
         _emptyPageCount = 0;
         comics!.addAll(res.data);
       }
+      current = page;
     }
-    current++;
     loadingData = false;
+    update();
+  }
+
+  Future<void> retryNextPage(Future<Res<List<T>>> Function(int) loader) {
+    nextPageFailed = false;
+    return loadNextPage(loader);
+  }
+
+  void retryPage() {
+    if (_disposed || loadingData) return;
+    message = null;
+    loading = true;
     update();
   }
 
   @override
   void refresh() {
+    if (_disposed) return;
+    _generation++;
+    _emptyPageCount = 0;
+    current = 1;
+    maxPage = null;
     loading = true;
+    loadingData = false;
+    nextPageFailed = false;
+    dividedComics = null;
     comics = null;
     message = null;
     update();
@@ -230,7 +255,7 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                 Expanded(
                     child: NetworkError(
                   message: logic.message ?? "Network Error",
-                  retry: logic.refresh,
+                  retry: logic.retryPage,
                   withAppbar: title != null,
                 ))
               ],
@@ -263,7 +288,23 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                     if (header != null) header!,
                     SliverFillRemaining(
                       hasScrollBody: false,
-                      child: buildEmptyView(context),
+                      child: logic.maxPage == null || logic.current < logic.maxPage!
+                          ? Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                if (logic.loadingData)
+                                  const CircularProgressIndicator()
+                                else
+                                  TextButton.icon(
+                                    onPressed: () => logic.retryNextPage(getComics),
+                                    icon: const Icon(Icons.arrow_forward_rounded),
+                                    label: Text(logic.nextPageFailed
+                                        ? '下一页加载失败，点此重试'.tl
+                                        : '本页没有可显示的漫画，查看下一页'.tl),
+                                  ),
+                              ],
+                            )
+                          : buildEmptyView(context),
                     ),
                   ],
                 );
@@ -292,8 +333,20 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
                     }),
                     gridDelegate: SliverGridDelegateWithComics(),
                   ),
-                  if (logic.current < (logic.maxPage ?? 114514) &&
-                      logic.loadingData)
+                  if (logic.nextPageFailed)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.only(bottom: listBottomInset),
+                        child: Center(
+                          child: TextButton.icon(
+                            onPressed: () => logic.retryNextPage(getComics),
+                            icon: const Icon(Icons.refresh_rounded),
+                            label: Text('下一页加载失败，点此重试'.tl),
+                          ),
+                        ),
+                      ),
+                    )
+                  else if (logic.loadingData)
                     const SliverToBoxAdapter(
                       child: ListLoadingIndicator(),
                     )

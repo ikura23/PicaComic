@@ -15,14 +15,20 @@ class SimpleController extends StateController {
 abstract class StateController {
   static final _controllers = <StateControllerWrapped>[];
 
-  static T put<T extends StateController>(T controller,
-      {Object? tag, bool autoRemove = false}) {
+  static T put<T extends StateController>(
+    T controller, {
+    Object? tag,
+    bool autoRemove = false,
+  }) {
     _controllers.add(StateControllerWrapped(controller, autoRemove, tag));
     return controller;
   }
 
-  static T putIfNotExists<T extends StateController>(T controller,
-      {Object? tag, bool autoRemove = false}) {
+  static T putIfNotExists<T extends StateController>(
+    T controller, {
+    Object? tag,
+    bool autoRemove = false,
+  }) {
     return findOrNull<T>(tag: tag) ??
         put(controller, tag: tag, autoRemove: autoRemove);
   }
@@ -30,9 +36,13 @@ abstract class StateController {
   static T find<T extends StateController>({Object? tag}) {
     try {
       return _controllers
-          .lastWhere((element) =>
-              element.controller is T && (tag == null || tag == element.tag))
-          .controller as T;
+              .lastWhere(
+                (element) =>
+                    element.controller is T &&
+                    (tag == null || tag == element.tag),
+              )
+              .controller
+          as T;
     } catch (e) {
       throw StateError("$T with tag $tag Not Found");
     }
@@ -40,8 +50,10 @@ abstract class StateController {
 
   static List<T> findAll<T extends StateController>({Object? tag}) {
     return _controllers
-        .where((element) =>
-            element.controller is T && (tag == null || tag == element.tag))
+        .where(
+          (element) =>
+              element.controller is T && (tag == null || tag == element.tag),
+        )
         .map((e) => e.controller as T)
         .toList();
   }
@@ -49,9 +61,13 @@ abstract class StateController {
   static T? findOrNull<T extends StateController>({Object? tag}) {
     try {
       return _controllers
-          .lastWhere((element) =>
-              element.controller is T && (tag == null || tag == element.tag))
-          .controller as T;
+              .lastWhere(
+                (element) =>
+                    element.controller is T &&
+                    (tag == null || tag == element.tag),
+              )
+              .controller
+          as T;
     } catch (e) {
       return null;
     }
@@ -71,8 +87,10 @@ abstract class StateController {
   }
 
   static SimpleController putSimpleController(
-      void Function() onUpdate, Object? tag,
-      {void Function()? refresh}) {
+    void Function() onUpdate,
+    Object? tag, {
+    void Function()? refresh,
+  }) {
     var controller = SimpleController(refresh_: refresh);
     controller.stateUpdaters.add(Pair(null, onUpdate));
     _controllers.add(StateControllerWrapped(controller, false, tag));
@@ -83,11 +101,11 @@ abstract class StateController {
 
   void update([List<Object>? ids]) {
     if (ids == null) {
-      for (var element in stateUpdaters) {
+      for (final element in stateUpdaters.toList(growable: false)) {
         element.right();
       }
     } else {
-      for (var element in stateUpdaters) {
+      for (final element in stateUpdaters.toList(growable: false)) {
         if (ids.contains(element.left)) {
           element.right();
         }
@@ -96,7 +114,8 @@ abstract class StateController {
   }
 
   void dispose() {
-    _controllers.removeWhere((element) => element.controller == this);
+    stateUpdaters.clear();
+    _controllers.removeWhere((element) => identical(element.controller, this));
   }
 
   void refresh() {
@@ -154,10 +173,13 @@ class StateBuilder<T extends StateController> extends StatefulWidget {
 class _StateBuilderState<T extends StateController>
     extends State<StateBuilder> {
   late T controller;
+  late final bool ownsController;
+  late final Pair<Object?, void Function()> subscription;
 
   @override
   void initState() {
-    if (widget.init != null) {
+    ownsController = widget.init != null;
+    if (ownsController) {
       StateController.put(widget.init!, tag: widget.tag, autoRemove: true);
     }
     try {
@@ -165,19 +187,22 @@ class _StateBuilderState<T extends StateController>
     } catch (e) {
       throw "Controller Not Found";
     }
-    controller.stateUpdaters.add(Pair(widget.id, () {
+    subscription = Pair(widget.id, () {
       if (mounted) {
         setState(() {});
       }
-    }));
+    });
+    controller.stateUpdaters.add(subscription);
     widget.initStateWrapped(controller);
     super.initState();
   }
 
   @override
   void dispose() {
+    controller.stateUpdaters.remove(subscription);
     widget.disposeWrapped(controller);
-    StateController.remove<T>(widget.tag, true);
+    // Borrowers only unsubscribe. Another route may own the same tag.
+    if (ownsController) controller.dispose();
     super.dispose();
   }
 

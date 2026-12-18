@@ -255,7 +255,7 @@ class NhentaiNetwork {
       return Res(_dedupeNhentaiFilterTerms(suggestions));
     } on DioException catch (e) {
       if (CancelToken.isCancel(e)) {
-        return Res(null, errorMessage: 'cancelled');
+        return const Res(null, errorMessage: 'cancelled');
       }
       return Res(null, errorMessage: e.toString());
     } catch (e) {
@@ -279,7 +279,7 @@ class NhentaiNetwork {
         ),
     ]);
     if (cancelToken?.isCancelled ?? false) {
-      return Res(null, errorMessage: 'cancelled');
+      return const Res(null, errorMessage: 'cancelled');
     }
     final suggestions = <NhentaiFilterTerm>[];
     for (final response in responses) {
@@ -482,7 +482,7 @@ class NhentaiNetwork {
         // 忽略错误，继续尝试其他方式
       }
       if (id == "") {
-        return Res(null, errorMessage: "Failed to get random comic");
+        return const Res(null, errorMessage: "Failed to get random comic");
       }
     }
 

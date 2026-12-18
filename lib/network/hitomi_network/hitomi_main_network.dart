@@ -104,8 +104,9 @@ class HiNetwork {
           lang = tr.children[1].text;
         } else if (tr.firstChild!.text == "Series") {
           for (var liA in tr.querySelectorAll("td.series-list > ul > li > a")) {
-            if (liA.text != "N/A")
+            if (liA.text != "N/A") {
               tags.add(Tag(liA.text, liA.attributes["href"]!));
+            }
           }
         } else if (tr.firstChild!.text == "Tags") {
           for (var liA in tr.querySelectorAll("td.relatedtags > ul > li > a")) {

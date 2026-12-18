@@ -595,7 +595,7 @@ class _SearchOptionsState extends State<_SearchOptions> {
       decoration: BoxDecoration(
         color: !disabled
             ? App.colors(context).tertiaryContainer
-            : App.colors(context).tertiaryContainer.withOpacity(0.2),
+            : App.colors(context).tertiaryContainer.withValues(alpha: 0.2),
         borderRadius: BorderRadius.circular(8),
       ),
       child: InkWell(

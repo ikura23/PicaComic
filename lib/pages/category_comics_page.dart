@@ -190,60 +190,12 @@ class _CategoryComicsPageState extends State<CategoryComicsPage> {
     );
   }
 
-  Widget _buildFilterAction(BuildContext context, List<String> categories) {
-    final onTap = () {
-      Future.delayed(Duration.zero, () {
-        if (mounted) {
-          showDialog(
-            context: context,
-            barrierDismissible: false,
-            builder: (context) => GestureDetector(
-              onTap: () {
-                Navigator.of(context).pop();
-              },
-              child: Material(
-                color: Colors.transparent,
-                child: GestureDetector(
-                  onTap: () {},
-                  child: CategorySelectorDialog(
-                    categories: categories,
-                    initialSelectedCategories: selectedCategories,
-                    onCategoriesSelected: (newSelectedCategories) {
-                      setState(() {
-                        selectedCategories = newSelectedCategories;
-                      });
-                    },
-                  ),
-                ),
-              ),
-            ),
-          );
-        }
-      });
-    };
-
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Theme.of(context).colorScheme.outline),
-      ),
-      child: TextButton(
-        onPressed: onTap,
-        style: TextButton.styleFrom(
-          foregroundColor: Theme.of(context).colorScheme.onSurface,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        ),
-        child: const Text("分类过滤"),
-      ),
-    );
-  }
-
   Widget _buildSelectedCategoryChip(String category) {
-    final onDelete = () {
+    void onDelete() {
       setState(() {
         selectedCategories.remove(category);
       });
-    };
+    }
     return Chip(
       label: Text(category),
       onDeleted: onDelete,

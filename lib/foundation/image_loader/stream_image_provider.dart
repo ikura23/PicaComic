@@ -70,24 +70,37 @@ class StreamImageProvider
       }
       chunkEvents.add(ImageChunkEvent(
           cumulativeBytesLoaded: progress.currentBytes,
-          expectedTotalBytes: progress.expectedBytes)
+          expectedTotalBytes:
+              progress.expectedBytes > 0 ? progress.expectedBytes : null)
       );
     }
 
-    if (finishProgress!.savePath.isNotEmpty &&
+    if (finishProgress == null) {
+      throw StateError('图片未下载完成，请重试');
+    }
+
+    if (finishProgress.savePath.isNotEmpty &&
         File(finishProgress.savePath).existsSync()) {
       recordResolvedFilePath(key, finishProgress.savePath);
     }
 
-    if(finishProgress.data != null){
+    if(finishProgress.data != null && finishProgress.data!.isNotEmpty){
       return finishProgress.data!;
+    }
+
+    if(finishProgress.savePath.isEmpty) {
+      throw StateError('图片内容为空，请重试');
     }
 
     var file = finishProgress.getFile();
     if (file.path.isNotEmpty) {
       recordResolvedFilePath(key, file.path);
     }
-    return await file.readAsBytes();
+    final data = await file.readAsBytes();
+    if(data.isEmpty) {
+      throw StateError('图片文件为空，请重试');
+    }
+    return data;
   }
 
   @override

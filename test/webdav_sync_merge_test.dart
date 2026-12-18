@@ -80,6 +80,19 @@ Database _createHistoryDb() {
 }
 
 void main() {
+  test('限流期间保存的进度保留到等待结束，正常时合并连续修改', () {
+    final now = DateTime.utc(2026, 12, 16);
+    final limit = SyncRateLimitBackoff();
+    const debounce = Duration(seconds: 6);
+    expect(limit.nextUploadDelay(now, debounce), debounce);
+    limit.recordRateLimit(now);
+    expect(limit.nextUploadDelay(now.add(const Duration(seconds: 7)), debounce),
+        const Duration(seconds: 23));
+    expect(limit.nextUploadDelay(now.add(const Duration(seconds: 29)), debounce),
+        debounce);
+    limit.recordSuccess();
+    expect(limit.nextUploadDelay(now, debounce), debounce);
+  });
   test('下载排序兼容缺失或异常的旧版设置', () {
     expect(Appdata.normalizeDownloadSort(''), '00');
     expect(Appdata.normalizeDownloadSort('2'), '20');

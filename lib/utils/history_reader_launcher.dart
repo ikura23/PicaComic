@@ -5,7 +5,9 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
+import 'package:pica_comic/pages/local_add_comic.dart';
 import 'package:pica_comic/utils/translations.dart';
 
 class HistoryReaderLaunchPage extends StatefulWidget {
@@ -28,6 +30,8 @@ class HistoryReaderLaunchPage extends StatefulWidget {
 }
 
 class _HistoryReaderLaunchPageState extends State<HistoryReaderLaunchPage> {
+  bool _failed = false;
+
   @override
   void initState() {
     super.initState();
@@ -49,21 +53,55 @@ class _HistoryReaderLaunchPageState extends State<HistoryReaderLaunchPage> {
       return;
     }
     if (page == null) {
-      if (Navigator.of(context).canPop()) {
-        Navigator.of(context).pop();
+      final navigator = Navigator.of(context);
+      if (navigator.canPop()) {
+        navigator.pop();
+      } else {
+        setState(() {
+          _failed = true;
+        });
       }
       return;
     }
+    final routeName =
+        page is ComicPage ? '/ComicPage' : '/ComicReadingPage';
     Navigator.of(context).pushReplacement(
       AppPageRoute(
         builder: (_) => page,
-        settings: const RouteSettings(name: '/ComicReadingPage'),
+        settings: RouteSettings(name: routeName),
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_failed) {
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.error_outline_rounded, size: 44),
+                const SizedBox(height: 12),
+                Text('无法打开这条历史记录'.tl, textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: () {
+                    setState(() {
+                      _failed = false;
+                    });
+                    unawaited(_open());
+                  },
+                  child: Text('重试'.tl),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return Scaffold(
       body: Center(
         child: Column(
@@ -91,15 +129,49 @@ Future<Widget?> buildHistoryReaderPage({
   }
 
   final history = HistoryManager().findSync(target);
+  final historyType = HistoryType(type);
+
+  if (type == "local-folder".hashCode ||
+      (history != null && isLocalHistoryEntry(history))) {
+    try {
+      final comic =
+          await LocalLibraryController.instance.loadComicByPath(target);
+      if (comic == null) {
+        showToast(message: '本地漫画不存在或无法读取'.tl);
+        return null;
+      }
+      final readEp =
+          ep > 0 ? ep : ((history?.ep ?? 0) > 0 ? history!.ep : 1);
+      final readPage = page > 0 ? page : (history?.page ?? 0);
+      return ComicReadingPage(
+        comic.isArchive
+            ? LocalArchiveReadingData(comic)
+            : LocalFolderReadingData(comic),
+        readPage,
+        readEp,
+      );
+    } catch (error) {
+      showToast(message: '${'打开失败'.tl}: $error');
+      return null;
+    }
+  }
+
   final readEp = ep > 0 ? ep : (history?.ep ?? 1);
   final readPage = page > 0 ? page : (history?.page ?? 1);
-  final historyType = HistoryType(type);
 
   try {
     final source = historyType.comicSource;
-    if (source == null || source.isBuiltIn) {
+    if (source == null) {
       showToast(message: '请先添加对应漫画源'.tl);
       return null;
+    }
+    if (source.isBuiltIn) {
+      // 内置源不支持通用 loadComicInfo/loadComicPages，转到详情页继续阅读。
+      return ComicPage(
+        sourceKey: source.key,
+        id: target,
+        cover: history?.cover,
+      );
     }
     if (source.loadComicInfo == null || source.loadComicPages == null) {
       showToast(message: '漫画源不支持阅读'.tl);

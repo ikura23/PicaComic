@@ -340,6 +340,7 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
                         loading = true;
                       });
                       widget.data.addFolder!(controller.text).then((b) {
+                        if (!context.mounted) return;
                         if (b.error) {
                           showToast(message: b.errorMessage!);
                           setState(() {

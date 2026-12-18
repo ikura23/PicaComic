@@ -370,6 +370,9 @@ class NativeAnimatedImageWidget extends StatefulWidget {
 class _NativeAnimatedImageWidgetState extends State<NativeAnimatedImageWidget> {
   NativeAnimatedTextureHandle? _handle;
   int _requestToken = 0;
+  /// 当前在途的原生 create 令牌；同一时刻只允许一个 create，
+  /// 避免快速翻页/视口抖动时为同一页重复创建原生解码会话。
+  int? _activeCreateToken;
   bool _tickerEnabled = true;
   bool _dependenciesReady = false;
   int _maxDimension = 1080;
@@ -459,7 +462,7 @@ class _NativeAnimatedImageWidgetState extends State<NativeAnimatedImageWidget> {
 
   void _releaseHandle({required bool rebuild}) {
     final oldHandle = _handle;
-    _requestToken++;
+    _cancelPendingCreate();
     _handle = null;
     if (oldHandle != null) {
       unawaited(NativeAnimatedTextureBridge.dispose(oldHandle.textureId));
@@ -476,7 +479,7 @@ class _NativeAnimatedImageWidgetState extends State<NativeAnimatedImageWidget> {
       if (_handle != null) {
         _releaseHandle(rebuild: true);
       } else {
-        _requestToken++;
+        _cancelPendingCreate();
       }
       return;
     }
@@ -511,15 +514,26 @@ class _NativeAnimatedImageWidgetState extends State<NativeAnimatedImageWidget> {
   }
 
   Future<void> _createTexture() async {
+    if (_activeCreateToken != null) {
+      return;
+    }
     final token = ++_requestToken;
+    _activeCreateToken = token;
     final filePath = widget.filePath;
-    final handle = await NativeAnimatedTextureBridge.create(
-      filePath: filePath,
-      maxDimension: _maxDimension,
-      speed: _speedNotifier.value,
-      loopMode: AnimatedPlaybackSpeedController.instance.loopMode,
-      playing: _effectivePlaying,
-    );
+    NativeAnimatedTextureHandle? handle;
+    try {
+      handle = await NativeAnimatedTextureBridge.create(
+        filePath: filePath,
+        maxDimension: _maxDimension,
+        speed: _speedNotifier.value,
+        loopMode: AnimatedPlaybackSpeedController.instance.loopMode,
+        playing: _effectivePlaying,
+      );
+    } finally {
+      if (_activeCreateToken == token) {
+        _activeCreateToken = null;
+      }
+    }
 
     if (!mounted || token != _requestToken || !_isResidentInViewport) {
       if (handle != null) {
@@ -543,12 +557,18 @@ class _NativeAnimatedImageWidgetState extends State<NativeAnimatedImageWidget> {
     _syncPlaying();
   }
 
+  /// 作废所有在途 create 请求，并允许后续重新发起新的创建。
+  void _cancelPendingCreate() {
+    _requestToken++;
+    _activeCreateToken = null;
+  }
+
   @override
   void dispose() {
     _speedNotifier.removeListener(_onSpeedChanged);
     animatedPlaybackActive.removeListener(_onPlaybackActiveChanged);
     widget.viewportWindow?.removeListener(_onViewportChanged);
-    _requestToken++;
+    _cancelPendingCreate();
     final handle = _handle;
     _handle = null;
     if (handle != null) {
@@ -593,16 +613,23 @@ class _NativeAnimatedImageWidgetState extends State<NativeAnimatedImageWidget> {
     final resolvedWidth = widget.width;
     final resolvedHeight = widget.height ??
         (resolvedWidth != null && handle.width > 0
-            ? (handle.height * (resolvedWidth / handle.width)).ceilToDouble()
+            // 与 Flutter 路径保持一致：按原始比例返回精确高度，避免向上取整
+            // 在 contain 居中时留下上下缝隙并在连续阅读中累积成黑边。
+            ? resolvedWidth * handle.height / handle.width
             : null);
+    final fillGivenWidth = widget.height == null &&
+        resolvedWidth != null &&
+        resolvedHeight != null;
 
     return SizedBox(
       width: resolvedWidth,
       height: resolvedHeight,
-      child: Align(
-        alignment: widget.alignment,
-        child: result,
-      ),
+      child: fillGivenWidth
+          ? result
+          : Align(
+              alignment: widget.alignment,
+              child: result,
+            ),
     );
   }
 }

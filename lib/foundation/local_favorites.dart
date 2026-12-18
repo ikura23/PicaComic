@@ -85,15 +85,15 @@ final class FavoriteType {
     return ComicType.other;
   }
 
-  ComicSource get comicSource {
-    if (key <= 6) {
-      var key = comicType.name.toLowerCase();
-      return ComicSource.find(key) ?? (throw "Comic Source Not Found: $key");
+  ComicSource? get comicSourceOrNull {
+    if (key >= 0 && key <= 6) {
+      return ComicSource.find(comicType.name.toLowerCase());
     }
-    return ComicSource.sources
-            .firstWhereOrNull((element) => element.intKey == key) ??
-        (throw "Comic Source Not Found");
+    return ComicSource.sources.firstWhereOrNull((element) => element.intKey == key);
   }
+
+  ComicSource get comicSource =>
+      comicSourceOrNull ?? (throw "Comic Source Not Found: $key");
 
   String get name {
     if (comicType != ComicType.other) {

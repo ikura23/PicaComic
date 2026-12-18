@@ -1,5 +1,11 @@
 {
   "zh_TW": {
+    "最近看过的漫画会显示在这里": "最近看過的漫畫會顯示在這裡",
+    "全部历史": "全部記錄",
+    "下一页加载失败，点此重试": "下一頁載入失敗，點此重試",
+    "本页没有可显示的漫画，查看下一页": "本頁沒有可顯示的漫畫，查看下一頁",
+    "书库读取失败，点此重试": "書庫讀取失敗，點此重試",
+    "继续阅读": "繼續閱讀",
     "有可用更新": "有可用更新",
     "下载管理器": "下載管理器",
     "继续未完成的下载?": "繼續未完成的下載?",
@@ -2028,6 +2034,12 @@
     "请勿反馈相关问题": "請勿回饋相關問題"
   },
   "en_US": {
+    "最近看过的漫画会显示在这里": "Your recent reads will appear here.",
+    "全部历史": "All history",
+    "下一页加载失败，点此重试": "Could not load the next page. Retry",
+    "本页没有可显示的漫画，查看下一页": "No comics to show. Try the next page",
+    "书库读取失败，点此重试": "Could not load your library. Retry",
+    "继续阅读": "Continue reading",
     "有可用更新": "Updates available",
     "下载管理器": "Download manager",
     "每日自动签到": "Daily Automatic Check-in Task",

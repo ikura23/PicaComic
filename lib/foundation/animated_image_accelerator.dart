@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/reader_memory_budget.dart';
 import 'package:pica_comic/network/webdav.dart';
 
 /// 动图倍速可选挡位（与 EhViewer 习惯对齐，覆盖慢放与高速）。
@@ -752,6 +753,20 @@ Future<ui.Codec> decodeReaderFile(
     buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
   } else {
     buffer = await ui.ImmutableBuffer.fromFilePath(file.path);
+  }
+  if (!animated) {
+    // 静态文件直接走原生目标尺寸解码，不经过 ResizeImage/decode 包装，
+    // 避免双层 getTargetSize 断言；动图分支保持原有解码与调度逻辑不变。
+    return ui.instantiateImageCodecWithSize(
+      buffer,
+      getTargetSize: (width, height) {
+        final target = computeStaticDecodeDimensions(
+          width: width,
+          height: height,
+        );
+        return ui.TargetImageSize(width: target.width, height: target.height);
+      },
+    );
   }
   return decodeCodecWithAnimatedAcceleration(
     buffer: buffer,

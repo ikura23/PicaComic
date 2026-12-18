@@ -30,7 +30,8 @@ class OrderedGroupCommitter {
   /// uncommitted index), advancing the cursor past them. Returns empty when
   /// [index] is ahead of the next expected group.
   List<GroupResult> record(int index, GroupResult result) {
-    _buffer[index] = result;
+    if (index < _nextCommitIndex) return const [];
+    _buffer.putIfAbsent(index, () => result);
     var ready = <GroupResult>[];
     while (_buffer.containsKey(_nextCommitIndex)) {
       ready.add(_buffer.remove(_nextCommitIndex)!);

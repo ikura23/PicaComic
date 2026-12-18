@@ -53,9 +53,9 @@ class DebugPageState extends State<DebugPage> {
               expands: true,
               textAlign: TextAlign.start,
               textAlignVertical: TextAlignVertical.top,
-              decoration: InputDecoration(
-                border: const OutlineInputBorder(),
-                contentPadding: const EdgeInsets.all(8),
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                contentPadding: EdgeInsets.all(8),
               ),
             ),
           ),

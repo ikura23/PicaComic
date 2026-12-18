@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart' show showToast;
@@ -44,10 +45,22 @@ typedef DownloadingCallback = void Function();
 
 enum DownloadPathHealth { ready, missing, permissionDenied }
 
+/// 旧版 info.json 迁移期间保留的待完成标记；只有存在该标记时，
+/// 即使 download.db 已经创建也会继续完成旧记录迁移。
+const legacyDownloadMigrationMarker = '.legacy-download-migration.pending';
+
+class _QueueSaveSnapshot {
+  const _QueueSaveSnapshot(this.path, this.data);
+
+  final String path;
+  final Map<String, dynamic> data;
+}
+
 Future<int> countDownloadedPages(Directory directory) async {
   final pages = <int>{};
   await for (final file in directory.list(followLinks: false)) {
     if (file is! File) continue;
+    if (file.name.endsWith('.part') || file.name.endsWith('.tmp')) continue;
     final page = int.tryParse(file.name.split('.').first);
     if (page == null || page < 0) continue;
     try {
@@ -59,6 +72,55 @@ Future<int> countDownloadedPages(Directory directory) async {
     pages.add(page);
   }
   return pages.length;
+}
+
+/// Share one directory scan across concurrent page requests. Only the requested
+/// file is checked for size, not every image in a chapter on each cache miss.
+class DownloadPageIndex {
+  final _paths = <(String, int), File>{};
+  final _scans = <String, Future<Map<int, File>>>{};
+
+  Future<File> lookup(Directory folder, int index) async {
+    final key = (folder.path, index);
+    final cached = _paths.remove(key);
+    if (cached != null && await _usable(cached)) {
+      _remember(key, cached);
+      return cached;
+    }
+    final scan = _scans.putIfAbsent(folder.path, () => _scan(folder)
+        .whenComplete(() { _scans.remove(folder.path); }));
+    final file = (await scan)[index];
+    if (file != null && await _usable(file)) return file;
+    _paths.remove(key);
+    throw FileSystemException('找不到已下载的第${index + 1}页', folder.path);
+  }
+
+  void _remember((String, int) key, File file) {
+    if (_paths.length >= 2000) _paths.remove(_paths.keys.first);
+    _paths[key] = file;
+  }
+
+  Future<Map<int, File>> _scan(Directory folder) async {
+    final found = <int, File>{};
+    await for (final item in folder.list(followLinks: false)) {
+      if (item is! File || item.name.endsWith('.part') || item.name.endsWith('.tmp')) continue;
+      final page = int.tryParse(item.name.split('.').first);
+      if (page == null || page < 0) continue;
+      // A corrected download can have a different image extension.
+      if (found.containsKey(page) && !await _usable(item)) continue;
+      found[page] = item;
+      _remember((folder.path, page), item);
+    }
+    return found;
+  }
+
+  Future<bool> _usable(File file) async {
+    try {
+      return await file.length() > 0;
+    } on FileSystemException {
+      return false;
+    }
+  }
 }
 
 class DownloadManager with _DownloadDb implements Listenable {
@@ -100,9 +162,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       _configuredCustomPath = configured;
     }
     _useDefaultPath = true;
-    _runInit = false;
-    _resetDownloadDb();
-    downloading.clear();
+    await saveAndClose();
     await init();
     setPathHealth(DownloadPathHealth.ready, customPath: configured);
   }
@@ -112,6 +172,7 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///是否正在下载
   bool isDownloading = false;
+  bool _finishing = false;
 
   ///是否出现了错误
   bool _error = false;
@@ -135,31 +196,47 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   void notifyListeners() {
-    for (var listener in _listeners) {
+    for (final listener in _listeners.toList(growable: false)) {
       listener();
     }
   }
 
   ///获取下载目录
   Future<void> _getPath() async {
-    if (_useDefaultPath) {
-      path = await _resolveDefaultPath();
-    } else if (appdata.settings[22] == "") {
+    final configured = appdata.settings[22];
+    final useDefault = _useDefaultPath || configured.isEmpty;
+    // checkDownloadPath 已判定自定义目录缺失或无权限时，保留用户配置并暂用默认目录，
+    // 避免在失效的外置路径上重建空目录或让初始化整体失败。
+    final configuredUnhealthy =
+        !useDefault && _pathHealth != DownloadPathHealth.ready;
+    if (useDefault || configuredUnhealthy) {
       path = await _resolveDefaultPath();
     } else {
-      path = appdata.settings[22];
+      path = configured;
     }
     if (App.isIOS) {
       if (path!.startsWith('/var/mobile/Containers/Data/Application/')) {
         if (!Directory(path!).existsSync()) {
-          final appPath = await getApplicationSupportDirectory();
-          path = "${appPath.path}/download";
+          path = await _resolveDefaultPath();
         }
       }
     }
     var dir = Directory(path!);
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
+    try {
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+    } catch (e) {
+      if (useDefault || configuredUnhealthy) rethrow;
+      // 自定义目录无法创建（被文件占用/权限不足）时保留配置并暂用默认目录。
+      LogManager.addLog(LogLevel.warning, "IO",
+          "下载目录不可用，已保留原配置并暂用默认目录: $configured ($e)");
+      setPathHealth(DownloadPathHealth.missing, customPath: configured);
+      path = await _resolveDefaultPath();
+      dir = Directory(path!);
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
     }
     if (App.isAndroid) {
       var file = File("$path/.nomedia");
@@ -195,132 +272,241 @@ class DownloadManager with _DownloadDb implements Listenable {
       }
       return newPath;
     }
-    final appPath = await getApplicationSupportDirectory();
-    return "${appPath.path}/download";
+    return "${App.dataPath}${pathSep}download";
   }
 
-  String _normalizePath(String value) {
-    var normalized = value.trim().replaceAll('\\', '/');
-    while (normalized.length > 1 && normalized.endsWith('/')) {
-      normalized = normalized.substring(0, normalized.length - 1);
-    }
+  bool _changingPath = false;
+
+  /// Stop the current transfer without treating maintenance as user cancellation.
+  Future<void> saveAndClose() async {
+    if (_finishing) throw StateError('正在保存下载记录，请稍后重试');
+    final running = isDownloading;
+    isDownloading = false;
+    if (running) downloading.firstOrNull?.pause();
     try {
-      normalized = Directory(normalized).absolute.path.replaceAll('\\', '/');
+      await flushQueue();
+      if (downloading.isNotEmpty) await _saveInfo();
     } catch (_) {
-      // 保留字符串规范化结果
+      if (running) start();
+      rethrow;
     }
-    while (normalized.length > 1 && normalized.endsWith('/')) {
-      normalized = normalized.substring(0, normalized.length - 1);
-    }
-    return normalized;
+    dispose();
   }
 
-  ///更换下载目录
   Future<String> updatePath(String newPath, {bool transform = true}) async {
-    final appPath = await getApplicationSupportDirectory();
-    final defaultPath = PlatformUtils.isOhos
-        ? (await OhosDownloadBridge.ensureDownloadDir() ??
-            OhosPathProvider.sharedDownloadRoot)
-        : "${appPath.path}${pathSep}download";
-    final targetPath = newPath.isEmpty ? defaultPath : newPath;
-    if (transform) {
-      var source = Directory(path!);
-      var destination = Directory(targetPath);
-      // 同路径规范化保护：source 与 destination 为同一目录时不做任何复制/删除。
-      if (_normalizePath(source.path) == _normalizePath(destination.path)) {
-        _useDefaultPath = false;
-        _runInit = false;
-        _resetDownloadDb();
-        downloading.clear();
-        await init();
-        return "ok";
+    if (_changingPath || _finishing) return '正在保存下载记录，请稍后重试';
+    _changingPath = true;
+    final previous = appdata.settings[22];
+    final wasDefault = _useDefaultPath;
+    final previousHealth = _pathHealth;
+    final previousCustomPath = _configuredCustomPath;
+    final running = isDownloading;
+    final firstId = downloading.firstOrNull?.id;
+    final source = path == null ? null : Directory(path!);
+    var closed = false;
+    try {
+      final target = Directory(newPath.isEmpty ? await _resolveDefaultPath() : newPath);
+      final same = source != null &&
+          p.equals(p.normalize(source.absolute.path), p.normalize(target.absolute.path));
+      if (same && !wasDefault) {
+        appdata.settings[22] = newPath;
+        _pathHealth = DownloadPathHealth.ready;
+        _configuredCustomPath = newPath;
+        notifyListeners();
+        return 'ok';
       }
-      try {
-        await copyDirectory(source, destination);
-        for (var i in source.listSync()) {
-          await i.delete(recursive: true);
+      if (source != null && transform && !same &&
+          (p.isWithin(source.absolute.path, target.absolute.path) ||
+              p.isWithin(target.absolute.path, source.absolute.path))) {
+        return '新旧下载目录不能互相包含';
+      }
+      await target.create(recursive: true);
+      await saveAndClose();
+      closed = true;
+      final originals = <FileSystemEntity>[];
+      if (transform && !same && source != null) {
+        await for (final item in source.list(followLinks: false)) {
+          final name = p.basename(item.path);
+          if (name == '.nomedia') continue;
+          if (await FileSystemEntity.type(p.join(target.path, name), followLinks: false)
+              != FileSystemEntityType.notFound) {
+            throw const FileSystemException('目标目录已有同名文件，请选择空目录或取消转移数据');
+          }
+          originals.add(item);
         }
-      } catch (e) {
-        return e.toString();
+        final stage = await target.createTemp('.pica-transfer-');
+        try {
+          await copyDirectory(source, stage);
+          await for (final item in stage.list(followLinks: false)) {
+            final name = p.basename(item.path);
+            if (name == '.nomedia') continue;
+            await item.rename(p.join(target.path, name));
+          }
+        } finally {
+          await stage.delete(recursive: true);
+        }
       }
+      _useDefaultPath = false;
+      appdata.settings[22] = newPath;
+      // 显式切换成功后必须清除旧的目录健康状态，否则 _getPath 会继续按旧状态
+      // 回退默认目录，导致写入错误书库并在清理旧文件时误删数据。
+      _pathHealth = DownloadPathHealth.ready;
+      _configuredCustomPath = newPath;
+      await init();
+      if (!_ensureDownloadDb()) throw const FileSystemException('无法打开目标书库');
+      if (path == null ||
+          !p.equals(p.normalize(Directory(path!).absolute.path),
+              p.normalize(target.absolute.path))) {
+        throw const FileSystemException('无法启用目标下载目录');
+      }
+      closed = false;
+      notifyListeners();
+      if (running && transform && firstId == downloading.firstOrNull?.id) start();
+      for (final item in originals) {
+        try {
+          await item.delete(recursive: true);
+        } on FileSystemException catch (e) {
+          LogManager.addLog(LogLevel.warning, '下载目录', '旧文件未清理：$e');
+        }
+      }
+      return 'ok';
+    } catch (error, stack) {
+      LogManager.addLog(LogLevel.error, '下载目录', '$error\n$stack');
+      appdata.settings[22] = previous;
+      _useDefaultPath = wasDefault;
+      _pathHealth = previousHealth;
+      _configuredCustomPath = previousCustomPath;
+      if (closed) {
+        try {
+          dispose();
+          await init();
+          if (running && firstId == downloading.firstOrNull?.id) start();
+        } catch (restoreError, restoreStack) {
+          LogManager.addLog(LogLevel.error, '下载目录',
+              '恢复原下载目录失败：$restoreError\n$restoreStack');
+        }
+      }
+      notifyListeners();
+      return error is FileSystemException && error.osError == null
+          ? error.message
+          : '切换下载目录失败，已保留原文件，请检查目录权限和剩余空间';
+    } finally {
+      _changingPath = false;
     }
-
-    _useDefaultPath = false;
-    _runInit = false;
-    _resetDownloadDb();
-    downloading.clear();
-    await init();
-    return "ok";
   }
 
-  ///读取数据, 获取未完成的下载和已下载的漫画ID
   Future<void> _getInfo() async {
-    //读取数据
-    var file = File("$path${pathSep}newDownload.json");
-    if (!file.existsSync()) {
+    final file = File("$path${pathSep}newDownload.json");
+    if (!await file.exists()) {
       await _saveInfo();
-    } else {
-      try {
-        var json = const JsonDecoder().convert(file.readAsStringSync());
-        for (var item in json["downloading"]) {
-          downloading.add(
-              downloadingItemFromMap(item, _onFinish, _onError, _saveInfo));
-        }
-      } catch (e, s) {
-        LogManager.addLog(LogLevel.error, "IO",
-            "Failed to read downloaded information\n$e\n$s");
-        // 备份损坏的队列文件，避免静默丢弃用户数据。
-        try {
-          var backup = File("$path${pathSep}newDownload.json.corrupt");
-          if (backup.existsSync()) {
-            backup.deleteSync();
-          }
-          file.renameSync(backup.path);
-        } catch (renameError) {
-          LogManager.addLog(LogLevel.error, "IO",
-              "Failed to backup corrupted download queue\n$renameError");
-        }
-        await _saveInfo();
+      return;
+    }
+    final bytes = await file.readAsBytes();
+    String raw;
+    var damaged = false;
+    try {
+      raw = utf8.decode(bytes);
+    } catch (_) {
+      // A crash during a non-atomic write can leave invalid UTF-8 bytes.
+      // Keep a raw copy for inspection instead of failing manager startup.
+      raw = utf8.decode(bytes, allowMalformed: true);
+      damaged = true;
+      LogManager.addLog(LogLevel.error, "下载队列", "队列文件编码损坏，已保留备份");
+    }
+    final existingIds = <String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map || decoded['downloading'] is! List) {
+        throw const FormatException('队列结构损坏');
       }
+      final items = decoded['downloading'] as List;
+      for (final item in items) {
+        try {
+          final task =
+              downloadingItemFromMap(item, _onFinish, _onError, _saveInfo);
+          if (!existingIds.add(task.id)) {
+            damaged = true;
+            LogManager.addLog(LogLevel.warning, "下载队列", "跳过重复任务：${task.id}");
+            continue;
+          }
+          downloading.add(task);
+        } catch (e) {
+          damaged = true;
+          LogManager.addLog(LogLevel.warning, "下载队列", "跳过一条损坏的任务：$e");
+        }
+      }
+    } catch (e) {
+      damaged = true;
+      LogManager.addLog(LogLevel.error, "下载队列", "无法读取队列：$e");
+    }
+    if (damaged) {
+      final stamp = DateTime.now().microsecondsSinceEpoch;
+      var backup = File('${file.path}.$stamp.corrupt');
+      var suffix = 0;
+      while (await backup.exists()) {
+        backup = File('${file.path}.$stamp-${++suffix}.corrupt');
+      }
+      await backup.writeAsBytes(bytes, flush: true);
+      await _saveInfo();
     }
   }
 
   Future<void> _initDb() async {
-    var oldData = <String, DownloadedItem>{};
-    if (!File("$path/download.db").existsSync()) {
-      for (var entry in Directory(path!).listSync()) {
-        if (entry is Directory) {
-          var infoFile = File("${entry.path}/info.json");
-          if (infoFile.existsSync()) {
-            var id = entry.name;
-            var json = infoFile.readAsStringSync();
-            var time = infoFile.lastModifiedSync();
-            var comic = _getComicFromJson(id, json, time);
-            if (comic != null) {
-              infoFile.delete();
-              var directory = comic.name;
-              int i = -1;
-              while (entry is Directory) {
-                try {
-                  entry = entry.renameX(directory);
-                  break;
-                } catch (e) {
-                  i++;
-                  if (i > 20) {
-                    // it seems that the error is unrelated to the directory name
-                    Log.error("IO",
-                        "Failed to rename directory: Trying rename ${entry.name} to ${comic.name}\n$e");
-                    break;
-                  }
-                  directory = comic.name + i.toString();
-                }
-              }
-              oldData[entry.name] = comic;
-            }
+    final rootPath = path!;
+    final marker = File('$rootPath/$legacyDownloadMigrationMarker');
+    final dbExists = File("$rootPath/download.db").existsSync();
+    var migrationPending = await marker.exists();
+    final shouldScanLegacy = migrationPending || !dbExists;
+    final legacyEntries = <({List<Object?> row, File infoFile})>[];
+    if (shouldScanLegacy) {
+      final seenIds = <String>{};
+      for (final entry in Directory(rootPath).listSync(followLinks: false)) {
+        if (entry is! Directory) continue;
+        final infoFile = File("${entry.path}/info.json");
+        if (!infoFile.existsSync()) continue;
+        try {
+          final json = infoFile.readAsStringSync();
+          final time = infoFile.lastModifiedSync();
+          // 不重命名旧目录：保留原目录名作为目录字段，避免中断后 ID/目录映射丢失。
+          final comic =
+              _getComicFromJson(entry.name, json, time, entry.name);
+          if (comic == null) continue;
+          if (comic.id.isEmpty || !seenIds.add(comic.id)) {
+            LogManager.addLog(LogLevel.warning, "IO",
+                "跳过无效或重复的旧下载记录：${entry.name}");
+            continue;
           }
+          legacyEntries.add((
+            row: <Object?>[
+              comic.id,
+              comic.name,
+              comic.subTitle,
+              time.millisecondsSinceEpoch,
+              entry.name,
+              comic.comicSize,
+              jsonEncode(comic.toJson()),
+            ],
+            infoFile: infoFile,
+          ));
+        } catch (e, s) {
+          // 单条损坏只跳过自身，保留其 info.json 供排查，不阻塞其它旧记录。
+          LogManager.addLog(LogLevel.warning, "IO",
+              "跳过损坏的旧下载记录：${entry.name}\n$e\n$s");
+        }
+      }
+      if (legacyEntries.isNotEmpty && !migrationPending) {
+        try {
+          await marker.writeAsString('1', flush: true);
+          migrationPending = true;
+        } catch (e, s) {
+          LogManager.addLog(LogLevel.error, "IO",
+              "无法创建旧下载迁移标记，已保留旧数据等待下次重试：\n$e\n$s");
+          _resetDownloadDb();
+          return;
         }
       }
     }
+    final rows = legacyEntries.map((entry) => entry.row).toList();
     try {
       await DatabaseGateway.instance.isolateOp(_downloadDbPath, (db) {
         db.execute('''
@@ -334,24 +520,55 @@ class DownloadManager with _DownloadDb implements Listenable {
             json text
           )
         ''');
+        if (rows.isEmpty) return;
+        db.execute('BEGIN TRANSACTION;');
+        try {
+          for (final row in rows) {
+            // 重试只补缺失记录，不覆盖已存在或用户已编辑的记录。
+            final existing = db.select(
+                'select 1 from download where id = ? limit 1', [row[0]]);
+            if (existing.isNotEmpty) continue;
+            db.execute('''
+              insert into download
+              values (?,?,?,?,?,?,?)
+            ''', row);
+          }
+          db.execute('COMMIT;');
+        } catch (_) {
+          db.execute('ROLLBACK;');
+          rethrow;
+        }
       });
       _downloadDbAvailable = true;
-      for (var entry in oldData.entries) {
-        await _addToDb(entry.value, entry.key);
-      }
       await _reloadDownloadCache();
     } catch (e, s) {
       _resetDownloadDb();
       LogManager.addLog(LogLevel.error, "DownloadDb",
           "Failed to open download database: $e\n$s");
+      return;
+    }
+    if (legacyEntries.isEmpty && !migrationPending) return;
+    // 仅在事务提交并成功重载后清理旧元数据与迁移标记。
+    for (final entry in legacyEntries) {
+      try {
+        if (await entry.infoFile.exists()) await entry.infoFile.delete();
+      } catch (e) {
+        LogManager.addLog(LogLevel.warning, "IO",
+            "Failed to delete legacy download metadata: $e");
+      }
+    }
+    try {
+      if (await marker.exists()) await marker.delete();
+    } catch (e) {
+      LogManager.addLog(LogLevel.warning, "IO",
+          "Failed to delete legacy download migration marker: $e");
     }
   }
 
   void dispose() {
     _runInit = false;
-    for (final item in downloading) {
-      item.stop();
-    }
+    if (isDownloading) downloading.firstOrNull?.pause();
+    isDownloading = false;
     downloading.clear();
     _resetDownloadDb();
   }
@@ -360,37 +577,113 @@ class DownloadManager with _DownloadDb implements Listenable {
   Future<void> init() async {
     if (_runInit) return;
     _runInit = true;
-    await _getPath();
-    await _getInfo();
-    await _initDb();
+    try {
+      await _getPath();
+      await _getInfo();
+      await _initDb();
+    } catch (_) {
+      _runInit = false;
+      downloading.clear();
+      rethrow;
+    }
   }
 
-  /// 串行写队列，确保 newDownload.json 不会被并发写坏。
-  static Future<void> _saveInfoChain = Future<void>.value();
+  /// 队列写盘状态：同一时刻只写一份，写入期间的多次保存合并为下一份最新快照。
+  bool _saveLoopRunning = false;
+  _QueueSaveSnapshot? _activeSaveSnapshot;
+  _QueueSaveSnapshot? _pendingSaveSnapshot;
+  Completer<void>? _activeSaveCompleter;
+  Completer<void>? _pendingSaveCompleter;
+
+  Future<void> flushQueue() async {
+    final pending = _pendingSaveCompleter;
+    final active = _activeSaveCompleter;
+    if (pending != null) {
+      await pending.future.then<void>((_) {}, onError: (Object _) {});
+    } else if (active != null) {
+      await active.future.then<void>((_) {}, onError: (Object _) {});
+    }
+  }
 
   ///储存当前的下载队列信息, 每完成一张图片的下载调用一次
   Future<void> _saveInfo() {
     notifyListeners();
-    final next = _saveInfoChain.then((_) => _writeInfoFile());
-    // 队列本身不因单次写失败而中断
-    _saveInfoChain = next.catchError((_) {});
-    return next;
+    final savePath = path;
+    if (savePath == null) {
+      final failed = Completer<void>()..future.ignore();
+      failed.completeError(StateError('下载目录尚未初始化'));
+      return failed.future;
+    }
+    final _QueueSaveSnapshot snapshot;
+    try {
+      snapshot = _QueueSaveSnapshot(savePath, <String, dynamic>{
+        "downloading": <Map<String, dynamic>>[
+          for (final item in downloading) item.toMap(),
+        ],
+      });
+    } catch (e, s) {
+      LogManager.addLog(LogLevel.error, "IO",
+          "Failed to snapshot download queue\n$e\n$s");
+      final failed = Completer<void>()..future.ignore();
+      failed.completeError(e, s);
+      return failed.future;
+    }
+    if (_saveLoopRunning) {
+      final pending = _pendingSaveCompleter;
+      if (pending != null) {
+        _pendingSaveSnapshot = snapshot;
+        return pending.future;
+      }
+      final completer = Completer<void>()..future.ignore();
+      _pendingSaveSnapshot = snapshot;
+      _pendingSaveCompleter = completer;
+      return completer.future;
+    }
+    _saveLoopRunning = true;
+    final completer = Completer<void>()..future.ignore();
+    _activeSaveSnapshot = snapshot;
+    _activeSaveCompleter = completer;
+    unawaited(_runSaveLoop());
+    return completer.future;
   }
 
-  Future<void> _writeInfoFile() async {
-    var data = <String, dynamic>{};
-    data["downloading"] = <Map<String, dynamic>>[];
-    for (var item in downloading) {
-      data["downloading"].add(item.toMap());
-    }
-    final dir = Directory(path!);
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
-    final file = File("$path${pathSep}newDownload.json");
-    final temp = File("$path${pathSep}newDownload.json.tmp");
+  Future<void> _runSaveLoop() async {
     try {
-      await temp.writeAsString(const JsonEncoder().convert(data), flush: true);
+      while (true) {
+        final snapshot = _activeSaveSnapshot!;
+        final completer = _activeSaveCompleter!;
+        try {
+          await _writeInfoFile(snapshot);
+          if (!completer.isCompleted) completer.complete();
+        } catch (e, s) {
+          if (!completer.isCompleted) completer.completeError(e, s);
+        }
+        final nextSnapshot = _pendingSaveSnapshot;
+        if (nextSnapshot == null) break;
+        _activeSaveSnapshot = nextSnapshot;
+        _activeSaveCompleter = _pendingSaveCompleter;
+        _pendingSaveSnapshot = null;
+        _pendingSaveCompleter = null;
+      }
+    } finally {
+      _activeSaveSnapshot = null;
+      _activeSaveCompleter = null;
+      _pendingSaveSnapshot = null;
+      _pendingSaveCompleter = null;
+      _saveLoopRunning = false;
+    }
+  }
+
+  Future<void> _writeInfoFile(_QueueSaveSnapshot snapshot) async {
+    final file = File("${snapshot.path}${pathSep}newDownload.json");
+    final temp = File("${snapshot.path}${pathSep}newDownload.json.tmp");
+    try {
+      final dir = Directory(snapshot.path);
+      if (!await dir.exists()) {
+        await dir.create(recursive: true);
+      }
+      await temp.writeAsString(const JsonEncoder().convert(snapshot.data),
+          flush: true);
       await temp.rename(file.path);
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "IO",
@@ -432,30 +725,53 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   ///当一个下载任务完成时, 调用此函数
   void _onFinish() async {
-    var task = downloading.removeFirst();
-    var downloadedItem = await task.toDownloadedItem();
-    await _addToDb(downloadedItem, task.directory!);
-    await _saveInfo();
-    task.saveChapterComments();
-    if (appdata.settings.length > 104 && appdata.settings[104] == "1") {
-      await ComicCommentsHelper.fetchAndSave(downloadedItem);
+    if (downloading.isEmpty || _finishing) return;
+    _finishing = true;
+    final task = downloading.first;
+    late final DownloadedItem downloadedItem;
+    try {
+      downloadedItem = await task.toDownloadedItem();
+      if (!identical(downloading.firstOrNull, task)) return;
+      if (!_ensureDownloadDb()) throw StateError('无法打开下载记录，已保留下载进度');
+      await _addToDb(downloadedItem, task.directory!);
+      if (!identical(downloading.firstOrNull, task)) return;
+      downloading.removeFirst();
+      await _saveInfo();
+    } catch (error, stack) {
+      LogManager.addLog(LogLevel.error, '下载入库', '$error\n$stack');
+      if (identical(downloading.firstOrNull, task)) _onError();
+      return;
+    } finally {
+      _finishing = false;
+      // A cancellation or reorder during the database write must not stall the queue.
+      if (isDownloading && !identical(downloading.firstOrNull, task)) {
+        if (downloading.isEmpty) {
+          isDownloading = false;
+          notifications.endProgress();
+        } else {
+          downloading.first.start();
+        }
+      }
+      notifyListeners();
     }
     StateController.findOrNull<DownloadPageLogic>()?.refresh();
     StateController.findOrNull(tag: "me_page_downloads")?.update();
-    if (downloading.isNotEmpty) {
-      //清除已完成的任务, 开始下一个任务
-      downloading.first.start();
-    } else {
-      //标记状态为未在下载
-      isDownloading = false;
-      notifications.endProgress();
+    try {
+      await task.saveChapterComments();
+      if (appdata.settings.length > 104 && appdata.settings[104] == "1") {
+        await ComicCommentsHelper.fetchAndSave(downloadedItem);
+      }
+    } catch (error) {
+      LogManager.addLog(LogLevel.warning, '保存章节评论', error.toString());
     }
   }
 
   ///暂停下载
   void pause() {
     isDownloading = false;
+    if (downloading.isEmpty) return;
     downloading.first.pause();
+    unawaited(_saveInfo().catchError((Object _) {}));
   }
 
   ///出现错误时调用此函数
@@ -469,33 +785,26 @@ class DownloadManager with _DownloadDb implements Listenable {
   ///开始或继续下载
   void start() {
     _error = false;
-    if (isDownloading) return;
-    downloading.first.start();
+    if (isDownloading || downloading.isEmpty) return;
     isDownloading = true;
+    if (!_finishing) downloading.first.start();
   }
 
   ///取消指定的下载
   void cancel(String id) {
-    var index = 0;
-    for (var i in downloading) {
-      if (i.id == id) break;
-      index++;
-    }
-
-    if (index == 0) {
+    final task = downloading.where((item) => item.id == id).firstOrNull;
+    if (task == null) return;
+    final wasFirst = identical(task, downloading.first);
+    if (wasFirst) {
       _error = false;
-      downloading.first.stop();
-      downloading.removeFirst();
-    } else {
-      downloading.removeWhere((element) => element.id == id);
     }
-
-    notifyListeners();
-
+    // 无论是否队首，手动取消都必须终止该任务自己的重试与过期回调。
+    task.stop();
+    downloading.remove(task);
     if (downloading.isEmpty) {
       isDownloading = false;
       notifications.endProgress();
-    } else {
+    } else if (wasFirst && isDownloading && !_finishing) {
       downloading.first.start();
     }
     _saveInfo();
@@ -582,6 +891,8 @@ class DownloadManager with _DownloadDb implements Listenable {
     throw Exception("File not found");
   }
 
+  final _pageIndex = DownloadPageIndex();
+
   Future<File> getImageAsync(String id, int ep, int index) async {
     String downloadPath;
     if (ep == 0) {
@@ -589,46 +900,8 @@ class DownloadManager with _DownloadDb implements Listenable {
     } else {
       downloadPath = "$path/${getDirectory(id)}/$ep/";
     }
-    final key = (id, ep, index);
-    final fileName = _downloadedFileName[key];
-    if (fileName != null) {
-      final cached = File(downloadPath + fileName);
-      if (await cached.exists() && await _isUsablePageFile(cached)) {
-        return cached;
-      }
-      _downloadedFileName.remove(key);
-    }
-    File? found;
-    await for (final file in Directory(downloadPath).list()) {
-      if (file is! File) continue;
-      final page = int.tryParse(file.name.split('.').first);
-      if (page == null) continue;
-      if (!await _isUsablePageFile(file)) {
-        if (_downloadedFileName[(id, ep, page)] == file.name) {
-          _downloadedFileName.remove((id, ep, page));
-        }
-        continue;
-      }
-      if (page == index) found = file;
-      if (_downloadedFileName.length >= 2000) {
-        _downloadedFileName.remove(_downloadedFileName.keys.first);
-      }
-      _downloadedFileName[(id, ep, page)] = file.name;
-    }
-    if (found == null) throw Exception('File not found');
-    return found;
+    return _pageIndex.lookup(Directory(downloadPath), index);
   }
-
-  ///下载中断可能遗留 0 字节坏文件，读取时自动跳过。
-  static Future<bool> _isUsablePageFile(File file) async {
-    try {
-      return await file.length() > 0;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  static final _downloadedFileName = <(String, int, int), String>{};
 
   ///获取封面, 所有漫画源通用
   File getCover(String id) {
@@ -650,8 +923,10 @@ DownloadingItem downloadingItemFromMap(
           map, whenFinish, whenError, updateInfo, map["id"]);
       return task.downloadType == 0 ? _LegacyScriptDownloading(task) : task;
     case 2:
-      return _LegacyScriptDownloading(JmDownloadingItem.fromMap(
-          map, whenFinish, whenError, updateInfo, map["id"]));
+      // 禁漫是内置源，没有可加载的脚本；直接恢复 JM 下载任务，
+      // 避免被旧脚本包装器以“请先添加对应漫画源”直接停掉。
+      return JmDownloadingItem.fromMap(
+          map, whenFinish, whenError, updateInfo, map["id"]);
     case 3:
       return _LegacyScriptDownloading(HitomiDownloadingItem.fromMap(
           map, whenFinish, whenError, updateInfo, map["id"]));
@@ -834,7 +1109,7 @@ class _LegacyScriptDownloading extends DownloadingItem {
   @override
   Future<void> downloadCover() async {
     final file = File('$path/cover.jpg');
-    if (file.existsSync()) return;
+    if (await hasCompleteImage(file)) return;
     DownloadProgress? result;
     await for (final progress
         in ImageManager().getCustomThumbnail(cover, sourceKey, headers)) {
@@ -863,10 +1138,7 @@ extension AddDownloadExt on DownloadManager {
     downloading.addLast(PicDownloadingItem(
         comic, downloadEps, _onFinish, _onError, _saveInfo, comic.id));
     _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    if (!isDownloading) start();
   }
 
   ///添加E-Hentai下载
@@ -875,10 +1147,7 @@ extension AddDownloadExt on DownloadManager {
     downloading.addLast(
         EhDownloadingItem(gallery, _onFinish, _onError, _saveInfo, id, type));
     _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    if (!isDownloading) start();
   }
 
   ///添加禁漫下载
@@ -886,10 +1155,7 @@ extension AddDownloadExt on DownloadManager {
     downloading.addLast(JmDownloadingItem(
         comic, downloadEps, _onFinish, _onError, _saveInfo, "jm${comic.id}"));
     _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    if (!isDownloading) start();
   }
 
   ///添加Hitomi下载
@@ -898,10 +1164,7 @@ extension AddDownloadExt on DownloadManager {
     downloading.addLast(HitomiDownloadingItem(
         comic, cover, link, _onFinish, _onError, _saveInfo, id));
     _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    if (!isDownloading) start();
   }
 
   ///添加绅士漫画下载
@@ -910,10 +1173,7 @@ extension AddDownloadExt on DownloadManager {
     downloading
         .addLast(DownloadingHtComic(comic, _onFinish, _onError, _saveInfo, id));
     _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    if (!isDownloading) start();
   }
 
   void addNhentaiDownload(NhentaiComic comic) {
@@ -921,10 +1181,7 @@ extension AddDownloadExt on DownloadManager {
     downloading.addLast(
         NhentaiDownloadingItem(comic, _onFinish, _onError, _saveInfo, id));
     _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    if (!isDownloading) start();
   }
 
   void addCustomDownload(ComicInfoData comic, List<int> downloadEps,
@@ -946,10 +1203,7 @@ extension AddDownloadExt on DownloadManager {
           comic, downloadEps, _onFinish, _onError, _saveInfo, id));
     }
     _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    if (!isDownloading) start();
   }
 
   void addFavoriteDownload(FavoriteItem comic) {
@@ -959,10 +1213,7 @@ extension AddDownloadExt on DownloadManager {
     downloading.addLast(
         FavoriteDownloading(comic, _onFinish, _onError, _saveInfo, id));
     _saveInfo();
-    if (!isDownloading) {
-      downloading.first.start();
-      isDownloading = true;
-    }
+    if (!isDownloading) start();
   }
 }
 
@@ -1166,6 +1417,11 @@ abstract mixin class _DownloadDb {
   }
 
   String _findAccurateDirectory(String directory) {
-    return sanitizeFileName(directory);
+    final sanitized = sanitizeFileName(directory);
+    // 拒绝 "." / ".." 等会逃出下载根目录的名称，避免误删外置目录内容。
+    if (sanitized == '.' || sanitized == '..') {
+      throw const FileSystemException('非法的下载目录名');
+    }
+    return sanitized;
   }
 }

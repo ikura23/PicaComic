@@ -6,6 +6,104 @@ const _localAllFolderLabel = '^_^[%local_all%]^_^';
 /// fetched asynchronously.
 const _asyncDataFetchLimit = 500;
 
+/// 按阅读状态、标签与排序模式过滤本地收藏；无筛选且默认排序时零拷贝返回。
+List<FavoriteItem> filterLocalFavoriteComics(
+  List<FavoriteItem> curComics, {
+  required String readFilterSelect,
+  required Set<String> selectedTagFilters,
+  required String sortMode,
+  required String folder,
+}) {
+  final filterRead = readFilterSelect != readFilterList[0];
+  final filterTags = selectedTagFilters.isNotEmpty;
+  if (!filterRead && !filterTags && sortMode == 'default') {
+    return curComics;
+  }
+
+  List<FavoriteItem> filtered;
+  if (!filterRead && !filterTags) {
+    filtered = List<FavoriteItem>.of(curComics);
+  } else {
+    final requiredTags = filterTags
+        ? [for (final req in selectedTagFilters) req.toLowerCase()]
+        : const <String>[];
+    final historyManager = HistoryManager();
+    filtered = <FavoriteItem>[];
+    for (final comic in curComics) {
+      if (filterRead) {
+        final history = historyManager.findSync(comic.target);
+        if (readFilterSelect == "未完成") {
+          if (!(history == null || history.page != history.maxPage)) {
+            continue;
+          }
+        } else if (readFilterSelect == "已完成") {
+          if (!(history != null && history.page == history.maxPage)) {
+            continue;
+          }
+        }
+      }
+      if (filterTags) {
+        final comicTagsNormalized = <String>{
+          for (final t in comic.tags) ...[
+            t.trim().toLowerCase(),
+            if (t.contains(':')) t.split(':').last.trim().toLowerCase(),
+          ],
+        };
+        var matched = true;
+        for (final req in requiredTags) {
+          if (!comicTagsNormalized.contains(req)) {
+            matched = false;
+            break;
+          }
+        }
+        if (!matched) continue;
+      }
+      filtered.add(comic);
+    }
+  }
+
+  if (sortMode == 'default' || filtered.length < 2) {
+    return filtered;
+  }
+  switch (sortMode) {
+    case 'added_desc':
+      filtered.sort((a, b) => b.time.compareTo(a.time));
+      break;
+    case 'read_desc':
+      final historyManager = HistoryManager();
+      final readTimes = <FavoriteItem, int>{
+        for (final c in filtered)
+          c: historyManager
+                  .findSync(c.target)
+                  ?.time
+                  .millisecondsSinceEpoch ??
+              0,
+      };
+      filtered.sort((a, b) => readTimes[b]!.compareTo(readTimes[a]!));
+      break;
+    case 'updated_desc':
+      final manager = LocalFavoritesManager();
+      final updateTimes = <FavoriteItem, int>{
+        for (final c in filtered)
+          c: manager.getUpdateTime(folder, c.target, c.type) ?? 0,
+      };
+      filtered.sort((a, b) {
+        final ua = updateTimes[a]!;
+        final ub = updateTimes[b]!;
+        if (ua != ub) return ub.compareTo(ua);
+        return b.time.compareTo(a.time);
+      });
+      break;
+    case 'title_asc':
+      final titles = <FavoriteItem, String>{
+        for (final c in filtered) c: c.name.toLowerCase(),
+      };
+      filtered.sort((a, b) => titles[a]!.compareTo(titles[b]!));
+      break;
+  }
+  return filtered;
+}
+
 class _LocalFavoritesPage extends StatefulWidget {
   const _LocalFavoritesPage({required this.folder, super.key});
 
@@ -96,19 +194,21 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
   }
 
   void updateSearchResult() {
-    setState(() {
-      if (keyword.trim().isEmpty) {
+    if (keyword.trim().isEmpty) {
+      setState(() {
         searchResults = comics;
-      } else {
-        searchResults = [];
-        for (var comic in comics) {
-          if (matchKeyword(keyword, comic) ||
-              matchKeywordT(keyword, comic) ||
-              matchKeywordS(keyword, comic)) {
-            searchResults.add(comic);
-          }
-        }
+      });
+      return;
+    }
+    final tokens = keyword.split(" ");
+    final nextResults = <FavoriteItem>[];
+    for (final comic in comics) {
+      if (_matchesKeywordTokens(tokens, comic)) {
+        nextResults.add(comic);
       }
+    }
+    setState(() {
+      searchResults = nextResults;
     });
   }
 
@@ -181,52 +281,13 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
   }
 
   List<FavoriteItem> filterComics(List<FavoriteItem> curComics) {
-    final filtered = curComics.where((comic) {
-      var history = HistoryManager().findSync(comic.target);
-      if (readFilterSelect == "未完成") {
-        if (!(history == null || history.page != history.maxPage)) return false;
-      } else if (readFilterSelect == "已完成") {
-        if (!(history != null && history.page == history.maxPage)) return false;
-      }
-      if (selectedTagFilters.isNotEmpty) {
-        final comicTagsNormalized = <String>{
-          for (final t in comic.tags) ...[
-            t.trim().toLowerCase(),
-            if (t.contains(':')) t.split(':').last.trim().toLowerCase(),
-          ],
-        };
-        for (final req in selectedTagFilters) {
-          if (!comicTagsNormalized.contains(req.toLowerCase())) {
-            return false;
-          }
-        }
-      }
-      return true;
-    }).toList();
-
-    if (sortMode == 'default') {
-      return filtered;
-    }
-    filtered.sort((a, b) {
-      switch (sortMode) {
-        case 'added_desc':
-          return b.time.compareTo(a.time);
-        case 'read_desc':
-          final ta = HistoryManager().findSync(a.target)?.time.millisecondsSinceEpoch ?? 0;
-          final tb = HistoryManager().findSync(b.target)?.time.millisecondsSinceEpoch ?? 0;
-          return tb.compareTo(ta);
-        case 'updated_desc':
-          final ua = LocalFavoritesManager().getUpdateTime(widget.folder, a.target, a.type) ?? 0;
-          final ub = LocalFavoritesManager().getUpdateTime(widget.folder, b.target, b.type) ?? 0;
-          if (ua != ub) return ub.compareTo(ua);
-          return b.time.compareTo(a.time);
-        case 'title_asc':
-          return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-        default:
-          return 0;
-      }
-    });
-    return filtered;
+    return filterLocalFavoriteComics(
+      curComics,
+      readFilterSelect: readFilterSelect,
+      selectedTagFilters: selectedTagFilters,
+      sortMode: sortMode,
+      folder: widget.folder,
+    );
   }
 
   List<String> _collectTopTags(List<FavoriteItem> items, {int limit = 24}) {
@@ -359,8 +420,11 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
   }
 
   bool matchKeyword(String keyword, FavoriteItem comic) {
-    var list = keyword.split(" ");
-    for (var k in list) {
+    return _matchesKeywordTokens(keyword.split(" "), comic);
+  }
+
+  bool _matchesKeywordTokens(List<String> tokens, FavoriteItem comic) {
+    for (final k in tokens) {
       if (k.isEmpty) continue;
       if (checkKeyWordMatch(k, comic.name, false)) {
         continue;
@@ -701,11 +765,9 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                   tooltip: "搜索".tl,
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                   onTap: () {
-                    setState(() {
-                      keyword = "";
-                      searchMode = true;
-                      updateSearchResult();
-                    });
+                    keyword = "";
+                    searchMode = true;
+                    updateSearchResult();
                   },
                 ),
               ),
@@ -1609,7 +1671,7 @@ class _SelectUpdatePageNumState extends State<_SelectUpdatePageNum> {
         Row(
           children: [
             Text("按最新收藏更新页数".tl),
-            Spacer(),
+            const Spacer(),
             Select(
               current: updatePageNum.toString() == '9999999'
                   ? _allPageText

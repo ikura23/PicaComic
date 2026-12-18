@@ -200,6 +200,12 @@ class SetDownloadFolderDialog extends StatefulWidget {
 class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
   final controller = TextEditingController();
   String current = appdata.settings[22];
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
   bool transform = true;
 
   @override
@@ -269,8 +275,6 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
               if (controller.text == appdata.settings[22]) return;
               var directory = Directory(controller.text);
               if (directory.existsSync() || controller.text == "") {
-                var oldPath = appdata.settings[22];
-                appdata.settings[22] = controller.text;
                 if (transform) {
                   showToast(message: "正在复制文件".tl);
                   await Future.delayed(const Duration(milliseconds: 200));
@@ -285,7 +289,6 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
                   showToast(message: "更新成功".tl);
                   appdata.updateSettings();
                 } else {
-                  appdata.settings[22] = oldPath;
                   showToast(message: res);
                 }
               } else {
@@ -351,68 +354,64 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
                   )
                 ],
               )
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  RadioListTile<String>(
-                      title: Text("App数据目录".tl),
-                      value: "",
-                      groupValue: current,
-                      onChanged: (value) => setState(() {
-                            current = value!;
-                          })),
-                  for (int i = 0; i < widget.paths!.length; i++)
+            : RadioGroup<String>(
+              groupValue: current,
+              onChanged: (value) => setState(() => current = value!),
+              child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                     RadioListTile<String>(
-                        title: Text(widget.paths![i]),
-                        value: widget.paths![i],
-                        groupValue: current,
-                        onChanged: (value) => setState(() {
-                              current = value!;
-                            })),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: ListTile(
-                      title: Text("允许储存权限".tl),
-                      subtitle: Text("需要储存权限以选取任意目录".tl),
-                      onTap: () {
-                        const MethodChannel("pica_comic/settings")
-                            .invokeMethod("files");
-                        App.globalBack();
-                      },
+                        title: Text("App数据目录".tl),
+                        value: ""),
+                    for (int i = 0; i < widget.paths!.length; i++)
+                      RadioListTile<String>(
+                          title: Text(widget.paths![i]),
+                          value: widget.paths![i]),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: ListTile(
+                        title: Text("允许储存权限".tl),
+                        subtitle: Text("需要储存权限以选取任意目录".tl),
+                        onTap: () {
+                          const MethodChannel("pica_comic/settings")
+                              .invokeMethod("files");
+                          App.globalBack();
+                        },
+                      ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: CheckboxListTile(
-                      value: transform,
-                      onChanged: (b) => setState(() {
-                        transform = b!;
-                      }),
-                      title: Text("转移数据".tl),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: CheckboxListTile(
+                        value: transform,
+                        onChanged: (b) => setState(() {
+                          transform = b!;
+                        }),
+                        title: Text("转移数据".tl),
+                      ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.info_outline,
-                          size: 18,
-                        ),
-                        const SizedBox(
-                          width: 2,
-                        ),
-                        Expanded(
-                          child: SizedBox(
-                            child: Text("如需还原之前的下载, 将路径填写为下载数据的位置, 并取消勾选转移数据".tl),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.info_outline,
+                            size: 18,
                           ),
-                        )
-                      ],
+                          const SizedBox(
+                            width: 2,
+                          ),
+                          Expanded(
+                            child: SizedBox(
+                              child: Text("如需还原之前的下载, 将路径填写为下载数据的位置, 并取消勾选转移数据".tl),
+                            ),
+                          )
+                        ],
+                      ),
                     ),
-                  ),
-                ],
-              ),
+                  ],
+                ),
+            ),
       ),
       actions: [
         FilledButton(
@@ -421,8 +420,6 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
               if (controller.text == appdata.settings[22]) return;
               var directory = Directory(controller.text);
               if (directory.existsSync() || controller.text == "") {
-                var oldPath = appdata.settings[22];
-                appdata.settings[22] = controller.text;
                 if (transform) {
                   showToast(message: "正在复制文件".tl);
                   await Future.delayed(const Duration(milliseconds: 200));
@@ -437,7 +434,6 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
                   showToast(message: "更新成功".tl);
                   appdata.updateSettings();
                 } else {
-                  appdata.settings[22] = oldPath;
                   showToast(message: res);
                 }
               } else {
@@ -445,8 +441,6 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
               }
             } else {
               if (appdata.settings[22] != current) {
-                var oldPath = appdata.settings[22];
-                appdata.settings[22] = current;
                 if (transform) {
                   showToast(message: "正在复制文件".tl);
                   await Future.delayed(const Duration(milliseconds: 200));
@@ -458,7 +452,6 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
                   showToast(message: "更新成功".tl);
                   appdata.updateSettings();
                 } else {
-                  appdata.settings[22] = oldPath;
                   showToast(message: res);
                 }
               } else {
@@ -821,6 +814,282 @@ void importDataSetting(BuildContext context) {
   );
 }
 
+/// WebDAV 设置提交请求。字段保持旧版拼接格式，不做额外裁剪以免改变已有配置。
+class WebDavSettingsRequest {
+  const WebDavSettingsRequest({
+    required this.url,
+    required this.username,
+    required this.password,
+    required this.path,
+    required this.disableSync,
+    required this.autoSync,
+    required this.upload,
+  });
+
+  final String url;
+  final String username;
+  final String password;
+  final String path;
+  final String disableSync;
+  final bool autoSync;
+  final bool upload;
+
+  String get config => '$url;$username;$password;$path';
+
+  bool get shouldDisable => url.trim().isEmpty;
+}
+
+class _WebDavSettingsSnapshot {
+  const _WebDavSettingsSnapshot({
+    required this.config,
+    required this.version,
+    required this.disableSync,
+    required this.autoSync,
+  });
+
+  final String config;
+  final String version;
+  final String disableSync;
+  final bool autoSync;
+}
+
+abstract class WebDavSettingsBackend {
+  String get config;
+  set config(String value);
+
+  String get version;
+  set version(String value);
+
+  String get disableSync;
+  set disableSync(String value);
+
+  bool get autoSync;
+  set autoSync(bool value);
+
+  Future<void> save({bool syncData = true});
+
+  Future<void> flush();
+}
+
+class AppdataWebDavSettingsBackend implements WebDavSettingsBackend {
+  AppdataWebDavSettingsBackend([Appdata? data]) : _data = data ?? appdata;
+
+  final Appdata _data;
+
+  @override
+  String get config => _data.settings[45];
+
+  @override
+  set config(String value) => _data.settings[45] = value;
+
+  @override
+  String get version => _data.settings[46];
+
+  @override
+  set version(String value) => _data.settings[46] = value;
+
+  @override
+  String get disableSync => _data.settings[100];
+
+  @override
+  set disableSync(String value) => _data.settings[100] = value;
+
+  @override
+  bool get autoSync => _data.autoSyncEnabled;
+
+  @override
+  set autoSync(bool value) => _data.setAutoSync(value);
+
+  @override
+  Future<void> save({bool syncData = true}) async {
+    await _data.updateSettings(syncData);
+    await _data.writeImplicitData();
+  }
+
+  @override
+  Future<void> flush() => _data.flushPendingSettingsWrite();
+}
+
+enum WebDavSubmitResult {
+  disabled,
+  saved,
+  success,
+  failure,
+  cancelled,
+  ignored,
+}
+
+/// Fluent 与 Material 两套 WebDAV 设置界面共用的提交状态机。
+///
+/// 提交前先记录旧配置快照；测试失败或取消时回滚内存与落盘配置，只有测试成功
+/// 后才提交新配置并开启自动同步。同一实例同时只允许一个提交任务。
+class WebDavSettingsSubmitter {
+  WebDavSettingsSubmitter({
+    required this.backend,
+    required this.upload,
+    required this.download,
+  });
+
+  final WebDavSettingsBackend backend;
+  final Future<bool> Function(String config) upload;
+  final Future<bool> Function(String config) download;
+
+  bool _submitting = false;
+  bool _cancelRequested = false;
+  int _generation = 0;
+  int? _activeToken;
+  _WebDavSettingsSnapshot? _activeSnapshot;
+
+  bool get isSubmitting => _submitting;
+
+  _WebDavSettingsSnapshot _capture() => _WebDavSettingsSnapshot(
+        config: backend.config,
+        version: backend.version,
+        disableSync: backend.disableSync,
+        autoSync: backend.autoSync,
+      );
+
+  void _restore(_WebDavSettingsSnapshot snapshot) {
+    backend.config = snapshot.config;
+    backend.version = snapshot.version;
+    backend.disableSync = snapshot.disableSync;
+    backend.autoSync = snapshot.autoSync;
+  }
+
+  Future<void> _persist({required bool syncData}) async {
+    await backend.save(syncData: syncData);
+    await backend.flush();
+  }
+
+  Future<void> _restoreAndPersist(_WebDavSettingsSnapshot snapshot) async {
+    _restore(snapshot);
+    try {
+      await _persist(syncData: false);
+    } catch (_) {
+      // 回滚时落盘失败不应掩盖原本的失败/取消结果。
+    }
+  }
+
+  void _applyCandidate(
+    WebDavSettingsRequest request,
+    _WebDavSettingsSnapshot snapshot,
+  ) {
+    if (snapshot.config != request.config) {
+      backend.version = '0';
+    }
+    backend.config = request.config;
+    backend.disableSync = request.disableSync;
+    backend.autoSync = false;
+  }
+
+  Future<WebDavSubmitResult> submit(WebDavSettingsRequest request) async {
+    if (_submitting) return WebDavSubmitResult.ignored;
+    final token = ++_generation;
+    _activeToken = token;
+    _cancelRequested = false;
+    _submitting = true;
+    final snapshot = _capture();
+    _activeSnapshot = snapshot;
+    try {
+      if (request.shouldDisable) {
+        backend.config = ';;;';
+        backend.version = '0';
+        backend.autoSync = false;
+        await _persist(syncData: true);
+        if (token != _generation) {
+          await _restoreAndPersist(snapshot);
+          return WebDavSubmitResult.cancelled;
+        }
+        return WebDavSubmitResult.disabled;
+      }
+
+      _applyCandidate(request, snapshot);
+      if (!request.autoSync) {
+        await _persist(syncData: false);
+        if (token != _generation) {
+          await _restoreAndPersist(snapshot);
+          return WebDavSubmitResult.cancelled;
+        }
+        return WebDavSubmitResult.saved;
+      }
+
+      bool ok;
+      try {
+        ok = request.upload
+            ? await upload(request.config)
+            : await download(request.config);
+      } catch (_) {
+        ok = false;
+      }
+
+      if (token != _generation) {
+        await _restoreAndPersist(snapshot);
+        return WebDavSubmitResult.cancelled;
+      }
+      if (!ok) {
+        await _restoreAndPersist(snapshot);
+        return WebDavSubmitResult.failure;
+      }
+
+      // Webdav 操作成功后可能已写入新版本号，这里保留版本号并提交配置。
+      backend.config = request.config;
+      backend.disableSync = request.disableSync;
+      backend.autoSync = true;
+      await _persist(syncData: false);
+      if (token != _generation) {
+        await _restoreAndPersist(snapshot);
+        return WebDavSubmitResult.cancelled;
+      }
+      return WebDavSubmitResult.success;
+    } catch (_) {
+      await _restoreAndPersist(snapshot);
+      return token != _generation
+          ? WebDavSubmitResult.cancelled
+          : WebDavSubmitResult.failure;
+    } finally {
+      if (_activeToken == token) {
+        _activeToken = null;
+        _activeSnapshot = null;
+        _submitting = false;
+      }
+    }
+  }
+
+  /// 关闭对话框或点击取消时调用；在途请求完成后不会提交配置或开启自动同步。
+  void cancel() {
+    if (!_submitting || _cancelRequested) return;
+    _cancelRequested = true;
+    _generation++;
+    final snapshot = _activeSnapshot;
+    if (snapshot != null) {
+      _restore(snapshot);
+      _persist(syncData: false).catchError((_) {});
+    }
+  }
+}
+
+Future<void> _submitWebDavSettings({
+  required BuildContext dialogContext,
+  required void Function(bool testing) setTesting,
+  required WebDavSettingsSubmitter submitter,
+  required WebDavSettingsRequest request,
+}) async {
+  if (submitter.isSubmitting) return;
+  setTesting(true);
+  final result = await submitter.submit(request);
+  if (!dialogContext.mounted) return;
+  if (result == WebDavSubmitResult.failure) {
+    setTesting(false);
+    showToast(message: '同步失败，请检查网络和云端备份后重试');
+  } else if (result == WebDavSubmitResult.disabled ||
+      result == WebDavSubmitResult.saved ||
+      result == WebDavSubmitResult.success) {
+    App.globalBack();
+  } else if (result == WebDavSubmitResult.cancelled) {
+    setTesting(false);
+  }
+}
+
 void syncDataSettings(BuildContext context) {
   var configs = ["", "", "", ""];
   if (appdata.settings[45] != "") {
@@ -835,16 +1104,11 @@ void syncDataSettings(BuildContext context) {
   bool autoSync = appdata.autoSyncEnabled;
   bool upload = true;
   bool isTesting = false;
-
-  Future<void> saveConfig() async {
-    final config = "$url;$username;$pwd;$path";
-    if (appdata.settings[45] != config) appdata.settings[46] = '0';
-    appdata.settings[45] = config;
-    appdata.settings[100] = disableSync;
-    appdata.setAutoSync(false);
-    await appdata.updateSettings(false);
-    await appdata.writeImplicitData();
-  }
+  final submitter = WebDavSettingsSubmitter(
+    backend: AppdataWebDavSettingsBackend(),
+    upload: (config) => Webdav.uploadData(config),
+    download: (config) => Webdav.downloadData(config),
+  );
 
   if (App.isFluent) {
     fluent.showDialog(
@@ -920,7 +1184,7 @@ void syncDataSettings(BuildContext context) {
                 const SizedBox(height: 8),
                 Row(
                   children: [
-                    Icon(Icons.sync, size: 20),
+                    const Icon(Icons.sync, size: 20),
                     const SizedBox(width: 8),
                     Text("自动同步数据".tl),
                     const Spacer(),
@@ -994,6 +1258,23 @@ void syncDataSettings(BuildContext context) {
           ),
           actions: [
             fluent.FilledButton(
+              onPressed: isTesting
+                  ? null
+                  : () => _submitWebDavSettings(
+                        dialogContext: context,
+                        setTesting: (value) =>
+                            setState(() => isTesting = value),
+                        submitter: submitter,
+                        request: WebDavSettingsRequest(
+                          url: url,
+                          username: username,
+                          password: pwd,
+                          path: path,
+                          disableSync: disableSync,
+                          autoSync: autoSync,
+                          upload: upload,
+                        ),
+                      ),
               child: isTesting
                   ? const SizedBox(
                       width: 16,
@@ -1003,59 +1284,18 @@ void syncDataSettings(BuildContext context) {
                         color: Colors.white,
                       ))
                   : Text("继续".tl),
-              onPressed: isTesting
-                  ? null
-                  : () async {
-                      if (url.trim().isEmpty &&
-                          username.trim().isEmpty &&
-                          pwd.trim().isEmpty) {
-                        appdata.settings[45] = ";;;";
-                        appdata.setAutoSync(false);
-                        appdata.settings[46] = '0';
-                        appdata.writeImplicitData();
-                        appdata.updateSettings();
-                        App.globalBack();
-                        return;
-                      }
-
-                      setState(() {
-                        isTesting = true;
-                      });
-                      await saveConfig();
-                      if (!context.mounted) return;
-
-                      if (!autoSync) {
-                        App.globalBack();
-                        return;
-                      }
-
-                      var configStr = "$url;$username;$pwd;$path";
-                      var res = upload
-                          ? await Webdav.uploadData(configStr)
-                          : await Webdav.downloadData(configStr);
-                      if (res) {
-                        appdata.setAutoSync(true);
-                        await appdata.writeImplicitData();
-                      }
-                      if (!context.mounted) return;
-                      if (!res) {
-                        setState(() {
-                          isTesting = false;
-                        });
-                        showToast(message: '同步失败，请检查网络和云端备份后重试');
-                      } else {
-                        App.globalBack();
-                      }
-                    },
             ),
             fluent.Button(
-              onPressed: () => App.globalBack(),
+              onPressed: () {
+                submitter.cancel();
+                App.globalBack();
+              },
               child: Text("取消".tl),
             )
           ],
         ).paddingHorizontal(12),
       ),
-    );
+    ).whenComplete(submitter.cancel);
     return;
   }
 
@@ -1073,7 +1313,7 @@ void syncDataSettings(BuildContext context) {
                   controller: TextEditingController(text: url),
                   decoration: InputDecoration(
                       border: const OutlineInputBorder(),
-                      label: Text("URL"),
+                      label: const Text("URL"),
                       hintText: "A valid WebDav directory URL".tl)),
               const SizedBox(height: 8),
               TextField(
@@ -1129,7 +1369,7 @@ void syncDataSettings(BuildContext context) {
                   )),
               const SizedBox(height: 8),
               ListTile(
-                leading: Icon(Icons.sync),
+                leading: const Icon(Icons.sync),
                 title: Text("自动同步数据".tl),
                 contentPadding: EdgeInsets.zero,
                 trailing: AdaptiveSwitch(
@@ -1142,20 +1382,18 @@ void syncDataSettings(BuildContext context) {
                 ),
               ),
               const SizedBox(height: 8),
-              Row(
-                children: [
-                  Text("操作:".tl),
-                  Radio<bool>(
-                      value: true,
-                      groupValue: upload,
-                      onChanged: (v) => setState(() => upload = true)),
-                  Text("上传数据".tl),
-                  Radio<bool>(
-                      value: false,
-                      groupValue: upload,
-                      onChanged: (v) => setState(() => upload = false)),
-                  Text("下载数据".tl),
-                ],
+              RadioGroup<bool>(
+                groupValue: upload,
+                onChanged: (value) => setState(() => upload = value!),
+                child: Row(
+                  children: [
+                    Text("操作:".tl),
+                    const Radio<bool>(value: true),
+                    Text("上传数据".tl),
+                    const Radio<bool>(value: false),
+                    Text("下载数据".tl),
+                  ],
+                ),
               ),
               const SizedBox(height: 8),
               AnimatedSize(
@@ -1184,6 +1422,23 @@ void syncDataSettings(BuildContext context) {
               const SizedBox(height: 8),
               Center(
                 child: FilledButton(
+                  onPressed: isTesting
+                      ? null
+                      : () => _submitWebDavSettings(
+                            dialogContext: context,
+                            setTesting: (value) =>
+                                setState(() => isTesting = value),
+                            submitter: submitter,
+                            request: WebDavSettingsRequest(
+                              url: url,
+                              username: username,
+                              password: pwd,
+                              path: path,
+                              disableSync: disableSync,
+                              autoSync: autoSync,
+                              upload: upload,
+                            ),
+                          ),
                   child: isTesting
                       ? const SizedBox(
                           width: 16,
@@ -1193,50 +1448,6 @@ void syncDataSettings(BuildContext context) {
                             color: Colors.white,
                           ))
                       : Text("继续".tl),
-                  onPressed: isTesting
-                      ? null
-                      : () async {
-                          if (url.trim().isEmpty &&
-                              username.trim().isEmpty &&
-                              pwd.trim().isEmpty) {
-                            appdata.settings[45] = ";;;";
-                            appdata.setAutoSync(false);
-                            appdata.settings[46] = '0';
-                            appdata.writeImplicitData();
-                            appdata.updateSettings();
-                            App.globalBack();
-                            return;
-                          }
-
-                          setState(() {
-                            isTesting = true;
-                          });
-                          await saveConfig();
-                          if (!context.mounted) return;
-
-                          if (!autoSync) {
-                            App.globalBack();
-                            return;
-                          }
-
-                          var configStr = "$url;$username;$pwd;$path";
-                          var res = upload
-                              ? await Webdav.uploadData(configStr)
-                              : await Webdav.downloadData(configStr);
-                          if (res) {
-                            appdata.setAutoSync(true);
-                            await appdata.writeImplicitData();
-                          }
-                          if (!context.mounted) return;
-                          if (!res) {
-                            setState(() {
-                              isTesting = false;
-                            });
-                            showToast(message: '同步失败，请检查网络和云端备份后重试');
-                          } else {
-                            App.globalBack();
-                          }
-                        },
                 ),
               ),
               Padding(
@@ -1258,7 +1469,7 @@ void syncDataSettings(BuildContext context) {
         ),
       ),
     ),
-  );
+  ).whenComplete(submitter.cancel);
 }
 
 void setCacheLimit() {
@@ -1295,7 +1506,7 @@ void setCacheLimit() {
                     placeholder: isValid ? null : "${"不能小于".tl} $minSize MB",
                     foregroundDecoration: isValid
                         ? null
-                        : fluent.ButtonState.all(BoxDecoration(
+                        : WidgetStatePropertyAll(BoxDecoration(
                             border: Border.all(color: Colors.red),
                           )),
                   ),

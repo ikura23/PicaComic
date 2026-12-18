@@ -239,13 +239,7 @@ class _EhLoginPageState extends State<EhLoginPage> {
               var cookies1 = await webview.getCookies("https://e-hentai.org");
               var cookies2 = await webview.getCookies("https://exhentai.org");
               webview.close();
-              var cookies = <String, String>{};
-              if (cookies1 != null) {
-                cookies.addAll(cookies1);
-              }
-              if (cookies2 != null) {
-                cookies.addAll(cookies2);
-              }
+              final cookies = {...cookies1, ...cookies2};
               loginWithCookies(cookies);
             }
           },
@@ -308,11 +302,15 @@ class _EhLoginPageState extends State<EhLoginPage> {
 
     var cookies =
         cookiesMap.entries.map((e) => Cookie(e.key, e.value)).toList();
-    cookies.forEach((element) => element.domain = ".e-hentai.org");
+    for (var element in cookies) {
+      element.domain = ".e-hentai.org";
+    }
     await EhNetwork()
         .cookieJar
         .saveFromResponse(Uri.parse("https://e-hentai.org"), cookies);
-    cookies.forEach((element) => element.domain = ".exhentai.org");
+    for (var element in cookies) {
+      element.domain = ".exhentai.org";
+    }
     await EhNetwork()
         .cookieJar
         .saveFromResponse(Uri.parse("https://exhentai.org"), cookies);

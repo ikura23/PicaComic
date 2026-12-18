@@ -134,37 +134,95 @@ class TranslatedRegion {
   };
 
   factory TranslatedRegion.fromJson(Map<String, dynamic> json) {
-    var rect = IntRect(json['l'], json['t'], json['r'], json['b']);
-    var eraseRect = json['el'] == null
-        ? rect
-        : IntRect(json['el'], json['et'], json['er'], json['eb']);
+    int requireInt(String key) {
+      final value = json[key];
+      if (value is int) return value;
+      if (value is num && value.isFinite && value == value.roundToDouble()) {
+        return value.toInt();
+      }
+      throw FormatException('Invalid translated region field: $key');
+    }
+
+    int? optionalInt(String key) {
+      final value = json[key];
+      if (value == null) return null;
+      if (value is int) return value;
+      if (value is num && value.isFinite && value == value.roundToDouble()) {
+        return value.toInt();
+      }
+      throw FormatException('Invalid translated region field: $key');
+    }
+
+    final text = json['text'];
+    if (text is! String) {
+      throw const FormatException('Invalid translated region text');
+    }
+    var rect = IntRect(
+      requireInt('l'),
+      requireInt('t'),
+      requireInt('r'),
+      requireInt('b'),
+    );
+    if (rect.width <= 0 || rect.height <= 0) {
+      throw const FormatException('Invalid translated region rectangle');
+    }
+    IntRect readRect(String left, String top, String right, String bottom) {
+      final result = IntRect(
+        requireInt(left),
+        requireInt(top),
+        requireInt(right),
+        requireInt(bottom),
+      );
+      if (result.width <= 0 || result.height <= 0) {
+        throw const FormatException('Invalid translated region erase rectangle');
+      }
+      return result;
+    }
+
+    final hasEraseRect = json['el'] != null ||
+        json['et'] != null ||
+        json['er'] != null ||
+        json['eb'] != null;
+    var eraseRect =
+        hasEraseRect ? readRect('el', 'et', 'er', 'eb') : rect;
     var storedEraseRects = json['es'];
     var eraseRects = <IntRect>[];
-    if (storedEraseRects is List) {
-      for (var stored in storedEraseRects) {
-        if (stored is List &&
-            stored.length == 4 &&
-            stored.every((value) => value is num)) {
-          var candidate = IntRect(
-            (stored[0] as num).toInt(),
-            (stored[1] as num).toInt(),
-            (stored[2] as num).toInt(),
-            (stored[3] as num).toInt(),
-          );
-          if (candidate.width > 0 && candidate.height > 0) {
-            eraseRects.add(candidate);
-          }
-        }
+    if (storedEraseRects != null) {
+      if (storedEraseRects is! List) {
+        throw const FormatException('Invalid translated region erase list');
       }
+      for (var stored in storedEraseRects) {
+        if (stored is! List ||
+            stored.length != 4 ||
+            !stored.every(
+              (value) => value is num && value.isFinite,
+            )) {
+          throw const FormatException('Invalid translated region erase rect');
+        }
+        var candidate = IntRect(
+          (stored[0] as num).toInt(),
+          (stored[1] as num).toInt(),
+          (stored[2] as num).toInt(),
+          (stored[3] as num).toInt(),
+        );
+        if (candidate.width <= 0 || candidate.height <= 0) {
+          throw const FormatException('Invalid translated region erase rect');
+        }
+        eraseRects.add(candidate);
+      }
+    }
+    final lineHeight = optionalInt('lh') ?? 0;
+    if (lineHeight < 0) {
+      throw const FormatException('Invalid translated region line height');
     }
     return TranslatedRegion(
       rect: rect,
       eraseRect: eraseRect,
       eraseRects: eraseRects.isEmpty ? null : eraseRects,
-      text: json['text'],
-      backgroundColor: json['bg'],
-      textColor: json['fg'],
-      lineHeight: json['lh'] ?? 0,
+      text: text,
+      backgroundColor: requireInt('bg'),
+      textColor: requireInt('fg'),
+      lineHeight: lineHeight,
     );
   }
 

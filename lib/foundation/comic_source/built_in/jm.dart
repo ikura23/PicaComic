@@ -137,7 +137,7 @@ final jm = ComicSource.named(
       CategoryButtonData(
         label: "每周推荐",
         onTap: () => App.mainNavigatorKey?.currentContext?.to(
-              () => JmWeekRecommendationPage(),
+              () => const JmWeekRecommendationPage(),
         ),
       ),
     ],

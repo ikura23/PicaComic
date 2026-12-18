@@ -340,8 +340,9 @@ class JmNetwork {
     var dio = CachedNetwork();
     var options = getApiOptions(time);
     options.validateStatus = (i) => i == 200 || i == 401;
+    final requestUrl = SourceHealthManager.instance.rewriteJmUrlIfNeeded(url);
     try {
-      var res = await dio.getJm(url, options, time,
+      var res = await dio.getJm(requestUrl, options, time,
           cookieJar: cookieJar, expiredTime: CacheExpiredTime.no);
       if (res.statusCode == 401) {
         var message =
@@ -359,11 +360,16 @@ class JmNetwork {
         }
         return Res(null, errorMessage: message);
       }
+      if (res.statusCode != 200) {
+        _rotateJmApiHostOnFailure(requestUrl);
+        return Res(null, errorMessage: "HTTP ${res.statusCode}");
+      }
 
       final data = const JsonDecoder().convert(res.data);
 
       return Res<dynamic>(data);
     } on DioException catch (e) {
+      _rotateJmApiHostOnFailure(requestUrl);
       if (kDebugMode) {
         print(e);
       }
@@ -373,11 +379,20 @@ class JmNetwork {
         return Res<String>(null, errorMessage: e.toString().split("\n")[1]);
       }
     } catch (e, s) {
+      _rotateJmApiHostOnFailure(requestUrl);
       if (kDebugMode) {
         print(e);
       }
       LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
       return Res<String>(null, errorMessage: e.toString());
+    }
+  }
+
+  void _rotateJmApiHostOnFailure(String requestUrl) {
+    final host = Uri.tryParse(requestUrl)?.host.trim().toLowerCase() ?? '';
+    if (host.isNotEmpty &&
+        SourceHealthManager.instance.isJmApiUrl(requestUrl)) {
+      SourceHealthManager.instance.rotateJmApiDomainOnFailure(host);
     }
   }
 

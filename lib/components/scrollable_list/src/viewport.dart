@@ -17,19 +17,18 @@ class UnboundedViewport extends Viewport {
     Key? key,
     AxisDirection axisDirection = AxisDirection.down,
     AxisDirection? crossAxisDirection,
-    double anchor = 0.0,
+    this._anchor = 0.0,
     required ViewportOffset offset,
     Key? center,
-    double? cacheExtent,
+    ScrollCacheExtent? scrollCacheExtent,
     List<Widget> slivers = const <Widget>[],
-  })  : _anchor = anchor,
-        super(
+  })  : super(
             key: key,
+            scrollCacheExtent: scrollCacheExtent,
             axisDirection: axisDirection,
             crossAxisDirection: crossAxisDirection,
             offset: offset,
             center: center,
-            cacheExtent: cacheExtent,
             slivers: slivers);
 
   // [Viewport] enforces constraints on [Viewport.anchor], so we need our own
@@ -47,7 +46,7 @@ class UnboundedViewport extends Viewport {
           Viewport.getDefaultCrossAxisDirection(context, axisDirection),
       anchor: anchor,
       offset: offset,
-      cacheExtent: cacheExtent,
+      scrollCacheExtent: scrollCacheExtent,
     );
   }
 }
@@ -66,17 +65,16 @@ class UnboundedRenderViewport extends RenderViewport {
     AxisDirection axisDirection = AxisDirection.down,
     required AxisDirection crossAxisDirection,
     required ViewportOffset offset,
-    double anchor = 0.0,
+    this._anchor = 0.0,
     List<RenderSliver>? children,
     RenderSliver? center,
-    double? cacheExtent,
-  })  : _anchor = anchor,
-        super(
+    ScrollCacheExtent? scrollCacheExtent,
+  })  : super(
             axisDirection: axisDirection,
             crossAxisDirection: crossAxisDirection,
             offset: offset,
             center: center,
-            cacheExtent: cacheExtent,
+            scrollCacheExtent: scrollCacheExtent,
             children: children);
 
   static const int _maxLayoutCycles = 10;
@@ -238,14 +236,10 @@ class UnboundedRenderViewport extends RenderViewport {
     final double forwardDirectionRemainingPaintExtent =
         (mainAxisExtent - centerOffset).clamp(0.0, mainAxisExtent);
 
-    switch (cacheExtentStyle) {
-      case CacheExtentStyle.pixel:
-        _calculatedCacheExtent = cacheExtent;
-        break;
-      case CacheExtentStyle.viewport:
-        _calculatedCacheExtent = mainAxisExtent * cacheExtent!;
-        break;
-    }
+    final extent = scrollCacheExtent;
+    _calculatedCacheExtent = extent.style == CacheExtentStyle.pixel
+        ? extent.value
+        : mainAxisExtent * extent.value;
 
     final double fullCacheExtent = mainAxisExtent + 2 * _calculatedCacheExtent!;
     final double centerCacheOffset = centerOffset + _calculatedCacheExtent!;

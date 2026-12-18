@@ -1,6 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
@@ -12,7 +15,10 @@ import 'package:pica_comic/foundation/image_translation/translation_store.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/network/base_comic.dart';
 import 'package:pica_comic/pages/comic_page.dart';
+import 'package:pica_comic/utils/io.dart';
 import 'package:pica_comic/utils/translations.dart';
+
+const int _maxTranslationProjectImportBytes = 32 * 1024 * 1024;
 
 class _TranslationComicEntry {
   const _TranslationComicEntry({
@@ -255,6 +261,7 @@ class _TranslatedComicsPageState extends State<TranslatedComicsPage>
   var keyword = '';
   final searchController = TextEditingController();
   late final TabController _tabController;
+  bool _projectBusy = false;
 
   bool get _showTranslated => _tabController.index == 0;
 
@@ -290,6 +297,107 @@ class _TranslatedComicsPageState extends State<TranslatedComicsPage>
   Future<void> _hydrateMetadata() async {
     await hydrateTranslatedComicMetadata();
     if (mounted) setState(() {});
+  }
+
+  Future<PlatformFile?> _pickTranslationProjectFile() async {
+    FilePickerResult? result;
+    try {
+      result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['json'],
+        allowMultiple: false,
+      );
+    } on PlatformException catch (e) {
+      if (e.code == 'unknown_activity' || e.code == 'unknown_activity_error') {
+        return null;
+      }
+      result = await FilePicker.platform.pickFiles(
+        type: FileType.any,
+        allowMultiple: false,
+      );
+    }
+    if (result == null || result.files.isEmpty) return null;
+    return result.files.first;
+  }
+
+  void _showProjectMessage(String message) {
+    if (!mounted) return;
+    context.showMessage(message: message);
+  }
+
+  Future<void> _exportTranslationProject() async {
+    if (_projectBusy || !mounted) return;
+    setState(() => _projectBusy = true);
+    try {
+      final json = await TranslationStore().exportProject();
+      if (!mounted) return;
+      final bytes = Uint8List.fromList(utf8.encode(json));
+      final filename =
+          'translation_project_${DateTime.now().millisecondsSinceEpoch}.json';
+      await saveFile(data: bytes, filename: filename);
+    } catch (_) {
+      _showProjectMessage('导出翻译工程失败'.tl);
+    } finally {
+      if (mounted) setState(() => _projectBusy = false);
+    }
+  }
+
+  Future<void> _importTranslationProject() async {
+    if (_projectBusy || !mounted) return;
+    setState(() => _projectBusy = true);
+    try {
+      final file = await _pickTranslationProjectFile();
+      if (file == null) return;
+      if (file.size > _maxTranslationProjectImportBytes) {
+        _showProjectMessage('文件过大，翻译工程不能超过 32 MiB'.tl);
+        return;
+      }
+      final Uint8List bytes;
+      final path = file.path;
+      if (path != null && path.isNotEmpty) {
+        final localFile = File(path);
+        if (!localFile.existsSync()) {
+          _showProjectMessage('无法读取所选文件'.tl);
+          return;
+        }
+        if (await localFile.length() > _maxTranslationProjectImportBytes) {
+          _showProjectMessage('文件过大，翻译工程不能超过 32 MiB'.tl);
+          return;
+        }
+        bytes = await localFile.readAsBytes();
+      } else if (file.bytes != null) {
+        bytes = file.bytes!;
+      } else {
+        _showProjectMessage('无法读取所选文件'.tl);
+        return;
+      }
+      if (bytes.length > _maxTranslationProjectImportBytes) {
+        _showProjectMessage('文件过大，翻译工程不能超过 32 MiB'.tl);
+        return;
+      }
+      final int added;
+      try {
+        final json = utf8.decode(bytes);
+        added = await TranslationStore().importProject(json);
+      } catch (_) {
+        _showProjectMessage('导入失败：文件已损坏或格式不正确'.tl);
+        return;
+      }
+      _showProjectMessage(
+        '已导入翻译工程，新增 @count 页'.tlParams({
+          'count': added.toString(),
+        }),
+      );
+    } on PlatformException catch (e) {
+      if (e.code == 'unknown_activity' || e.code == 'unknown_activity_error') {
+        return;
+      }
+      _showProjectMessage('导入翻译工程失败'.tl);
+    } catch (_) {
+      _showProjectMessage('导入翻译工程失败'.tl);
+    } finally {
+      if (mounted) setState(() => _projectBusy = false);
+    }
   }
 
   String _key(String sourceKey, String comicId) => '$sourceKey\u0000$comicId';
@@ -419,7 +527,57 @@ class _TranslatedComicsPageState extends State<TranslatedComicsPage>
     return Scaffold(
       body: SmoothCustomScrollView(
         slivers: [
-          SliverAppbar(title: Text('翻译库'.tl)),
+          SliverAppbar(
+            title: Text('翻译库'.tl),
+            actions: [
+              if (_projectBusy)
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 12),
+                  child: Center(
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  ),
+                )
+              else
+                PopupMenuButton<String>(
+                  icon: const Icon(Icons.more_vert_rounded),
+                  tooltip: '更多'.tl,
+                  onSelected: (value) {
+                    switch (value) {
+                      case 'import':
+                        unawaited(_importTranslationProject());
+                        break;
+                      case 'export':
+                        unawaited(_exportTranslationProject());
+                        break;
+                    }
+                  },
+                  itemBuilder: (context) => [
+                    PopupMenuItem<String>(
+                      value: 'import',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.file_open_outlined, size: 20),
+                        title: Text('导入翻译工程'.tl),
+                      ),
+                    ),
+                    PopupMenuItem<String>(
+                      value: 'export',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.file_upload_outlined, size: 20),
+                        title: Text('导出翻译工程'.tl),
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+          ),
           SliverToBoxAdapter(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),

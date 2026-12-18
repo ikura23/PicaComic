@@ -4,7 +4,7 @@ part of 'comic_reading_page.dart';
 /// translated variant. The original bytes are shown while translation runs.
 class TranslatedImageProvider
     extends BaseImageProvider<TranslatedImageProvider> {
-  const TranslatedImageProvider(
+  TranslatedImageProvider(
     this.streamBuilder,
     this.imageKey,
     this.sourceKey,
@@ -35,6 +35,17 @@ class TranslatedImageProvider
   final String comicTitle;
   final String comicCover;
   final String chapterTitle;
+
+  final Set<int> _recordedCacheWidths = <int>{};
+
+  /// 记录外层静态限宽使用的 `cacheWidth`，用于译文完成后同步驱逐 ResizeImage 缓存。
+  void recordCacheWidth(int width) {
+    if (width > 0 && _recordedCacheWidths.length < 8) {
+      _recordedCacheWidths.add(width);
+    }
+  }
+
+  Iterable<int> get recordedCacheWidths => _recordedCacheWidths;
 
   Future<Uint8List> loadOriginal({
     void Function(ImageChunkEvent)? onChunk,
@@ -93,7 +104,7 @@ class TranslatedImageProvider
         sourceKey,
         imageBytes,
         translationConfig,
-        () => ImageTranslationService.evictImage(this),
+        () => evictTranslatedProvider(this),
         chapter: chapter,
         legacyCacheKey: legacyTranslationKey,
       );
@@ -109,4 +120,18 @@ class TranslatedImageProvider
   @override
   String get key => '$imageKey@$translationKey#${translationConfig.mode.token}'
       '@tr:$translated:$translationRevision';
+}
+
+/// 译文完成后驱逐旧 Provider 及其外层 ResizeImage 缓存条目。
+///
+/// 阅读器静态限宽会用 ResizeImage 包裹 Provider，Flutter 图片缓存键是
+/// ResizeImageKey，单独驱逐内层 Provider 不会命中，旧原图条目会滞留在缓存里。
+void evictTranslatedProvider(TranslatedImageProvider provider) {
+  scheduleMicrotask(() {
+    final cache = PaintingBinding.instance.imageCache;
+    cache.evict(provider);
+    for (final width in provider.recordedCacheWidths) {
+      unawaited(ResizeImage(provider, width: width).evict());
+    }
+  });
 }

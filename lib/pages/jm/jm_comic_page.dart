@@ -177,7 +177,6 @@ class JmComicPage extends BaseComicPage<JmComicInfo> {
         ));
   }
 
-  @override
   void onTagLongPress(String tag) {
     showDialog(
         context: context,

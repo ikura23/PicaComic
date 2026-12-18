@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:pica_comic/base.dart';
-import 'package:pica_comic/request/config/api_endpoints.dart';
 
 class StyleString {
   static const double cardSpace = 8;
@@ -91,7 +90,7 @@ const List<String> acceptLanguageList = [
 /// Bangumi API 文档要求的UA格式
 Map<String, String> bangumiHTTPHeader = {
   'user-agent':
-      'Predidit/Kazumi/${appVersion} (Android) (https://github.com/ikura23/PicaComic)',
+      'Predidit/Kazumi/$appVersion (Android) (https://github.com/ikura23/PicaComic)',
   'referer': '',
   'content-type': 'application/json'
 };
@@ -196,7 +195,7 @@ const Map<int, String> playerLogLevelMap = {
   // 5: "全部",
 };
 
-final List<String> defaultAnimeTags = const [
+const List<String> defaultAnimeTags = [
   '日常',
   '原创',
   '校园',
@@ -215,7 +214,7 @@ final List<String> defaultAnimeTags = const [
 ];
 
 // 播放器默认快捷键
-final Map<String, List<String>> defaultShortcuts = const {
+const Map<String, List<String>> defaultShortcuts = {
   'playorpause': [' '],
   'forward': ['Arrow Right'],
   'rewind': ['Arrow Left'],

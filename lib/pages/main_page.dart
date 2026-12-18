@@ -266,7 +266,7 @@ class MainPageState extends State<MainPage> {
       if ("/${page.runtimeType}" == _observer.routes.last.toString()) return;
     }
     await App.to(_navigatorKey!.currentContext!, widget);
-    setState(() {});
+    if (mounted) setState(() {});
   }
 
   // Venera-style navigation method
@@ -274,14 +274,14 @@ class MainPageState extends State<MainPage> {
     _navigatorKey!.currentContext!.pop();
   }
 
-  List<Widget> get _pages => [
-        const MePage(),
-        const FavoritesPage(),
-        ExplorePage(
-          key: Key(appdata.appSettings.explorePages.length.toString()),
-        ),
-        const AllCategoryPage(),
-      ];
+  Widget _buildPage(int index) => switch (index) {
+        0 => const MePage(),
+        1 => const FavoritesPage(),
+        // Reordering or replacing an explore page also invalidates the cache.
+        2 => ExplorePage(key: ValueKey(appdata.settings[77])),
+        3 => const AllCategoryPage(),
+        _ => throw RangeError.range(index, 0, 3, 'index'),
+      };
 
   static const _kPicacgLastPunchDateKey = 'picacg_last_punch_date';
 
@@ -482,7 +482,7 @@ class MainPageState extends State<MainPage> {
     }
 
     // Initialize with the initial page setting, not the current page state
-    _currentIndex = int.parse(appdata.settings[23]);
+    _currentIndex = (int.tryParse(appdata.settings[23]) ?? 0).clamp(0, 3);
 
     super.initState();
   }
@@ -515,7 +515,7 @@ class MainPageState extends State<MainPage> {
   @override
   Widget build(BuildContext context) {
     return NaviPane(
-      initialPage: int.parse(appdata.settings[23]),
+      initialPage: _currentIndex,
       initialRouteBuilder: _initialNaviRouteBuilder,
       initialRouteName: _initialNaviRouteName,
       observer: _observer,
@@ -541,7 +541,7 @@ class MainPageState extends State<MainPage> {
           PaneActionEntry(
             icon: Icons.search,
             label: "搜索".tl,
-            onTap: () => to(() => PreSearchPage(), preventDuplicate: true),
+            onTap: () => to(() => const PreSearchPage(), preventDuplicate: true),
           ),
         PaneActionEntry(
           icon: Icons.handyman_outlined,
@@ -556,9 +556,7 @@ class MainPageState extends State<MainPage> {
           },
         )
       ],
-      pageBuilder: (index) {
-        return _pages[index];
-      },
+      pageBuilder: _buildPage,
       onPageChanged: (index) {
         setState(() {
           _currentIndex = index;
@@ -568,7 +566,7 @@ class MainPageState extends State<MainPage> {
           }
           // Save current page state to settings[24], keep initial page setting at settings[23]
           appdata.settings[24] = index.toString();
-          appdata.writeData();
+          appdata.updateSettings(false);
         });
       },
     );

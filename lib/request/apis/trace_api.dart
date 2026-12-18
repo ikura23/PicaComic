@@ -259,21 +259,6 @@ class TraceApi {
     }
     return null;
   }
-
-  static String? _stringifyValue(dynamic value) {
-    if (value == null) {
-      return null;
-    }
-    if (value is List) {
-      final values = value
-          .map((item) => item?.toString().trim() ?? '')
-          .where((item) => item.isNotEmpty)
-          .toList();
-      return values.isEmpty ? null : values.join(' / ');
-    }
-    final text = value.toString().trim();
-    return text.isEmpty ? null : text;
-  }
 }
 
 extension<T> on T {

@@ -159,6 +159,10 @@ class MyLogInterceptor extends Interceptor {
 
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    if (options.extra['sourceCatalogRequest'] == true) {
+      handler.next(options);
+      return;
+    }
     options.connectTimeout = const Duration(seconds: 15);
     options.receiveTimeout = const Duration(seconds: 15);
     options.sendTimeout = const Duration(seconds: 15);
@@ -220,6 +224,8 @@ class AppHttpAdapter implements HttpClientAdapter{
         return res;
       }
       catch(e){
+        // The catalog already retries transient failures against its own alternate endpoint.
+        if (o.extra['sourceCatalogRequest'] == true) rethrow;
         if(e is DioException) {
           if(e.response?.statusCode != null) {
             var code = e.response!.statusCode!;

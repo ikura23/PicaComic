@@ -74,6 +74,15 @@ Future<MigrationImportResult?> runGuidedBackupMigration(
   if (!context.mounted) return result;
 
   if (result.success) {
+    final importedSources = [
+      for (final source in ComicSource.sources)
+        if (result.inspection?.sourceDataKeys.contains(source.key) == true)
+          source,
+    ];
+    for (final source in importedSources) {
+      await source.markImportedAccountUnverified();
+    }
+    if (!context.mounted) return result;
     final progress = showLoadingDialog(
       context,
       barrierDismissible: false,
@@ -81,16 +90,17 @@ Future<MigrationImportResult?> runGuidedBackupMigration(
       message: '正在恢复已导入账号…'.tl,
     );
     final loginResults = await restoreAccounts([
-      for (final source in ComicSource.sources)
-        if (result.inspection?.sourceDataKeys.contains(source.key) == true)
-          AccountRestoreTarget(
-            name: source.name,
-            account: source.data['account'],
-            login: source.account?.allowReLogin == true
-                ? source.account?.login
-                : null,
-            save: source.saveData,
-          ),
+      for (final source in importedSources)
+        AccountRestoreTarget(
+          key: source.key,
+          name: source.name,
+          account: source.data['account'],
+          login: source.account?.allowReLogin == true
+              ? source.account?.login
+              : null,
+          onPending: source.markImportedAccountUnverified,
+          save: source.saveDataAfterLoginSuccess,
+        ),
     ]).whenComplete(() => progress.close());
     if (webDavConfigToSave != null && webDavConfigToSave.isNotEmpty) {
       appdata.settings[45] = webDavConfigToSave;

@@ -151,17 +151,18 @@ base class History extends LinkedListEntry<History> {
       };
 
   History.fromMap(Map<String, dynamic> map)
-      : type = HistoryType(map["type"]),
-        time = DateTime.fromMillisecondsSinceEpoch(map["time"]),
-        title = map["title"],
-        subtitle = map["subtitle"],
-        cover = map["cover"],
-        ep = map["ep"],
-        page = map["page"],
-        target = map["target"],
-        readEpisode = Set<int>.from(
-            (map["readEpisode"] as List<dynamic>?)?.toSet() ?? const <int>{}),
-        maxPage = map["max_page"],
+      : type = HistoryType(_parseStoredInt(map["type"])),
+        time = _parseStoredTime(map["time"]),
+        title = _parseStoredString(map["title"]),
+        subtitle = _parseStoredString(map["subtitle"]),
+        cover = _parseStoredString(map["cover"]),
+        ep = _parseStoredInt(map["ep"]),
+        page = _parseStoredPage(map["page"]),
+        target = _parseStoredString(map["target"]),
+        readEpisode = _parseStoredReadEpisode(map["readEpisode"]),
+        maxPage = map["max_page"] == null
+            ? null
+            : _parseStoredInt(map["max_page"]),
         tags = _parseStoredTags(map["tags"]),
         scrollOffset = _parseStoredScrollOffset(map["scroll_offset"]);
 
@@ -171,25 +172,97 @@ base class History extends LinkedListEntry<History> {
   }
 
   History.fromRow(Row row)
-      : type = HistoryType(row["type"]),
-        time = DateTime.fromMillisecondsSinceEpoch(row["time"]),
-        title = row["title"],
-        subtitle = row["subtitle"],
-        cover = row["cover"],
-        ep = row["ep"],
-        page = row["page"],
-        target = row["target"],
-        readEpisode = Set<int>.from((row["readEpisode"] as String)
-            .split(',')
-            .where((element) => element != "")
-            .map((e) => int.parse(e))),
-        maxPage = row["max_page"],
+      : type = HistoryType(_parseStoredInt(row["type"])),
+        time = _parseStoredTime(row["time"]),
+        title = _parseStoredString(row["title"]),
+        subtitle = _parseStoredString(row["subtitle"]),
+        cover = _parseStoredString(row["cover"]),
+        ep = _parseStoredInt(row["ep"]),
+        page = _parseStoredPage(row["page"]),
+        target = _parseStoredString(row["target"]),
+        readEpisode = _parseStoredReadEpisode(row["readEpisode"]),
+        maxPage = row["max_page"] == null
+            ? null
+            : _parseStoredInt(row["max_page"]),
         tags = _parseStoredTags(
           row.keys.contains("tags") ? row["tags"] : null,
         ),
         scrollOffset = _parseStoredScrollOffset(
           row.keys.contains("scroll_offset") ? row["scroll_offset"] : null,
         );
+
+  static int _parseStoredInt(Object? raw) {
+    if (raw is num && raw.isFinite) return raw.toInt();
+    if (raw is String) return int.tryParse(raw.trim()) ?? 0;
+    return 0;
+  }
+
+  /// 页码保留整数语义；旧备份中的小数字符串（如 "8.9"）安全截断为整数。
+  static int _parseStoredPage(Object? raw) {
+    if (raw is num) {
+      return raw.isFinite ? raw.toInt() : 0;
+    }
+    if (raw is String) {
+      final text = raw.trim();
+      final asInt = int.tryParse(text);
+      if (asInt != null) return asInt;
+      final asDouble = double.tryParse(text);
+      if (asDouble != null && asDouble.isFinite) return asDouble.toInt();
+    }
+    return 0;
+  }
+
+  static String _parseStoredString(Object? raw) {
+    if (raw == null) return '';
+    return raw.toString();
+  }
+
+  static DateTime _parseStoredTime(Object? raw) {
+    int? ms;
+    if (raw is num) {
+      if (raw.isFinite) {
+        try {
+          ms = raw.toInt();
+        } catch (_) {
+          ms = null;
+        }
+      }
+    } else if (raw is String) {
+      ms = int.tryParse(raw.trim());
+    }
+    if (ms != null) {
+      try {
+        return DateTime.fromMillisecondsSinceEpoch(ms);
+      } catch (_) {
+        // SQLite 或旧备份中的损坏时间戳可能超出 DateTime 合法范围。
+      }
+    }
+    return DateTime.fromMillisecondsSinceEpoch(0);
+  }
+
+  /// 兼容历史库里缺失或个别损坏的 readEpisode，跳过坏项而不是让整库加载失败。
+  static Set<int> _parseStoredReadEpisode(Object? raw) {
+    if (raw == null) return <int>{};
+    final values = <int>{};
+    if (raw is Iterable) {
+      for (final item in raw) {
+        if (item is num) {
+          if (item.isFinite) values.add(item.toInt());
+        } else {
+          final parsed = int.tryParse(item.toString().trim());
+          if (parsed != null) values.add(parsed);
+        }
+      }
+      return values;
+    }
+    final text = raw.toString().trim();
+    if (text.isEmpty) return values;
+    for (final part in text.split(',')) {
+      final parsed = int.tryParse(part.trim());
+      if (parsed != null) values.add(parsed);
+    }
+    return values;
+  }
 
   /// 兼容解析页内滚动偏移：缺失/非法值一律回落为 0.0，并钳制到合法区间。
   static double _parseStoredScrollOffset(Object? raw) {
@@ -208,7 +281,11 @@ base class History extends LinkedListEntry<History> {
   static List<String> _parseStoredTags(Object? raw) {
     if (raw == null) return <String>[];
     if (raw is List) {
-      return raw.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+      return raw
+          .where((e) => e != null)
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
     }
     final text = raw.toString().trim();
     if (text.isEmpty) return <String>[];
@@ -217,6 +294,7 @@ base class History extends LinkedListEntry<History> {
         final decoded = jsonDecode(text);
         if (decoded is List) {
           return decoded
+              .where((e) => e != null)
               .map((e) => e.toString().trim())
               .where((e) => e.isNotEmpty)
               .toList();
@@ -278,6 +356,9 @@ class HistoryManager {
   Timer? _readHistoryDebounce;
   final Map<String, History> _pendingReadHistory = {};
   bool _pendingReadHistoryUpdateMePage = false;
+  Future<void>? _activeFlush;
+  int _retryDelay = 1;
+  int _lastReadMs = 0;
   final Map<String, String> _ohosWidgetCoverDataCache = {};
   Map<String, History> _historyCache = {};
 
@@ -417,8 +498,19 @@ class HistoryManager {
     // 迁移早期版本的数据
     final file = File("${App.dataPath}/history.json");
     if (await file.exists()) {
-      await readDataFromJson(jsonDecode(await file.readAsString()));
-      await file.delete();
+      try {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is List) {
+          await readDataFromJson(decoded);
+          await file.delete();
+        } else {
+          LogManager.addLog(LogLevel.warning, "HistoryManager",
+              "Skipped invalid legacy history.json: expected a list");
+        }
+      } catch (e) {
+        LogManager.addLog(
+            LogLevel.warning, "HistoryManager", "Skipped legacy history.json: $e");
+      }
     }
 
     await ImageFavoriteManager.init();
@@ -428,7 +520,13 @@ class HistoryManager {
   Future<void> readDataFromJson(List<dynamic> json) async {
     var history = LinkedList<History>();
     for (var h in json) {
-      history.add(History.fromMap((h as Map<String, dynamic>)));
+      if (h is! Map) continue;
+      try {
+        history.add(History.fromMap(Map<String, dynamic>.from(h)));
+      } catch (e) {
+        LogManager.addLog(
+            LogLevel.warning, "HistoryManager", "Skipped bad legacy history entry: $e");
+      }
     }
     // do not clear previous history
     for (var element in history) {
@@ -491,58 +589,66 @@ class HistoryManager {
     final now = DateTime.now().millisecondsSinceEpoch;
     await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
       ensureHistoryTombstoneTable(db);
-      final encodedTags =
-          (item['tags'] is List && (item['tags'] as List).isNotEmpty)
-              ? jsonEncode(item['tags'])
-              : '';
-      final res = db.select(
-        "select * from history where target == ?;",
-        [item['target']],
-      );
-      if (res.isEmpty) {
-        db.execute("""
-          insert into history (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page, tags, scroll_offset)
-          values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """, [
-          item['target'],
-          item['title'],
-          item['subtitle'],
-          item['cover'],
-          item['time'],
-          item['type'],
-          item['ep'],
-          item['page'],
-          (item['readEpisode'] as List).join(','),
-          item['max_page'],
-          encodedTags,
-          item['scroll_offset'],
-        ]);
-      } else {
-        final existingSub = (res.first['subtitle'] ?? '').toString();
-        final newSub = (item['subtitle'] ?? '').toString();
-        final existingTags = res.first.keys.contains('tags')
-            ? (res.first['tags'] ?? '').toString()
-            : '';
-        final nextSub = existingSub.isEmpty && newSub.isNotEmpty
-            ? newSub
-            : existingSub;
-        final nextTags = existingTags.isEmpty && encodedTags.isNotEmpty
-            ? encodedTags
-            : existingTags;
-        // 本地历史存量洗白：同 target 的旧记录标题与新清洗标题不一致时同步更新
-        final existingTitle = (res.first['title'] ?? '').toString();
-        final newTitle = (item['title'] ?? '').toString();
-        final nextTitle = isLocalHistoryEntry(newItem) &&
-                newTitle.isNotEmpty &&
-                existingTitle != newTitle
-            ? newTitle
-            : existingTitle;
-        db.execute(
-          "update history set time = ?, subtitle = ?, tags = ?, title = ? where target == ?;",
-          [now, nextSub, nextTags, nextTitle, item['target']],
+      db.execute('BEGIN TRANSACTION');
+      try {
+        final encodedTags =
+            (item['tags'] is List && (item['tags'] as List).isNotEmpty)
+                ? jsonEncode(item['tags'])
+                : '';
+        final res = db.select(
+          "select * from history where target == ?;",
+          [item['target']],
         );
+        if (res.isEmpty) {
+          db.execute("""
+            insert into history (target, title, subtitle, cover, time, type, ep, page, readEpisode, max_page, tags, scroll_offset)
+            values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+          """, [
+            item['target'],
+            item['title'],
+            item['subtitle'],
+            item['cover'],
+            item['time'],
+            item['type'],
+            item['ep'],
+            item['page'],
+            (item['readEpisode'] as List).join(','),
+            item['max_page'],
+            encodedTags,
+            item['scroll_offset'],
+          ]);
+        } else {
+          final existingSub = (res.first['subtitle'] ?? '').toString();
+          final newSub = (item['subtitle'] ?? '').toString();
+          final existingTags = res.first.keys.contains('tags')
+              ? (res.first['tags'] ?? '').toString()
+              : '';
+          final nextSub = existingSub.isEmpty && newSub.isNotEmpty
+              ? newSub
+              : existingSub;
+          final nextTags = existingTags.isEmpty && encodedTags.isNotEmpty
+              ? encodedTags
+              : existingTags;
+          // 本地历史存量洗白：同 target 的旧记录标题与新清洗标题不一致时同步更新
+          final existingTitle = (res.first['title'] ?? '').toString();
+          final newTitle = (item['title'] ?? '').toString();
+          final nextTitle = isLocalHistoryEntry(newItem) &&
+                  newTitle.isNotEmpty &&
+                  existingTitle != newTitle
+              ? newTitle
+              : existingTitle;
+          db.execute(
+            "update history set time = ?, subtitle = ?, tags = ?, title = ? where target == ?;",
+            [now, nextSub, nextTags, nextTitle, item['target']],
+          );
+        }
+        db.execute(
+            "delete from history_tombstones where target == ?;", [item['target']]);
+        db.execute('COMMIT');
+      } catch (_) {
+        db.execute('ROLLBACK');
+        rethrow;
       }
-      db.execute("delete from history_tombstones where target == ?;", [item['target']]);
     });
     saveData();
     await updateCache();
@@ -565,69 +671,98 @@ class HistoryManager {
     if (!_ensureDbAvailable()) {
       return;
     }
-    // 立即更新内存缓存，保证界面与历史列表立刻反映最新进度。
-    _historyCache[history.target] = history;
+    // Keep the newest title first without rebuilding the whole cache on every page.
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _lastReadMs = now > _lastReadMs ? now : _lastReadMs + 1;
+    history.time = DateTime.fromMillisecondsSinceEpoch(_lastReadMs);
+    if (_historyCache.keys.firstOrNull != history.target) {
+      _historyCache.remove(history.target);
+      _historyCache = {history.target: history, ..._historyCache};
+    } else {
+      _historyCache[history.target] = history;
+    }
+    _pendingReadHistory.remove(history.target);
     _pendingReadHistory[history.target] = history;
     _pendingReadHistoryUpdateMePage =
         _pendingReadHistoryUpdateMePage || updateMePage;
     if (updateMePage) {
       _notifyMePageHistory();
     }
-    _readHistoryDebounce?.cancel();
-    _readHistoryDebounce = Timer(const Duration(milliseconds: 1000), () {
+    // Bound the time at risk even when the reader turns pages continuously.
+    _scheduleFlush(const Duration(seconds: 1));
+  }
+
+  void _scheduleFlush(Duration delay) {
+    _readHistoryDebounce ??= Timer(delay, () {
       _readHistoryDebounce = null;
       unawaited(flushPendingReadHistory());
     });
   }
 
-  /// 立即把防抖队列中挂起的阅读进度写入数据库，绝不丢阅读进度。
-  Future<void> flushPendingReadHistory() async {
-    _readHistoryDebounce?.cancel();
-    _readHistoryDebounce = null;
-    if (_pendingReadHistory.isEmpty) {
-      return;
+  /// Do not build a backup from an older page when the write failed.
+  Future<void> prepareForBackup() async {
+    await flushPendingReadHistory();
+    if (_pendingReadHistory.isNotEmpty) {
+      throw StateError('阅读进度尚未写入，请稍后重试');
     }
-    final pending = List<History>.from(_pendingReadHistory.values);
-    final updateMePage = _pendingReadHistoryUpdateMePage;
-    _pendingReadHistory.clear();
-    _pendingReadHistoryUpdateMePage = false;
-    if (!_ensureDbAvailable()) {
-      return;
-    }
-    await _writeReadHistoryBatch(pending);
-    if (updateMePage) {
-      _notifyMePageHistory();
-    }
-    saveData();
-    _scheduleOhosWidgetHistorySync();
   }
 
-  Future<void> _writeReadHistoryBatch(List<History> histories) async {
-    if (histories.isEmpty) {
-      return;
+  /// Concurrent callers wait for the same write, including newer queued changes.
+  Future<void> flushPendingReadHistory() {
+    _readHistoryDebounce?.cancel();
+    _readHistoryDebounce = null;
+    if (_activeFlush != null) return _activeFlush!;
+    if (_pendingReadHistory.isEmpty || !_ensureDbAvailable()) {
+      return Future.value();
     }
-    final now = DateTime.now().millisecondsSinceEpoch;
-    await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-      ensureHistoryTombstoneTable(db);
-      for (final history in histories) {
-        db.execute("""
-          update history
-          set time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?, scroll_offset = ?
-          where target == ?;
-        """, [
-          now,
-          history.ep,
-          history.page,
-          history.readEpisode.join(','),
-          history.maxPage,
-          history.scrollOffset,
-          history.target,
-        ]);
-        db.execute("delete from history_tombstones where target == ?;",
-            [history.target]);
+    return _activeFlush = _flushBatches().whenComplete(() => _activeFlush = null);
+  }
+
+  Future<void> _flushBatches() async {
+    while (_pendingReadHistory.isNotEmpty) {
+      final pending = Map.of(_pendingReadHistory);
+      // Snapshot mutable reading positions before waiting for SQLite.
+      final rows = pending.values.map((h) => (
+        h.target, h.time.millisecondsSinceEpoch, h.ep, h.page,
+        h.readEpisode.join(','), h.maxPage, h.scrollOffset,
+      )).toList(growable: false);
+      try {
+        await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+          db.execute('BEGIN TRANSACTION');
+          try {
+            for (final row in rows) {
+              db.execute("""
+                update history
+                set time = ?, ep = ?, page = ?, readEpisode = ?, max_page = ?, scroll_offset = ?
+                where target == ?;
+              """, [row.$2, row.$3, row.$4, row.$5, row.$6, row.$7, row.$1]);
+            }
+            db.execute('COMMIT');
+          } catch (_) {
+            db.execute('ROLLBACK');
+            rethrow;
+          }
+        });
+      } catch (e, stack) {
+        LogManager.addLog(LogLevel.error, "阅读进度", "$e\n$stack");
+        if (_pendingReadHistory.isNotEmpty) {
+          _scheduleFlush(Duration(seconds: _retryDelay));
+          _retryDelay = (_retryDelay * 2).clamp(1, 30);
+        }
+        return;
       }
-    });
-    _historyCache = Map<String, History>.from(_historyCache);
+      _retryDelay = 1;
+      for (final row in rows) {
+        final current = _pendingReadHistory[row.$1];
+        if (current?.time.millisecondsSinceEpoch == row.$2) {
+          _pendingReadHistory.remove(row.$1);
+        }
+      }
+    }
+    if (_pendingReadHistoryUpdateMePage) _notifyMePageHistory();
+    _pendingReadHistoryUpdateMePage = false;
+    saveData();
+    _scheduleOhosWidgetHistorySync();
   }
 
   /// 批量将指定章节标记为已读或未读，并持久化与触发防抖同步。
@@ -647,35 +782,61 @@ class HistoryManager {
   }
 
   Future<void> clearHistory() async {
+    final previousPending = Map<String, History>.of(_pendingReadHistory);
+    final previousUpdateMePage = _pendingReadHistoryUpdateMePage;
+    _pendingReadHistory.clear();
+    _pendingReadHistoryUpdateMePage = false;
+    _readHistoryDebounce?.cancel();
+    _readHistoryDebounce = null;
     if (!_ensureDbAvailable()) {
+      _historyCache = {};
+      _notifyMePageHistory();
       return;
     }
+    final previousCache = _historyCache;
+    _historyCache = {};
+    _notifyMePageHistory();
     final deletedAt = DateTime.now().millisecondsSinceEpoch;
-    await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-      ensureHistoryTombstoneTable(db);
-      db.execute('BEGIN TRANSACTION;');
-      try {
-        final targets = db
-            .select('select target from history;')
-            .map((r) => r['target'].toString())
-            .toList();
-        final stmt = db.prepare(
-          'insert or replace into history_tombstones (target, deleted_at) values (?, ?);',
-        );
+    try {
+      await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+        ensureHistoryTombstoneTable(db);
+        db.execute('BEGIN TRANSACTION;');
         try {
-          for (final target in targets) {
-            stmt.execute([target, deletedAt]);
+          final targets = db
+              .select('select target from history;')
+              .map((r) => r['target'].toString())
+              .toList();
+          final stmt = db.prepare(
+            'insert or replace into history_tombstones (target, deleted_at) values (?, ?);',
+          );
+          try {
+            for (final target in targets) {
+              stmt.execute([target, deletedAt]);
+            }
+          } finally {
+            stmt.dispose();
           }
-        } finally {
-          stmt.dispose();
+          db.execute("delete from history;");
+          db.execute('COMMIT;');
+        } catch (_) {
+          db.execute('ROLLBACK;');
+          rethrow;
         }
-        db.execute("delete from history;");
-        db.execute('COMMIT;');
-      } catch (_) {
-        db.execute('ROLLBACK;');
-        rethrow;
+      });
+    } catch (e, stack) {
+      LogManager.addLog(LogLevel.error, "HistoryManager",
+          "Failed to clear history: $e\n$stack");
+      _historyCache = {...previousCache, ..._historyCache};
+      for (final entry in previousPending.entries) {
+        _pendingReadHistory.putIfAbsent(entry.key, () => entry.value);
       }
-    });
+      if (previousUpdateMePage) _pendingReadHistoryUpdateMePage = true;
+      if (_pendingReadHistory.isNotEmpty) {
+        _scheduleFlush(const Duration(seconds: 1));
+      }
+      _notifyMePageHistory();
+      return;
+    }
     saveData();
     await updateCache();
     _notifyMePageHistory();
@@ -683,18 +844,47 @@ class HistoryManager {
   }
 
   Future<void> remove(String id) async {
+    final pendingBeforeRemove = _pendingReadHistory.remove(id);
     if (!_ensureDbAvailable()) {
+      _historyCache.remove(id);
+      _notifyMePageHistory();
       return;
     }
+    final removed = _historyCache.remove(id);
+    if (removed != null) {
+      _notifyMePageHistory();
+    }
     final deletedAt = DateTime.now().millisecondsSinceEpoch;
-    await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-      ensureHistoryTombstoneTable(db);
-      db.execute("delete from history where target == ?;", [id]);
-      db.execute(
-        "insert or replace into history_tombstones (target, deleted_at) values (?, ?);",
-        [id, deletedAt],
-      );
-    });
+    try {
+      await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+        ensureHistoryTombstoneTable(db);
+        db.execute('BEGIN TRANSACTION');
+        try {
+          db.execute("delete from history where target == ?;", [id]);
+          db.execute(
+            "insert or replace into history_tombstones (target, deleted_at) values (?, ?);",
+            [id, deletedAt],
+          );
+          db.execute('COMMIT');
+        } catch (_) {
+          db.execute('ROLLBACK');
+          rethrow;
+        }
+      });
+    } catch (e, stack) {
+      LogManager.addLog(LogLevel.error, "HistoryManager",
+          "Failed to remove history $id: $e\n$stack");
+      if (removed != null && !_historyCache.containsKey(id)) {
+        _historyCache = {id: removed, ..._historyCache};
+      }
+      if (pendingBeforeRemove != null && !_pendingReadHistory.containsKey(id)) {
+        _pendingReadHistory[id] = pendingBeforeRemove;
+        _pendingReadHistoryUpdateMePage = true;
+        _scheduleFlush(const Duration(seconds: 1));
+      }
+      _notifyMePageHistory();
+      return;
+    }
     saveData();
     await updateCache();
     _notifyMePageHistory();
@@ -928,12 +1118,22 @@ class HistoryManager {
       return;
     }
     final histories = await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-      return db
-          .select("select * from history order by time DESC;")
-          .map((element) => History.fromRow(element))
-          .toList();
+      final result = <History>[];
+      for (final element in db.select("select * from history order by time DESC;")) {
+        try {
+          result.add(History.fromRow(element));
+        } catch (_) {
+          // 单条损坏记录不应导致整个历史库不可用。
+        }
+      }
+      return result;
     });
-    _historyCache = {for (final history in histories) history.target: history};
+    // A database refresh must not roll back progress still waiting for its write.
+    _historyCache = {
+      for (final h in _pendingReadHistory.values.toList().reversed) h.target: h,
+      for (final h in histories)
+        if (!_pendingReadHistory.containsKey(h.target)) h.target: h,
+    };
   }
 
   History? findSync(String target) => _historyCache[target];

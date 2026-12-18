@@ -6,11 +6,8 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/pages/webview.dart';
-import 'package:pica_comic/utils/ext.dart';
 
 import '../base.dart';
-import '../components/components.dart';
-import '../utils/translations.dart';
 import 'cookie_jar.dart';
 
 class CloudflareException implements DioException {
@@ -66,7 +63,7 @@ class CloudflareInterceptor extends Interceptor {
   @override
   void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
     if (options.headers['cookie'].toString().contains('cf_clearance')) {
-      options.headers['user-agent'] = appdata.implicitData[3] ?? webUA;
+      options.headers['user-agent'] = appdata.implicitData[3];
     }
     handler.next(options);
   }
@@ -191,7 +188,9 @@ void passCloudflare(CloudflareException e, void Function() onFinished) async {
       try {
         final currentUrl = await controller.getUrl();
         if (currentUrl == null ||
-            Uri.parse(currentUrl.toString()).origin != uri.origin) return;
+            Uri.parse(currentUrl.toString()).origin != uri.origin) {
+          return;
+        }
         // Background challenge scripts can remain on the normal website.
         // Check active challenge UI, not script URLs in the page's HTML.
         final ready = await controller.evaluateJavascript(source: """
@@ -202,7 +201,9 @@ void passCloudflare(CloudflareException e, void Function() onFinished) async {
         if (ready != true || closed) return;
         var cookies = await controller.getCookies(url) ?? [];
         if (!cookies.any((cookie) =>
-            cookie.name == 'cf_clearance' && cookie.value.isNotEmpty)) return;
+            cookie.name == 'cf_clearance' && cookie.value.isNotEmpty)) {
+          return;
+        }
         final ua = await controller.getUA();
         if (closed || success) return;
         if (ua != null) {

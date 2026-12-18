@@ -946,14 +946,6 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
   double? width;
   bool changed = false;
 
-  Color lightenColor(Color color, double lightenValue) {
-    int red = (color.red + ((255 - color.red) * lightenValue)).round();
-    int green = (color.green + ((255 - color.green) * lightenValue)).round();
-    int blue = (color.blue + ((255 - color.blue) * lightenValue)).round();
-
-    return Color.fromARGB(color.alpha, red, green, blue);
-  }
-
   @override
   void initState() {
     width = MediaQuery.of(App.globalContext!).size.width;
@@ -1012,8 +1004,8 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
               },
               dragChildBoxDecoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(16),
-                  color: lightenColor(
-                      Theme.of(context).splashColor.withOpacity(1), 0.2)),
+                  color: Color.lerp(Theme.of(context).splashColor.withValues(alpha: 1),
+                      Colors.white, 0.2)),
               builder: (children) {
                 return GridView(
                   key: _key,

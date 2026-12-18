@@ -43,7 +43,7 @@ class _SearchBar extends StatelessWidget {
           ),
           readOnly: true,
           onTap: () {
-            context.to(() => PreSearchPage());
+            context.to(() => const PreSearchPage());
           },
         ),
       );
@@ -58,7 +58,7 @@ class _SearchBar extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(32),
           onTap: () {
-            context.to(() => PreSearchPage());
+            context.to(() => const PreSearchPage());
           },
           child: Row(
             children: [
@@ -108,9 +108,7 @@ class MePage extends StatelessWidget {
             padding: EdgeInsets.fromLTRB(12, 0, 12, bottomInset),
             child: Column(
               children: [
-                SizedBox(
-                  height: MediaQuery.of(context).padding.top,
-                ),
+                SizedBox(height: MediaQuery.of(context).padding.top),
                 const _SearchBar(),
                 buildHistory(context),
                 buildFollowUpdates(context),
@@ -129,9 +127,7 @@ class MePage extends StatelessWidget {
                           ],
                         ),
                       ),
-                      const SizedBox(
-                        width: 12,
-                      ),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           children: [
@@ -193,344 +189,363 @@ class MePage extends StatelessWidget {
     final epPart = item.ep > 0 ? '第${item.ep}话' : '';
     final pagePart = item.page > 0
         ? (item.maxPage != null && item.maxPage! > 0
-            ? '${item.page}/${item.maxPage}页'
-            : '第${item.page}页')
+              ? '${item.page}/${item.maxPage}页'
+              : '第${item.page}页')
         : '刚打开';
     if (epPart.isEmpty) return pagePart;
     return '$epPart · $pagePart';
   }
 
+  // Keep the original heights at normal scale, allowing two lines at large sizes.
+  double _historyHeight(BuildContext context, double coverHeight) {
+    final scaler = MediaQuery.textScalerOf(context);
+    if (appdata.appSettings.homePageHistoryDisplayType == 1) {
+      return 88 + (scaler.scale(14) - 14).clamp(0.0, double.infinity) * 4.5;
+    }
+    return coverHeight +
+        (scaler.scale(12) - 12).clamp(0.0, double.infinity) * 2.6;
+  }
+
   Widget buildHistory(BuildContext context) {
     return StateBuilder<SimpleController>(
-        tag: "me_page_history",
-        init: SimpleController(),
-        builder: (controller) {
-          var history = HistoryManager().getRecent();
-          if (App.isFluent) {
-            return fluent.Card(
-              margin: const EdgeInsets.symmetric(horizontal: 12),
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  fluent.ListTile(
-                    leading: const Icon(fluent.FluentIcons.reading_mode),
-                    title: Text("继续阅读".tl),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          margin: const EdgeInsets.symmetric(horizontal: 8),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: fluent.FluentTheme.of(context)
-                                .resources
-                                .cardBackgroundFillColorSecondary,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            HistoryManager().count().toString(),
-                            style: ts.s12,
-                          ),
-                        ),
-                        Text("全部历史".tl, style: ts.s12),
-                        const SizedBox(width: 4),
-                        const Icon(fluent.FluentIcons.chevron_right),
-                      ],
-                    ),
-                    onPressed: () => context.to(() => const HistoryPage()),
-                  ),
-                  const SizedBox(height: 8),
-                  if (history.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                      child: Text(
-                        "最近看过的漫画会出现在这里，轻点一键续读".tl,
-                        style: ts.s12,
-                      ),
-                    )
-                  else
-                    SizedBox(
-                      height: appdata.appSettings.homePageHistoryDisplayType == 0
-                          ? 172
-                          : 88,
-                      child: ListView.builder(
-                        scrollDirection: Axis.horizontal,
-                        itemCount: history.length,
-                        itemBuilder: (context, index) {
-                          final item = history[index];
-                          if (appdata.appSettings.homePageHistoryDisplayType ==
-                              1) {
-                            return Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 8),
-                              child: SizedBox(
-                                width: 220,
-                                child: fluent.HoverButton(
-                                  onPressed: () =>
-                                      _continueReadingFromHistory(context, item),
-                                  builder: (context, states) {
-                                    return Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 10, vertical: 10),
-                                      decoration: BoxDecoration(
-                                        borderRadius: BorderRadius.circular(8),
-                                        color: fluent.FluentTheme.of(context)
-                                            .resources
-                                            .cardBackgroundFillColorSecondary,
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.spaceBetween,
-                                        children: [
-                                          Text(
-                                            appdata.history
-                                                .formatHistoryDisplayTitle(
-                                                    item),
-                                            maxLines: 2,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                          Text(
-                                            _formatHistoryProgress(item),
-                                            style: const TextStyle(fontSize: 11),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                          ),
-                                        ],
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ),
-                            );
-                          }
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 6),
-                            child: SizedBox(
-                              width: 104,
-                              child: fluent.HoverButton(
-                                onPressed: () =>
-                                    _continueReadingFromHistory(context, item),
-                                builder: (context, states) {
-                                  return Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      SizedBox(
-                                        width: 104,
-                                        height: 132,
-                                        child: ClipRRect(
-                                          borderRadius:
-                                              BorderRadius.circular(8),
-                                          child: buildHistoryCover(
-                                            item,
-                                            width: 104,
-                                            height: 132,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        appdata.history
-                                            .formatHistoryDisplayTitle(item),
-                                        style: const TextStyle(fontSize: 12),
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ],
-                                  );
-                                },
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                ],
-              ),
-            );
-          }
-          return Container(
-            margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-            decoration: BoxDecoration(
-              border: Border.all(
-                color: Theme.of(context).colorScheme.outlineVariant,
-                width: 0.6,
-              ),
-              borderRadius: BorderRadius.circular(12),
-            ),
+      tag: "me_page_history",
+      init: SimpleController(),
+      builder: (controller) {
+        var history = HistoryManager().getRecent();
+        if (App.isFluent) {
+          return fluent.Card(
+            margin: const EdgeInsets.symmetric(horizontal: 12),
+            padding: const EdgeInsets.symmetric(vertical: 8),
             child: Column(
-              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                InkWell(
-                  borderRadius:
-                      const BorderRadius.vertical(top: Radius.circular(12)),
-                  onTap: () => context.to(() => const HistoryPage()),
-                  child: SizedBox(
-                    height: 46,
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.menu_book_rounded,
-                          size: 20,
-                          color: Theme.of(context).colorScheme.primary,
-                        ).paddingLeft(14),
-                        const SizedBox(width: 10),
-                        Text("继续阅读".tl, style: ts.s16),
-                        Container(
-                          margin: const EdgeInsets.symmetric(horizontal: 8),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Theme.of(context)
-                                .colorScheme
-                                .secondaryContainer,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(
-                            HistoryManager().count().toString(),
-                            style: ts.s12,
-                          ),
+                fluent.ListTile(
+                  leading: const Icon(fluent.FluentIcons.reading_mode),
+                  title: Text("继续阅读".tl),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
                         ),
-                        const Spacer(),
-                        Text(
-                          "全部历史".tl,
-                          style: ts.s12.withColor(
-                              Theme.of(context).colorScheme.outline),
+                        decoration: BoxDecoration(
+                          color: fluent.FluentTheme.of(
+                            context,
+                          ).resources.cardBackgroundFillColorSecondary,
+                          borderRadius: BorderRadius.circular(8),
                         ),
-                        const Icon(Icons.chevron_right, size: 18)
-                            .paddingRight(10),
-                      ],
-                    ),
+                        child: Text(
+                          HistoryManager().count().toString(),
+                          style: ts.s12,
+                        ),
+                      ),
+                      Text("全部历史".tl, style: ts.s12),
+                      const SizedBox(width: 4),
+                      const Icon(fluent.FluentIcons.chevron_right),
+                    ],
                   ),
+                  onPressed: () => context.to(() => const HistoryPage()),
                 ),
+                const SizedBox(height: 8),
                 if (history.isEmpty)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
-                    child: Text(
-                      "最近看过的漫画会出现在这里，轻点直接续读，长按看详情".tl,
-                      style: ts.s12.withColor(
-                          Theme.of(context).colorScheme.outline),
-                    ),
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                    child: Text("最近看过的漫画会显示在这里".tl, style: ts.s12),
                   )
                 else
                   SizedBox(
-                    height: appdata.appSettings.homePageHistoryDisplayType == 0
-                        ? 176
-                        : 88,
+                    height: _historyHeight(context, 172),
                     child: ListView.builder(
                       scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
                       itemCount: history.length,
                       itemBuilder: (context, index) {
                         final item = history[index];
                         if (appdata.appSettings.homePageHistoryDisplayType ==
                             1) {
-                          return InkWell(
-                            onTap: () =>
-                                _continueReadingFromHistory(context, item),
-                            onLongPress: () =>
-                                toComicPageWithHistory(context, item),
-                            borderRadius: BorderRadius.circular(8),
-                            child: Container(
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: SizedBox(
                               width: 220,
-                              margin:
-                                  const EdgeInsets.symmetric(horizontal: 6),
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 10),
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(8),
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .secondaryContainer,
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(
-                                    appdata.history
-                                        .formatHistoryDisplayTitle(item),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                  Text(
-                                    '${item.type.name} · ${_formatHistoryProgress(item)}',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .onSurfaceVariant,
+                              child: fluent.HoverButton(
+                                onPressed: () =>
+                                    _continueReadingFromHistory(context, item),
+                                builder: (context, states) {
+                                  return Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 10,
                                     ),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ],
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(8),
+                                      color: fluent.FluentTheme.of(context)
+                                          .resources
+                                          .cardBackgroundFillColorSecondary,
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Text(
+                                          appdata.history
+                                              .formatHistoryDisplayTitle(item),
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                        Text(
+                                          _formatHistoryProgress(item),
+                                          style: const TextStyle(fontSize: 11),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
                               ),
                             ),
                           );
                         }
-                        return SizedBox(
-                          width: 114,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 5),
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(10),
-                              onTap: () =>
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: SizedBox(
+                            width: 104,
+                            child: fluent.HoverButton(
+                              onPressed: () =>
                                   _continueReadingFromHistory(context, item),
-                              onLongPress: () =>
-                                  toComicPageWithHistory(context, item),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Container(
-                                    width: 104,
-                                    height: 132,
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(8),
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .secondaryContainer,
-                                    ),
-                                    clipBehavior: Clip.antiAlias,
-                                    child: buildHistoryCover(
-                                      item,
+                              builder: (context, states) {
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    SizedBox(
                                       width: 104,
                                       height: 132,
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(8),
+                                        child: buildHistoryCover(
+                                          item,
+                                          width: 104,
+                                          height: 132,
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                  const SizedBox(height: 5),
-                                  Text(
-                                    appdata.history
-                                        .formatHistoryDisplayTitle(item),
-                                    style: const TextStyle(
-                                      fontSize: 12,
-                                      height: 1.2,
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      appdata.history.formatHistoryDisplayTitle(
+                                        item,
+                                      ),
+                                      style: const TextStyle(fontSize: 12),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
                                     ),
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ],
-                              ),
+                                  ],
+                                );
+                              },
                             ),
                           ),
                         );
                       },
                     ),
-                  ).paddingBottom(10),
+                  ),
               ],
             ),
           );
-        });
+        }
+        return Container(
+          margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          decoration: BoxDecoration(
+            border: Border.all(
+              color: Theme.of(context).colorScheme.outlineVariant,
+              width: 0.6,
+            ),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              InkWell(
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(12),
+                ),
+                onTap: () => context.to(() => const HistoryPage()),
+                child: SizedBox(
+                  height: 46,
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.menu_book_rounded,
+                        size: 20,
+                        color: Theme.of(context).colorScheme.primary,
+                      ).paddingLeft(14),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: FittedBox(
+                          alignment: AlignmentDirectional.centerStart,
+                          fit: BoxFit.scaleDown,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text("继续阅读".tl, style: ts.s16),
+                              Container(
+                                margin: const EdgeInsets.symmetric(horizontal: 8),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Theme.of(
+                                    context,
+                                  ).colorScheme.secondaryContainer,
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  HistoryManager().count().toString(),
+                                  style: ts.s12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      Text(
+                        "全部历史".tl,
+                        style: ts.s12.withColor(
+                          Theme.of(context).colorScheme.outline,
+                        ),
+                      ),
+                      const Icon(
+                        Icons.chevron_right,
+                        size: 18,
+                      ).paddingRight(10),
+                    ],
+                  ),
+                ),
+              ),
+              if (history.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
+                  child: Text(
+                    "最近看过的漫画会显示在这里".tl,
+                    style: ts.s12.withColor(
+                      Theme.of(context).colorScheme.outline,
+                    ),
+                  ),
+                )
+              else
+                SizedBox(
+                  height: _historyHeight(context, 176),
+                  child: ListView.builder(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    itemCount: history.length,
+                    itemBuilder: (context, index) {
+                      final item = history[index];
+                      if (appdata.appSettings.homePageHistoryDisplayType == 1) {
+                        return InkWell(
+                          onTap: () =>
+                              _continueReadingFromHistory(context, item),
+                          onLongPress: () =>
+                              toComicPageWithHistory(context, item),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Container(
+                            width: 220,
+                            margin: const EdgeInsets.symmetric(horizontal: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(8),
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.secondaryContainer,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(
+                                  appdata.history.formatHistoryDisplayTitle(
+                                    item,
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                Text(
+                                  '${item.type.name} · ${_formatHistoryProgress(item)}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.onSurfaceVariant,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }
+                      return SizedBox(
+                        width: 114,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 5),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () =>
+                                _continueReadingFromHistory(context, item),
+                            onLongPress: () =>
+                                toComicPageWithHistory(context, item),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  width: 104,
+                                  height: 132,
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(8),
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.secondaryContainer,
+                                  ),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: buildHistoryCover(
+                                    item,
+                                    width: 104,
+                                    height: 132,
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                Text(
+                                  appdata.history.formatHistoryDisplayTitle(
+                                    item,
+                                  ),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    height: 1.2,
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ).paddingBottom(10),
+            ],
+          ),
+        );
+      },
+    );
   }
 
   Widget buildFollowUpdates(BuildContext context) {
@@ -584,9 +599,7 @@ class MePage extends StatelessWidget {
                   height: 56,
                   child: Row(
                     children: [
-                      Center(
-                        child: Text('追更'.tl, style: ts.s18),
-                      ),
+                      Center(child: Text('追更'.tl, style: ts.s18)),
                       const Spacer(),
                       const Icon(Icons.arrow_right),
                     ],
@@ -594,8 +607,10 @@ class MePage extends StatelessWidget {
                 ).paddingHorizontal(16),
                 if (count > 0)
                   Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 2,
+                    ),
                     margin: const EdgeInsets.only(bottom: 16, left: 16),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(8),
@@ -626,15 +641,12 @@ class MePage extends StatelessWidget {
             return Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
-                color: fluent.FluentTheme.of(App.globalContext!)
-                    .resources
-                    .cardBackgroundFillColorSecondary,
+                color: fluent.FluentTheme.of(
+                  App.globalContext!,
+                ).resources.cardBackgroundFillColorSecondary,
                 borderRadius: BorderRadius.circular(4),
               ),
-              child: Text(
-                name,
-                style: const TextStyle(fontSize: 12),
-              ),
+              child: Text(name, style: const TextStyle(fontSize: 12)),
             );
           }
           return Container(
@@ -714,8 +726,9 @@ class MePage extends StatelessWidget {
         () async {
           var last = await appdata.readLastComicSourceCheck();
           if (last != null &&
-              DateTime.now()
-                      .difference(DateTime.fromMillisecondsSinceEpoch(last)) <
+              DateTime.now().difference(
+                    DateTime.fromMillisecondsSinceEpoch(last),
+                  ) <
                   const Duration(hours: 12)) {
             return;
           }
@@ -723,7 +736,8 @@ class MePage extends StatelessWidget {
             var count = await checkComicSourceUpdate();
             if (count >= 0) {
               appdata.writeLastComicSourceCheck(
-                  DateTime.now().millisecondsSinceEpoch);
+                DateTime.now().millisecondsSinceEpoch,
+              );
             }
           } catch (_) {}
           controller.update();
@@ -736,23 +750,21 @@ class MePage extends StatelessWidget {
             return Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               decoration: BoxDecoration(
-                color: fluent.FluentTheme.of(App.globalContext!)
-                    .resources
-                    .cardBackgroundFillColorSecondary,
+                color: fluent.FluentTheme.of(
+                  App.globalContext!,
+                ).resources.cardBackgroundFillColorSecondary,
                 borderRadius: BorderRadius.circular(4),
               ),
-              child: Text(
-                name,
-                style: const TextStyle(fontSize: 12),
-              ),
+              child: Text(name, style: const TextStyle(fontSize: 12)),
             );
           }
           return Container(
             height: 24,
             padding: const EdgeInsets.symmetric(horizontal: 12),
             decoration: BoxDecoration(
-              color:
-                  Theme.of(App.globalContext!).colorScheme.secondaryContainer,
+              color: Theme.of(
+                App.globalContext!,
+              ).colorScheme.secondaryContainer,
               borderRadius: BorderRadius.circular(12),
             ),
             child: Text(
@@ -763,34 +775,37 @@ class MePage extends StatelessWidget {
         }
 
         var updateCount = comicSources
-            .where((e) =>
-                !e.isBuiltIn &&
-                ComicSource.updates[e.key] != null &&
-                ComicSource.updates[e.key] != e.version)
+            .where(
+              (e) =>
+                  !e.isBuiltIn &&
+                  ComicSource.updates[e.key] != null &&
+                  ComicSource.updates[e.key] != e.version,
+            )
             .length;
 
         return _MePageCard(
           icon: const Icon(Icons.dashboard_customize),
           title: "漫画源".tl,
           badge: comicSources.length.toString(),
-          onTap: () => App.mainNavigatorKey?.currentContext
-              ?.to(() => const ComicSourceSettings()),
+          onTap: () => App.mainNavigatorKey?.currentContext?.to(
+            () => const ComicSourceSettings(),
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (updateCount > 0)
                 Text(
                   "有@a个可更新".tlParams({"a": updateCount.toString()}),
-                  style: Theme.of(context)
-                      .textTheme
-                      .bodySmall
-                      ?.copyWith(color: Colors.green),
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodySmall?.copyWith(color: Colors.green),
                 ).paddingHorizontal(12).paddingBottom(8),
               Wrap(
                 spacing: 8,
                 runSpacing: 8,
-                children:
-                    comicSources.map((e) => buildItem(e.name.tl)).toList(),
+                children: comicSources
+                    .map((e) => buildItem(e.name.tl))
+                    .toList(),
               ).paddingHorizontal(12).paddingBottom(12),
             ],
           ),
@@ -805,15 +820,12 @@ class MePage extends StatelessWidget {
         return Container(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(
-            color: fluent.FluentTheme.of(App.globalContext!)
-                .resources
-                .cardBackgroundFillColorSecondary,
+            color: fluent.FluentTheme.of(
+              App.globalContext!,
+            ).resources.cardBackgroundFillColorSecondary,
             borderRadius: BorderRadius.circular(4),
           ),
-          child: Text(
-            name,
-            style: const TextStyle(fontSize: 12),
-          ),
+          child: Text(name, style: const TextStyle(fontSize: 12)),
         );
       }
       return Container(
@@ -823,10 +835,7 @@ class MePage extends StatelessWidget {
           color: Theme.of(App.globalContext!).colorScheme.secondaryContainer,
           borderRadius: BorderRadius.circular(12),
         ),
-        child: Text(
-          name,
-          style: const TextStyle(fontSize: 12),
-        ).paddingTop(4),
+        child: Text(name, style: const TextStyle(fontSize: 12)).paddingTop(4),
       );
     }
 
@@ -889,14 +898,16 @@ class MePage extends StatelessWidget {
                       ),
                       child: Row(
                         children: [
-                          Icon(
+                          const Icon(
                             Icons.error_outline,
                             color: Colors.red,
                             size: 18,
                           ),
                           const SizedBox(width: 4),
-                          Text('Error'.tl,
-                              style: const TextStyle(fontSize: 12)),
+                          Text(
+                            'Error'.tl,
+                            style: const TextStyle(fontSize: 12),
+                          ),
                         ],
                       ),
                     ),
@@ -1057,9 +1068,9 @@ class _MePageCard extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       decoration: BoxDecoration(
         color: App.isFluent
-            ? fluent.FluentTheme.of(context)
-                .resources
-                .cardBackgroundFillColorSecondary
+            ? fluent.FluentTheme.of(
+                context,
+              ).resources.cardBackgroundFillColorSecondary
             : Theme.of(context).colorScheme.secondaryContainer,
         borderRadius: BorderRadius.circular(8),
       ),
@@ -1120,11 +1131,19 @@ class _MePageCard extends StatelessWidget {
                 children: [
                   icon.paddingLeft(16),
                   const SizedBox(width: 16),
-                  Center(
-                    child: Text(title, style: ts.s18),
+                  Expanded(
+                    child: FittedBox(
+                      alignment: AlignmentDirectional.centerStart,
+                      fit: BoxFit.scaleDown,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(title, style: ts.s18),
+                          if (badgeWidget != null) badgeWidget,
+                        ],
+                      ),
+                    ),
                   ),
-                  if (badgeWidget != null) badgeWidget,
-                  const Spacer(),
                   const Icon(Icons.arrow_right).paddingRight(16),
                 ],
               ),
@@ -1134,7 +1153,7 @@ class _MePageCard extends StatelessWidget {
                 padding: const EdgeInsets.only(left: 16, bottom: 16),
                 child: Text(description!, style: ts.s14),
               ),
-            if (child != null) child!
+            if (child != null) child!,
           ],
         ),
       ),

@@ -142,7 +142,7 @@ Widget? buildReaderContinuationPage(Map<String, dynamic> payload) {
       }
       return ComicReadingPage(
         EhReadingData(eh.Gallery.fromJson(
-          Map<String, dynamic>.from(galleryMap as Map),
+          Map<String, dynamic>.from(galleryMap),
         )),
         page,
         order,

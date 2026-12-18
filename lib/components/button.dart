@@ -251,17 +251,17 @@ class _ButtonState extends State<Button> {
   Color get buttonColor {
     if (widget.type == ButtonType.filled) {
       if (widget.disabled) {
-        return context.colorScheme.primaryContainer.withOpacity(0.6);
+        return context.colorScheme.primaryContainer.withValues(alpha: 0.6);
       }
       var color = widget.color ?? context.colorScheme.primary;
       if (isHover) {
-        return color.withOpacity(0.9);
+        return color.withValues(alpha: 0.9);
       } else {
         return color;
       }
     }
     if (isHover && !widget.disabled) {
-      return context.colorScheme.outline.withOpacity(0.2);
+      return context.colorScheme.outline.withValues(alpha: 0.2);
     }
     return Colors.transparent;
   }
@@ -339,8 +339,8 @@ class _IconButtonState extends State<_IconButton> {
           icon: icon,
           onPressed: widget.isLoading ? null : widget.onPressed,
           style: fluent.ButtonStyle(
-            iconSize: fluent.ButtonState.all(widget.size ?? 24),
-            foregroundColor: widget.color != null ? fluent.ButtonState.all(widget.color!) : null,
+            iconSize: WidgetStatePropertyAll(widget.size ?? 24),
+            foregroundColor: widget.color != null ? WidgetStatePropertyAll(widget.color!) : null,
           ),
         ),
       );
@@ -424,7 +424,7 @@ class _IconButtonState extends State<_IconButton> {
                         ? Theme.of(context)
                             .colorScheme
                             .outlineVariant
-                            .withOpacity(0.4)
+                            .withValues(alpha: 0.4)
                         : null,
                     borderRadius: BorderRadius.circular((iconSize + 12) / 2),
                   ),

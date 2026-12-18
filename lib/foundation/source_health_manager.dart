@@ -1,6 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:pica_comic/foundation/image_manager.dart';
+import 'package:pica_comic/foundation/js_engine.dart';
+import 'package:pica_comic/network/base_comic.dart';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -12,6 +17,8 @@ import 'package:pica_comic/network/app_dio.dart';
 import 'package:pica_comic/network/http_client.dart';
 import 'package:pica_comic/network/update.dart';
 import 'package:pointycastle/export.dart' as pc;
+
+part 'source_read_check.dart';
 
 /// 单个漫画源的健康状态枚举。
 enum SourceHealthState {
@@ -679,7 +686,8 @@ class SourceHealthManager {
     isChecking.value = true;
     final updatedScripts = <String>[];
     final switchedShunts = <String>[];
-    final nextStatuses = Map<String, SourceHealthStatus>.from(statuses.value);
+    final nextStatuses = <String, SourceHealthStatus>{};
+    final started = DateTime.now();
 
     try {
       if (autoUpdateScripts) {
@@ -690,7 +698,8 @@ class SourceHealthManager {
       final installed = ComicSource.sources
           .where((s) => !s.isBuiltIn && (includeJm || s.key != 'jm'))
           .toList();
-      final futures = installed.map((source) async {
+      Future<void> check(ComicSource source) async {
+        try {
         if (source.key == 'jm') {
           final st = await ensureJmReadyOnDemand(force: manual);
           nextStatuses['jm'] = st;
@@ -710,10 +719,31 @@ class SourceHealthManager {
         if (result.$2 != null && result.$2!.isNotEmpty) {
           switchedShunts.add(result.$2!);
         }
-      });
-      await Future.wait(futures);
-
-      statuses.value = Map.unmodifiable(nextStatuses);
+        } catch (e) {
+          nextStatuses[source.key] = SourceHealthStatus(
+            sourceKey: source.key,
+            sourceName: source.name,
+            state: SourceHealthState.unknown,
+            message: '本次检查未完成，请稍后试读。',
+            checkedAt: DateTime.now(),
+          );
+          LogManager.addLog(LogLevel.warning, '漫画源检查', '${source.key}：$e');
+        }
+      }
+      await forEachSourceLimited(installed, check);
+      final merged = Map<String, SourceHealthStatus>.of(statuses.value);
+      for (final source in installed) {
+        final result = nextStatuses[source.key];
+        if (result == null || !identical(ComicSource.find(source.key), source)) continue;
+        final current = merged[source.key];
+        if (current != null && current.checks.isNotEmpty &&
+            current.checkedAt?.isBefore(started) == false) {
+          continue;
+        }
+        merged[source.key] = result;
+      }
+      merged.removeWhere((key, _) => ComicSource.find(key) == null);
+      statuses.value = Map.unmodifiable(merged);
       _lastAutoCheckAt = DateTime.now();
       _persistStateSync();
 
@@ -954,184 +984,30 @@ class SourceHealthManager {
     );
   }
 
-  /// 按需深度业务检查（仅手动触发）：依次探测连通 / 列表或搜索 / 详情 / 首图并填充 `checks`。
+  final _reading = Map<ComicSource, Future<SourceHealthStatus>>.identity();
+
+  /// 手动体检使用已安装的脚本试读，启动巡检不下载漫画页。
   Future<SourceHealthStatus> runDeepBusinessCheck(String sourceKey) async {
-    await _loadPrefs();
     final source = ComicSource.find(sourceKey);
-    final sourceName = source?.name ?? sourceKey;
-    final now = DateTime.now();
-    final checks = <SourceCheckDimension, SourceCheckItemState>{
-      for (final d in SourceCheckDimension.values) d: SourceCheckItemState.untested,
-    };
-    int? latencyMs;
-    String message = '';
-
-    final targets = _deepCheckTargetsForSource(sourceKey, source);
-
-    final connectivityUrl = targets[SourceCheckDimension.connectivity];
-    if (connectivityUrl != null) {
-      final probe = await probeEndpointLatency(
-        connectivityUrl,
-        acceptClientErrorAsReachable: true,
+    if (source == null) {
+      return SourceHealthStatus(
+        sourceKey: sourceKey,
+        sourceName: sourceKey,
+        state: SourceHealthState.unknown,
+        message: '请先添加此漫画源。',
       );
-      latencyMs = probe.latencyMs;
-      if (probe.ok) {
-        checks[SourceCheckDimension.connectivity] = SourceCheckItemState.pass;
-      } else if (const {401, 403, 503}.contains(probe.statusCode)) {
-        checks[SourceCheckDimension.connectivity] =
-            SourceCheckItemState.warnChallenge;
-        message = '站点返回 HTTP ${probe.statusCode}，请检查登录或稍后重试';
-      } else {
-        checks[SourceCheckDimension.connectivity] = SourceCheckItemState.fail;
-        message = formatFriendlyNetworkError(
-          probe.reason,
-          statusCode: probe.statusCode,
-          sourceName: sourceName,
-        );
-      }
     }
-
-    for (final dimension in const [
-      SourceCheckDimension.listOrSearch,
-      SourceCheckDimension.detail,
-      SourceCheckDimension.image,
-    ]) {
-      final url = targets[dimension];
-      if (url == null) continue;
-      final probe = await probeEndpointLatency(
-        url,
-        acceptClientErrorAsReachable: true,
-      );
-      if (probe.ok) {
-        checks[dimension] = SourceCheckItemState.pass;
-      } else if (const {401, 403, 503}.contains(probe.statusCode)) {
-        checks[dimension] = SourceCheckItemState.warnChallenge;
-      } else {
-        checks[dimension] = SourceCheckItemState.fail;
-      }
-    }
-
-    final hasFail = checks.values.contains(SourceCheckItemState.fail);
-    final hasChallenge =
-        checks.values.contains(SourceCheckItemState.warnChallenge);
-    final hasPass = checks.values.contains(SourceCheckItemState.pass);
-    final state = hasFail
-        ? SourceHealthState.unhealthy
-        : hasChallenge
-            ? SourceHealthState.unknown
-            : hasPass
-                ? SourceHealthState.healthy
-                : SourceHealthState.unknown;
-    if (message.isEmpty) {
-      message = hasFail
-          ? '深度业务检查未通过，请检查网络或稍后重试。'
-          : hasChallenge
-              ? '站点返回安全验证，请完成验证或稍后重试。'
-              : hasPass
-                  ? '深度业务检查通过'
-                  : '深度业务检查完成';
-    }
-
-    final status = SourceHealthStatus(
-      sourceKey: sourceKey,
-      sourceName: sourceName,
-      state: state,
-      latencyMs: latencyMs,
-      message: message,
-      checkedAt: now,
-      checks: Map.unmodifiable(checks),
-    );
-    _updateSingleStatus(sourceKey, status);
-    return status;
+    return _reading.putIfAbsent(source, () => _checkReading(source)
+        .whenComplete(() { _reading.remove(source); }));
   }
 
-  Map<SourceCheckDimension, String?> _deepCheckTargetsForSource(
-    String key,
-    ComicSource? source,
-  ) {
-    final targets = <SourceCheckDimension, String?>{
-      for (final d in SourceCheckDimension.values) d: null,
-    };
-    if (key == 'jm') {
-      final api = (preferredJmApiDomain != null &&
-              preferredJmApiDomain!.isNotEmpty)
-          ? preferredJmApiDomain!
-          : (_knownJmApiHosts.isNotEmpty
-              ? _knownJmApiHosts.first
-              : fallbackJmApiDomains.first);
-      final img = (preferredJmImageHost != null &&
-              preferredJmImageHost!.isNotEmpty)
-          ? preferredJmImageHost!
-          : jmImageHosts.first;
-      targets[SourceCheckDimension.connectivity] = 'https://$api/setting';
-      targets[SourceCheckDimension.listOrSearch] =
-          'https://$api/promote?page=0';
-      targets[SourceCheckDimension.detail] = 'https://$api/album?id=1';
-      targets[SourceCheckDimension.image] = 'https://$img/';
-      return targets;
+  Future<SourceHealthStatus> _checkReading(ComicSource source) async {
+    final sourceKey = source.key;
+    final status = await _SourceReadCheck(source).run();
+    if (identical(ComicSource.find(sourceKey), source)) {
+      _updateSingleStatus(sourceKey, status);
     }
-    if (key == 'htmanga' || key == 'wnacg') {
-      final settings =
-          (source?.data['settings'] is Map) ? source!.data['settings'] as Map : {};
-      final domain =
-          (settings['domain']?.toString() ?? 'https://www.wn01.cc').trim();
-      for (final d in SourceCheckDimension.values) {
-        targets[d] = domain;
-      }
-      return targets;
-    }
-    final base = _defaultProbeUrlForSource(key);
-    if (base == null) return targets;
-    switch (key) {
-      case 'ehentai':
-        targets[SourceCheckDimension.connectivity] = 'https://e-hentai.org/';
-        targets[SourceCheckDimension.listOrSearch] =
-            'https://e-hentai.org/?page=0';
-        targets[SourceCheckDimension.detail] = 'https://e-hentai.org/g/1/';
-        targets[SourceCheckDimension.image] = 'https://ehgt.org/';
-        break;
-      case 'nhentai':
-        targets[SourceCheckDimension.connectivity] = 'https://nhentai.net/';
-        targets[SourceCheckDimension.listOrSearch] =
-            'https://nhentai.net/?page=1';
-        targets[SourceCheckDimension.detail] = 'https://nhentai.net/g/1/';
-        targets[SourceCheckDimension.image] = 'https://i.nhentai.net/';
-        break;
-      case 'picacg':
-        targets[SourceCheckDimension.connectivity] =
-            'https://picaapi.picacomic.com/categories';
-        targets[SourceCheckDimension.listOrSearch] =
-            'https://picaapi.picacomic.com/comics?page=1';
-        targets[SourceCheckDimension.detail] =
-            'https://picaapi.picacomic.com/comics/1';
-        targets[SourceCheckDimension.image] =
-            'https://storage1.picacomic.com/';
-        break;
-      case 'copy_manga':
-        targets[SourceCheckDimension.connectivity] =
-            'https://api.mangacopy.com/api/v3/system/network2';
-        targets[SourceCheckDimension.listOrSearch] =
-            'https://api.mangacopy.com/api/v3/search/comic?limit=1';
-        targets[SourceCheckDimension.detail] =
-            'https://api.mangacopy.com/api/v3/comic/1';
-        targets[SourceCheckDimension.image] =
-            'https://hi77-overseas.mangafuna.xyz/';
-        break;
-      case 'hitomi':
-        targets[SourceCheckDimension.connectivity] = 'https://hitomi.la/';
-        targets[SourceCheckDimension.listOrSearch] =
-            'https://hitomi.la/search.html?query=test';
-        targets[SourceCheckDimension.detail] =
-            'https://hitomi.la/galleries/1.html';
-        targets[SourceCheckDimension.image] = 'https://i.hitomi.la/';
-        break;
-      default:
-        for (final d in SourceCheckDimension.values) {
-          targets[d] = base;
-        }
-        break;
-    }
-    return targets;
+    return status;
   }
 
   Future<List<String>> _fetchHtmangaCandidateDomains() async {
@@ -1240,30 +1116,30 @@ String formatFriendlyNetworkError(
 
   final code = statusCode ?? _extractStatusCode(raw);
   if (code == 503 || lower.contains('cloudflare')) {
-    return '${prefix}触发了网站安全验证（503），请完成验证或稍后重试。';
+    return '$prefix触发了网站安全验证（503），请完成验证或稍后重试。';
   }
   if (code == 403) {
-    return '${prefix}访问被拦截（403），请检查登录状态、代理或稍后重试。';
+    return '$prefix访问被拦截（403），请检查登录状态、代理或稍后重试。';
   }
   if (code == 404) {
-    return '${prefix}当前分流地址已失效（404），请重试以自动切换可用线路。';
+    return '$prefix当前分流地址已失效（404），请重试以自动切换可用线路。';
   }
   if (code != null && code >= 500) {
-    return '${prefix}服务器临时开小差（$code），点「重试」或换一条分流再试即可。';
+    return '$prefix服务器临时开小差（$code），点「重试」或换一条分流再试即可。';
   }
   if (lower.contains('timeout') || lower.contains('超时')) {
-    return '${prefix}连接超时，当前网络较慢或线路拥堵，请重试或切换网络。';
+    return '$prefix连接超时，当前网络较慢或线路拥堵，请重试或切换网络。';
   }
   if (lower.contains('failed host lookup') ||
       lower.contains('socketexception') ||
       lower.contains('connection refused') ||
       lower.contains('connection reset')) {
-    return '${prefix}连不上服务器，请检查网络是否畅通（境外源请确认代理）。';
+    return '$prefix连不上服务器，请检查网络是否畅通（境外源请确认代理）。';
   }
   if (lower.contains('handshake') || lower.contains('certificate')) {
-    return '${prefix}安全连接握手失败，请检查代理设置或系统时间是否准确。';
+    return '$prefix安全连接握手失败，请检查代理设置或系统时间是否准确。';
   }
-  return '${prefix}加载失败，请点击重试或切换网络环境。';
+  return '$prefix加载失败，请点击重试或切换网络环境。';
 }
 
 /// 供全 App 错误页使用：把生硬的英文状态码/异常栈转成大白话，中文提示本身原样保留。
@@ -1498,4 +1374,18 @@ Future<bool> rollbackSourceScript(String filePath) async {
   } catch (_) {
     return false;
   }
+}
+
+
+/// Bound simultaneous work without making a slow source block an entire batch.
+Future<void> forEachSourceLimited<T>(
+    Iterable<T> sources, Future<void> Function(T) check, {int parallel = 4}) async {
+  if (parallel < 1) throw ArgumentError.value(parallel, 'parallel');
+  final it = sources.iterator;
+  Future<void> worker() async {
+    while (it.moveNext()) {
+      await check(it.current);
+    }
+  }
+  await Future.wait(List.generate(parallel, (_) => worker()));
 }

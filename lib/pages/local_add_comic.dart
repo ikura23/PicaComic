@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:isolate';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:file_selector/file_selector.dart';
@@ -15,6 +14,10 @@ import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/image_manager.dart';
 import 'package:pica_comic/foundation/local_archive_service.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
+import 'package:pica_comic/foundation/local_gallery_scanner.dart';
+import 'package:pica_comic/foundation/local_library_runtime.dart';
+import 'package:pica_comic/foundation/local_library_search.dart';
+import 'package:pica_comic/foundation/local_match_assistant.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
@@ -43,6 +46,10 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
   bool _showList = false;
   String _searchKeyword = "";
   int _currentPage = 1;
+  final _searchIndex = LocalShelfSearchIndex<LocalLibraryComic>();
+  List<LocalLibraryComic>? _filterCacheSource;
+  String _filterCacheKeyword = "";
+  List<LocalLibraryComic> _filterCacheResult = const <LocalLibraryComic>[];
 
   @override
   void initState() {
@@ -495,6 +502,9 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
         if (!srcFile.existsSync()) continue;
         if (!isSupportedLocalArchivePath(srcPath)) continue;
 
+        // 先检验源文件，跳过损坏的压缩包，不删除用户已选中的原件。
+        final probed = (await scanLocalGalleryArchive(srcPath))?.probedArchive;
+        if (probed == null) continue;
         final destName = p.basename(srcPath);
         var destPath = p.join(archivesDir.path, destName);
         if (File(destPath).existsSync() &&
@@ -512,15 +522,6 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
           await srcFile.copy(destPath);
         }
 
-        final probed = probeLocalComicArchiveSync(destPath);
-        if (probed == null) {
-          if (File(destPath).existsSync()) {
-            try {
-              File(destPath).deleteSync();
-            } catch (_) {}
-          }
-          continue;
-        }
         importedCount++;
         final meta = await LocalComicSourceEnricher.tryAutoEnrich(
           comicPath: destPath,
@@ -541,15 +542,20 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
       final folder = await _controller.addFolder(archivesDir.path);
       if (mounted) {
         _selectShelf('folder:${folder.id}');
+        final error = _controller.errorFor(folder.id);
+        if (error != null) {
+          _showMessage(error);
+          return;
+        }
         _showMessage(
           enrichedCount > 0
               ? "已导入 $importedCount 个压缩包，自动识别补全 $enrichedCount 本元数据"
               : "已导入 $importedCount 个压缩包（免解压直读）",
         );
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
-        _showMessage("导入压缩包失败: $e");
+        _showMessage("导入压缩包失败，请检查所选压缩包是否可读");
       }
     }
   }
@@ -596,7 +602,7 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
     if (error != null && comics.isEmpty) {
       return _LocalPlaceholder(
         title: "文件夹不可用".tl,
-        body: "$error\n\n${"所选目录已不存在，或当前无法读取。".tl}",
+        body: error,
       );
     }
 
@@ -693,6 +699,8 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
 
   void _onChanged() {
     _ensureSelectionIsValid();
+    _filterCacheSource = null;
+    _searchIndex.clear();
     if (mounted) {
       setState(() {});
     }
@@ -744,9 +752,23 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
     if (keyword.isEmpty) {
       return comics;
     }
-    return comics
-        .where((comic) => _matchesComicSearch(comic, keyword))
-        .toList();
+    if (identical(comics, _filterCacheSource) &&
+        keyword == _filterCacheKeyword) {
+      return _filterCacheResult;
+    }
+    final result = _searchIndex.filter(
+      comics,
+      keyword,
+      (comic) {
+        final meta = comic.metadata ??
+            LocalComicMetadataStore.instance.getSync(comic.path);
+        return buildLocalComicSearchHaystack(comic, meta);
+      },
+    );
+    _filterCacheSource = comics;
+    _filterCacheKeyword = keyword;
+    _filterCacheResult = result;
+    return result;
   }
 
   String _sourceBadgeLabel(LocalLibraryComic comic, LocalComicMetadata? meta) {
@@ -768,38 +790,6 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
         if (key.isNotEmpty) return key;
         return comic.isArchive ? '压缩包' : "本地".tl;
     }
-  }
-
-  bool _matchesComicSearch(LocalLibraryComic comic, String keyword) {
-    if (comic.title.toLowerCase().contains(keyword)) {
-      return true;
-    }
-    final meta =
-        comic.metadata ?? LocalComicMetadataStore.instance.getSync(comic.path);
-    // 清洗后的展示标题也应可被搜索命中（不改变任何原始数据）
-    if (resolveLocalDisplayTitle(comic.title, meta)
-        .toLowerCase()
-        .contains(keyword)) {
-      return true;
-    }
-    if (meta != null) {
-      if (meta.title.toLowerCase().contains(keyword) ||
-          meta.author.toLowerCase().contains(keyword) ||
-          meta.tags.any((t) => t.toLowerCase().contains(keyword))) {
-        return true;
-      }
-    }
-    if (_basename(comic.path).toLowerCase().contains(keyword)) {
-      return true;
-    }
-    if (comic.path.toLowerCase().contains(keyword)) {
-      return true;
-    }
-    return comic.chapters.any(
-      (chapter) =>
-          chapter.title.toLowerCase().contains(keyword) ||
-          chapter.path.toLowerCase().contains(keyword),
-    );
   }
 
   int _maxPageForCount(int count) {
@@ -835,7 +825,7 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
   }
 
   Future<void> _scrollToTop() async {
-    if (!_contentScrollController.hasClients) {
+    if (!mounted || !_contentScrollController.hasClients) {
       return;
     }
     await _contentScrollController.animateTo(
@@ -1037,7 +1027,7 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
         return;
       }
       _selectShelf("folder:${folder.id}");
-      _showMessage("已添加文件夹".tl);
+      _showMessage(_controller.errorFor(folder.id) ?? "已添加文件夹".tl);
     } catch (_) {
       if (!mounted) {
         return;
@@ -1338,6 +1328,7 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
         );
       },
     );
+    if (!context.mounted) return;
     if (value == "open") {
       openLocalComicReader(comic);
     } else if (value == "info") {
@@ -2142,7 +2133,7 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
         LocalComicMetadataStore.instance.getSync(widget.comic.path);
   }
 
-  Future<void> _enrichMetadata() async {
+  Future<void> _enrichMetadata({bool forceManualSelection = false}) async {
     if (_matching) return;
     setState(() => _matching = true);
     try {
@@ -2173,14 +2164,15 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
         comicInfo: info,
         ehViewerHint: ehHint,
       );
-      if (detected != null) {
+      if (!forceManualSelection && detected != null) {
         final autoMeta = await LocalComicSourceEnricher.tryAutoEnrich(
           comicPath: widget.comic.path,
           rawTitle: widget.comic.title,
           comicInfo: info,
           ehViewerHint: ehHint,
         );
-        if (mounted && autoMeta != null && autoMeta.hasRichDetails) {
+        if (!mounted) return;
+        if (autoMeta != null && autoMeta.hasRichDetails) {
           setState(() => _meta = autoMeta);
           unawaited(
             LocalLibraryController.instance.refreshFolder(widget.comic.folderId),
@@ -2192,9 +2184,12 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
         }
       }
 
-      // 第 3 级：未命中精准编号或精准接口拉取失败时，清洗书名并向所有已启用源搜索候选供点选
+      // 第 3 级：未命中精准编号或精准接口拉取失败时，清洗书名并向所有已启用源搜索候选供人工确认。
+      // 搜索结果只用于排序推荐，任何评分都不得绕过用户确认自动写入元数据。
+      final displayTitle =
+          resolveLocalDisplayTitle(widget.comic.title, _meta);
       final candidates = await LocalComicSourceEnricher.searchCandidates(
-        resolveLocalDisplayTitle(widget.comic.title, widget.comic.metadata),
+        displayTitle,
       );
       if (!mounted) return;
       if (candidates.isEmpty) {
@@ -2205,48 +2200,21 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
         );
         return;
       }
-      final picked = await showDialog<LocalSourceMatchCandidate>(
-        context: context,
-        builder: (dialogCtx) {
-          return AlertDialog(
-            title: const Text("选择匹配的漫画信息"),
-            content: SizedBox(
-              width: 420,
-              height: 360,
-              child: ListView.separated(
-                itemCount: candidates.length,
-                separatorBuilder: (_, __) => const Divider(height: 1),
-                itemBuilder: (_, idx) {
-                  final c = candidates[idx];
-                  return ListTile(
-                    title: Text(
-                      c.comic.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    subtitle: Text(
-                      "${c.sourceName}${c.comic.subTitle.isNotEmpty ? ' · ${c.comic.subTitle}' : ''}",
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    onTap: () => Navigator.of(dialogCtx).pop(c),
-                  );
-                },
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(dialogCtx).pop(),
-                child: Text("取消".tl),
-              ),
-            ],
-          );
-        },
+      final decision = LocalMatchAssistant.evaluate(
+        localTitle: displayTitle,
+        localFileName: p.basename(widget.comic.path),
+        existingMetadata: _meta,
+        localTags: _meta?.tags ?? const [],
+        candidates: candidates,
       );
+      if (!mounted) return;
+
+      // 始终展示推荐候选、冲突理由并等待用户手动确认；旧版本标题搜索不得自动写入。
+      final picked = await _showCandidateDialog(decision);
       if (picked == null || !mounted) return;
       final applied = await LocalComicSourceEnricher.applyCandidate(
         comicPath: widget.comic.path,
-        candidate: picked,
+        candidate: picked.candidate,
       );
       if (mounted && applied != null) {
         setState(() => _meta = applied);
@@ -2264,6 +2232,130 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
         setState(() => _matching = false);
       }
     }
+  }
+
+  Future<void> _manualSelectMatch() async {
+    await _enrichMetadata(forceManualSelection: true);
+  }
+
+  Future<LocalMatchAssessment?> _showCandidateDialog(
+    LocalMatchDecision decision,
+  ) {
+    final cs = Theme.of(context).colorScheme;
+    return showDialog<LocalMatchAssessment>(
+      context: context,
+      builder: (dialogCtx) {
+        return AlertDialog(
+          title: const Text("选择匹配的漫画信息"),
+          content: SizedBox(
+            width: 460,
+            height: 380,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: decision.confidence == LocalMatchConfidence.high
+                        ? cs.secondaryContainer.withValues(alpha: 0.45)
+                        : cs.errorContainer.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        decision.summary,
+                        style: Theme.of(dialogCtx).textTheme.bodySmall?.copyWith(
+                              color:
+                                  decision.confidence == LocalMatchConfidence.high
+                                      ? cs.onSecondaryContainer
+                                      : cs.onErrorContainer,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        "搜索结果仅用于推荐排序，不会自动写入；请核对冲突理由后手动选择。",
+                        style: Theme.of(dialogCtx).textTheme.bodySmall?.copyWith(
+                              color: cs.onSurfaceVariant,
+                            ),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView.separated(
+                    itemCount: decision.assessments.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (_, idx) {
+                      final item = decision.assessments[idx];
+                      final c = item.candidate;
+                      final isRecommended = idx == 0 && decision.best != null;
+                      final issueLabels =
+                          item.issues.map((e) => e.label).join(' · ');
+                      final reasonLabels = item.reasons.join(' · ');
+                      return ListTile(
+                        selected: isRecommended,
+                        leading: CircleAvatar(
+                          radius: 14,
+                          child: Text(
+                            '${idx + 1}',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                        title: Text(
+                          c.comic.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              "${isRecommended ? '推荐候选 · ' : ''}${c.sourceName}${c.comic.subTitle.isNotEmpty ? ' · ${c.comic.subTitle}' : ''} · ${item.confidenceLabel}",
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (reasonLabels.isNotEmpty)
+                              Text(
+                                reasonLabels,
+                                style: Theme.of(dialogCtx)
+                                    .textTheme
+                                    .bodySmall
+                                    ?.copyWith(color: cs.onSurfaceVariant),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            if (issueLabels.isNotEmpty)
+                              Text(
+                                "冲突/待核对：$issueLabels",
+                                style: TextStyle(color: cs.error),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                          ],
+                        ),
+                        onTap: () => Navigator.of(dialogCtx).pop(item),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+              child: const Text("保留当前信息"),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Widget _buildMetadataSummary(BuildContext context) {
@@ -2322,6 +2414,20 @@ class _LocalComicInfoViewState extends State<LocalComicInfoView> {
               ],
             ),
           ],
+          const SizedBox(height: 2),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: _matching ? null : _manualSelectMatch,
+              icon: const Icon(Icons.swap_horiz_rounded, size: 16),
+              label: const Text("手动选择其他匹配"),
+              style: TextButton.styleFrom(
+                padding: EdgeInsets.zero,
+                minimumSize: const Size(0, 30),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -2594,10 +2700,7 @@ class _LocalReaderPageState extends State<LocalReaderPage> {
     if (!directory.existsSync()) {
       return const <File>[];
     }
-    final files = directory.listSync().whereType<File>().where((file) {
-      return _isImageFile(file.path);
-    }).toList();
-    files.sort((a, b) => naturalComparePaths(a.path, b.path));
+    final files = listLocalGalleryImages(directory);
     return files;
   }
 }
@@ -2675,6 +2778,39 @@ String resolveLocalDisplayTitle(
   return stripLeadingNumericId(fallbackTitle);
 }
 
+/// 构造本地漫画的搜索文本（已转小写）：涵盖原始标题、展示标题、作者、来源、
+/// 标签、文件名、路径以及章节标题/路径，供 [LocalShelfSearchIndex] 缓存复用。
+String buildLocalComicSearchHaystack(
+  LocalLibraryComic comic,
+  LocalComicMetadata? meta,
+) {
+  final buffer = StringBuffer();
+  void add(String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return;
+    buffer.write(trimmed.toLowerCase());
+    buffer.write('\n');
+  }
+
+  add(comic.title);
+  add(resolveLocalDisplayTitle(comic.title, meta));
+  if (meta != null) {
+    add(meta.title);
+    add(meta.author);
+    add(meta.sourceKey);
+    for (final tag in meta.tags) {
+      add(tag);
+    }
+  }
+  add(_basename(comic.path));
+  add(comic.path);
+  for (final chapter in comic.chapters) {
+    add(chapter.title);
+    add(chapter.path);
+  }
+  return buffer.toString();
+}
+
 /// 收藏夹/书库文件夹的展示名称：仅清洗前导编号，绝不改动 [LocalComicFolderEntry.path]。
 String resolveLocalFolderDisplayName(LocalComicFolderEntry folder) {
   return stripLeadingNumericId(folder.name);
@@ -2744,12 +2880,7 @@ String? resolveLocalComicCoverSync(String comicPath) {
     return null;
   }
 
-  final rootImages = directory
-      .listSync()
-      .whereType<File>()
-      .where((file) => _isImageFile(file.path))
-      .toList()
-    ..sort((a, b) => naturalComparePaths(a.path, b.path));
+  final rootImages = listLocalGalleryImages(directory);
 
   for (final file in rootImages) {
     if (_basenameWithoutExtension(file.path).toLowerCase() == "cover") {
@@ -2761,18 +2892,13 @@ String? resolveLocalComicCoverSync(String comicPath) {
   }
 
   final chapterDirectories = directory
-      .listSync()
+      .listSync(followLinks: false)
       .whereType<Directory>()
       .toList()
     ..sort((a, b) => naturalComparePaths(a.path, b.path));
 
   for (final chapter in chapterDirectories) {
-    final images = chapter
-        .listSync()
-        .whereType<File>()
-        .where((file) => _isImageFile(file.path))
-        .toList()
-      ..sort((a, b) => naturalComparePaths(a.path, b.path));
+    final images = listLocalGalleryImages(chapter);
     if (images.isNotEmpty) {
       return images.first.path;
     }
@@ -2811,7 +2937,7 @@ class LocalFolderReadingData extends ReadingData {
   Map<String, String>? get eps => _eps;
 
   @override
-  FavoriteType get favoriteType => FavoriteType(-1000);
+  FavoriteType get favoriteType => const FavoriteType(-1000);
 
   @override
   Future<Res<List<String>>> loadEpNetwork(int ep) async {
@@ -2820,10 +2946,7 @@ class LocalFolderReadingData extends ReadingData {
     if (!directory.existsSync()) {
       return const Res.error("Folder not found");
     }
-    final files = directory.listSync().whereType<File>().where((file) {
-      return _isImageFile(file.path);
-    }).toList()
-      ..sort((a, b) => naturalComparePaths(a.path, b.path));
+    final files = listLocalGalleryImages(directory);
     return Res(files.map((e) => e.path).toList());
   }
 
@@ -2874,7 +2997,7 @@ class LocalArchiveReadingData extends ReadingData {
   Map<String, String>? get eps => _eps;
 
   @override
-  FavoriteType get favoriteType => FavoriteType(-1000);
+  FavoriteType get favoriteType => const FavoriteType(-1000);
 
   @override
   Future<Res<List<String>>> loadEpNetwork(int ep) async {
@@ -2915,31 +3038,25 @@ class LocalLibraryController extends ChangeNotifier {
 
   static final LocalLibraryController instance = LocalLibraryController._();
 
-  static const _imageExtensions = <String>{
-    ".jpg",
-    ".jpeg",
-    ".png",
-    ".webp",
-    ".gif",
-    ".bmp",
-    ".jpe",
-    ".avif",
-  };
-
   List<LocalComicFolderEntry> _folders = const <LocalComicFolderEntry>[];
   final Map<String, List<LocalLibraryComic>> _comicsByFolderId =
       <String, List<LocalLibraryComic>>{};
   final Map<String, String> _errorsByFolderId = <String, String>{};
   final Set<String> _loadingFolderIds = <String>{};
+  final _refreshCoordinator = LocalRefreshCoordinator();
+  final Set<String> _autoEnrichInFlight = <String>{};
+  Future<void>? _initializeFuture;
   bool _initialized = false;
+
+  /// 仅用于测试注入扫描结果以确定性地覆盖并发刷新/页面退出场景，生产环境保持 null。
+  Future<List<LocalLibraryComic>> Function(LocalComicFolderEntry folder)?
+      debugScanFolderOverride;
 
   List<LocalComicFolderEntry> get folders =>
       List<LocalComicFolderEntry>.unmodifiable(_folders);
 
   List<LocalLibraryComic> comicsFor(String folderId) {
-    return List<LocalLibraryComic>.unmodifiable(
-      _comicsByFolderId[folderId] ?? const <LocalLibraryComic>[],
-    );
+    return _comicsByFolderId[folderId] ?? const <LocalLibraryComic>[];
   }
 
   String? errorFor(String folderId) => _errorsByFolderId[folderId];
@@ -2955,27 +3072,39 @@ class LocalLibraryController extends ChangeNotifier {
     return null;
   }
 
-  Future<void> initialize() async {
+  Future<void> initialize() {
     if (_initialized) {
-      return;
+      return Future<void>.value();
     }
-    final file = File(_storePath);
-    if (await file.exists()) {
-      try {
-        final raw = jsonDecode(await file.readAsString()) as List<dynamic>;
-        _folders = raw
-            .whereType<Map>()
-            .map((item) =>
-                LocalComicFolderEntry.fromJson(Map<String, dynamic>.from(item)))
-            .toList()
-          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-      } catch (_) {
-        _folders = const <LocalComicFolderEntry>[];
+    final pending = _initializeFuture;
+    if (pending != null) return pending;
+    final future = _loadFolders();
+    _initializeFuture = future;
+    return future;
+  }
+
+  Future<void> _loadFolders() async {
+    try {
+      final file = File(_storePath);
+      if (await file.exists()) {
+        try {
+          final raw = jsonDecode(await file.readAsString()) as List<dynamic>;
+          _folders = raw
+              .whereType<Map>()
+              .map((item) => LocalComicFolderEntry.fromJson(
+                  Map<String, dynamic>.from(item)))
+              .toList()
+            ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        } catch (_) {
+          _folders = const <LocalComicFolderEntry>[];
+        }
       }
+      _initialized = true;
+      notifyListeners();
+      await refreshAll();
+    } finally {
+      _initializeFuture = null;
     }
-    _initialized = true;
-    notifyListeners();
-    await refreshAll();
   }
 
   Future<LocalComicFolderEntry> addFolder(String path) async {
@@ -3008,6 +3137,7 @@ class LocalLibraryController extends ChangeNotifier {
 
   Future<void> removeFolder(String folderId) async {
     await initialize();
+    _refreshCoordinator.invalidate(folderId);
     _folders = _folders.where((folder) => folder.id != folderId).toList();
     _comicsByFolderId.remove(folderId);
     _errorsByFolderId.remove(folderId);
@@ -3018,7 +3148,8 @@ class LocalLibraryController extends ChangeNotifier {
 
   Future<void> refreshAll() async {
     await initialize();
-    for (final folder in _folders) {
+    for (final folder in List<LocalComicFolderEntry>.of(_folders)) {
+      if (folderById(folder.id) == null) continue;
       await refreshFolder(folder.id);
     }
   }
@@ -3030,19 +3161,34 @@ class LocalLibraryController extends ChangeNotifier {
       return;
     }
 
+    final token = _refreshCoordinator.begin(folderId);
     _loadingFolderIds.add(folderId);
     _errorsByFolderId.remove(folderId);
     notifyListeners();
 
     try {
       final comics = await _scanFolder(folder);
-      _comicsByFolderId[folderId] = comics;
-    } catch (error) {
+      if (!_refreshCoordinator.isCurrent(folderId, token) ||
+          folderById(folderId) == null) {
+        return;
+      }
+      _comicsByFolderId[folderId] =
+          List<LocalLibraryComic>.unmodifiable(comics);
+    } catch (_) {
+      if (!_refreshCoordinator.isCurrent(folderId, token) ||
+          folderById(folderId) == null) {
+        return;
+      }
       _comicsByFolderId[folderId] = const <LocalLibraryComic>[];
-      _errorsByFolderId[folderId] = error.toString();
+      _errorsByFolderId[folderId] = Directory(folder.path).existsSync()
+          ? "无法读取所选文件夹，请检查访问权限。"
+          : "所选文件夹不存在或已被移动。";
     } finally {
-      _loadingFolderIds.remove(folderId);
-      notifyListeners();
+      if (_refreshCoordinator.isCurrent(folderId, token) &&
+          folderById(folderId) != null) {
+        _loadingFolderIds.remove(folderId);
+        notifyListeners();
+      }
     }
   }
 
@@ -3050,7 +3196,9 @@ class LocalLibraryController extends ChangeNotifier {
     await initialize();
     await LocalComicMetadataStore.instance.ensureLoaded();
     if (isSupportedLocalArchivePath(comicPath) && File(comicPath).existsSync()) {
-      return _scanComicArchive(File(comicPath), folderId: "");
+      final scan = await scanLocalGalleryArchive(comicPath);
+      if (scan == null) return null;
+      return _buildArchiveComic(scan, folderId: "");
     }
     final directory = Directory(comicPath);
     if (!await directory.exists()) {
@@ -3067,11 +3215,9 @@ class LocalLibraryController extends ChangeNotifier {
       }
     }
 
-    return _scanComicDirectory(
-      directory,
-      folderId: folderId,
-      titleOverride: _basename(directory.path),
-    );
+    final scan = await scanLocalGalleryDirectory(directory.path);
+    if (scan == null) return null;
+    return _buildDirectoryComic(scan, folderId: folderId);
   }
 
   Future<void> _persist() async {
@@ -3092,73 +3238,49 @@ class LocalLibraryController extends ChangeNotifier {
     if (!await directory.exists()) {
       throw StateError("Folder not found: ${folder.path}");
     }
-
-    final childDirectories = <Directory>[];
-    final archiveFiles = <File>[];
-    await for (final entity in directory.list(followLinks: false)) {
-      if (entity is Directory && !_isHiddenName(entity.path)) {
-        childDirectories.add(entity);
-      } else if (entity is File &&
-          !_isHiddenName(entity.path) &&
-          isSupportedLocalArchivePath(entity.path)) {
-        archiveFiles.add(entity);
-      }
+    final override = debugScanFolderOverride;
+    if (override != null) {
+      return override(folder);
     }
-    childDirectories.sort((a, b) => naturalComparePaths(a.path, b.path));
-    archiveFiles.sort((a, b) => naturalComparePaths(a.path, b.path));
 
+    final scanned = await scanLocalGalleryFolder(folder.path);
     final comics = <LocalLibraryComic>[];
-    for (final child in childDirectories) {
-      final comic = await _scanComicDirectory(child, folderId: folder.id);
-      if (comic != null) {
-        comics.add(comic);
+    for (final item in scanned) {
+      try {
+        final comic = item.isArchive
+            ? await _buildArchiveComic(item, folderId: folder.id)
+            : await _buildDirectoryComic(item, folderId: folder.id);
+        if (comic != null) {
+          comics.add(comic);
+        }
+      } catch (_) {
+        // 单个损坏或不可读的条目不应影响同目录其他画廊。
       }
     }
-    for (final arcFile in archiveFiles) {
-      final comic = await _scanComicArchive(arcFile, folderId: folder.id);
-      if (comic != null) {
-        comics.add(comic);
-      }
-    }
-
-    if (comics.isEmpty) {
-      final selfComic = await _scanComicDirectory(
-        directory,
-        folderId: folder.id,
-        titleOverride: folder.name,
-      );
-      if (selfComic != null) {
-        comics.add(selfComic);
-      }
-    }
-
     comics.sort((a, b) {
-      final timeCompare = b.modifiedAt.compareTo(a.modifiedAt);
-      if (timeCompare != 0) {
-        return timeCompare;
-      }
-      return a.title.compareTo(b.title);
+      final byDate = b.modifiedAt.compareTo(a.modifiedAt);
+      return byDate != 0 ? byDate : naturalComparePaths(a.title, b.title);
     });
     return comics;
   }
 
   /// 免解压扫描单个 `.cbz` / `.zip` 漫画压缩包，只抽首图缓存封面并解析本地元数据。
-  Future<LocalLibraryComic?> _scanComicArchive(
-    File archiveFile, {
+  Future<LocalLibraryComic?> _buildArchiveComic(
+    LocalGalleryComicScan scan, {
     required String folderId,
   }) async {
-    final archivePath = archiveFile.path;
-    final probed = await Isolate.run(() => probeLocalComicArchiveSync(archivePath));
+    final probed = scan.probedArchive;
     if (probed == null) return null;
+    final archivePath = scan.path;
 
     final coverCachePath = LocalComicMetadataStore.buildArchiveCachePath(
       bucket: 'local_archive_covers',
-      archivePath: archiveFile.path,
+      archivePath: archivePath,
       entryName: probed.coverEntryName,
     );
     try {
       await extractSingleArchiveEntry(
-        archivePath: archiveFile.path,
+        archivePath: archivePath,
         entryName: probed.coverEntryName,
         destinationFilePath: coverCachePath,
       );
@@ -3166,7 +3288,7 @@ class LocalLibraryController extends ChangeNotifier {
       return null;
     }
 
-    var meta = LocalComicMetadataStore.instance.getSync(archiveFile.path);
+    var meta = LocalComicMetadataStore.instance.getSync(archivePath);
     if (meta == null && (probed.comicInfo != null || probed.ehViewerHint != null)) {
       meta = LocalComicMetadata(
         title: stripLeadingNumericId(
@@ -3179,138 +3301,75 @@ class LocalLibraryController extends ChangeNotifier {
         tags: probed.comicInfo?.tags ?? const [],
         sourceUrl: probed.comicInfo?.web ?? '',
       );
-      unawaited(
-        LocalComicSourceEnricher.tryAutoEnrich(
-          comicPath: archiveFile.path,
-          rawTitle: probed.displayTitle,
-          comicInfo: probed.comicInfo,
-          ehViewerHint: probed.ehViewerHint,
-        ).then((enriched) {
-          if (enriched != null && enriched.hasRichDetails) {
-            notifyListeners();
-          }
-        }),
+      _scheduleAutoEnrich(
+        comicPath: archivePath,
+        rawTitle: probed.displayTitle,
+        comicInfo: probed.comicInfo,
+        ehViewerHint: probed.ehViewerHint,
       );
     } else if (meta == null) {
       final hint = detectComicSourceFromHints(
-        fileNameOrTitle: p.basename(archiveFile.path),
+        fileNameOrTitle: p.basename(archivePath),
       );
       if (hint != null) {
-        unawaited(
-          LocalComicSourceEnricher.tryAutoEnrich(
-            comicPath: archiveFile.path,
-            rawTitle: probed.displayTitle,
-          ).then((enriched) {
-            if (enriched != null && enriched.hasRichDetails) {
-              notifyListeners();
-            }
-          }),
+        _scheduleAutoEnrich(
+          comicPath: archivePath,
+          rawTitle: probed.displayTitle,
         );
       }
     }
 
-    final stat = await archiveFile.stat();
     return LocalLibraryComic(
       folderId: folderId,
       title: resolveLocalDisplayTitle(probed.displayTitle, meta),
-      path: archiveFile.path,
+      path: archivePath,
       coverPath: coverCachePath,
-      modifiedAt: stat.modified,
+      modifiedAt: scan.modifiedAt,
       isArchive: true,
       metadata: meta,
       chapters: [
-        for (final ch in probed.chapters)
+        for (final ch in scan.chapters)
           LocalLibraryChapter(
             id: ch.id,
             title: ch.title,
-            path: archiveFile.path,
-            pageCount: ch.entryNames.length,
-            archiveEntryNames: ch.entryNames,
+            path: archivePath,
+            pageCount: ch.pageCount,
+            archiveEntryNames: ch.archiveEntryNames,
           ),
       ],
     );
   }
 
-  Future<LocalLibraryComic?> _scanComicDirectory(
-    Directory directory, {
+  Future<LocalLibraryComic?> _buildDirectoryComic(
+    LocalGalleryComicScan scan, {
     required String folderId,
-    String? titleOverride,
   }) async {
-    if (!await directory.exists()) {
-      return null;
-    }
-
-    final rootImages = <File>[];
-    final childDirectories = <Directory>[];
-
-    await for (final entity in directory.list(followLinks: false)) {
-      if (entity is File && _isImageFile(entity.path)) {
-        rootImages.add(entity);
-      } else if (entity is Directory && !_isHiddenName(entity.path)) {
-        childDirectories.add(entity);
-      }
-    }
-
-    rootImages.sort((a, b) => naturalComparePaths(a.path, b.path));
-    childDirectories.sort((a, b) => naturalComparePaths(a.path, b.path));
-
-    final chapters = <LocalLibraryChapter>[];
-    for (final child in childDirectories) {
-      final images = await _listImageFiles(child);
-      if (images.isEmpty) {
-        continue;
-      }
-      chapters.add(
-        LocalLibraryChapter(
-          id: _basename(child.path),
-          title: _basename(child.path),
-          path: child.path,
-          pageCount: images.length,
-        ),
-      );
-    }
-
-    if (chapters.isEmpty && rootImages.isEmpty) {
-      return null;
-    }
-
-    if (chapters.isEmpty) {
-      chapters.add(
-        LocalLibraryChapter(
-          id: "main",
-          title: "Main",
-          path: directory.path,
-          pageCount: rootImages.length,
-        ),
-      );
-    }
-
-    final coverPath = await _resolveCoverPath(directory, rootImages, chapters);
+    final directoryPath = scan.path;
+    final coverPath = scan.coverImagePath;
     if (coverPath == null) {
       return null;
     }
 
-    final stat = await directory.stat();
     await LocalComicMetadataStore.instance.ensureLoaded();
-    var meta = LocalComicMetadataStore.instance.getSync(directory.path);
+    var meta = LocalComicMetadataStore.instance.getSync(directoryPath);
 
     // 扫描目录内的 ComicInfo.xml 与 .ehviewer（兼容新版 CBOR 二进制）
     ComicInfoMetadata? xmlInfo;
     ({String gid, String token})? ehHint;
-    final xmlFile = File(p.join(directory.path, 'ComicInfo.xml'));
+    final xmlFile = File(p.join(directoryPath, 'ComicInfo.xml'));
     if (xmlFile.existsSync()) {
       try {
         xmlInfo = ComicInfoMetadata.parseXmlString(xmlFile.readAsStringSync());
       } catch (_) {}
     }
-    final ehFile = File(p.join(directory.path, '.ehviewer'));
+    final ehFile = File(p.join(directoryPath, '.ehviewer'));
     if (ehFile.existsSync()) {
       try {
         ehHint = parseEhViewerInfoBytes(ehFile.readAsBytesSync());
       } catch (_) {}
     }
 
-    final rawDirName = _basename(directory.path);
+    final rawDirName = _basename(directoryPath);
     final cleanDirTitle = stripLeadingNumericId(rawDirName);
 
     if (meta == null && (xmlInfo != null || ehHint != null)) {
@@ -3336,83 +3395,59 @@ class LocalLibraryController extends ChangeNotifier {
         );
       }
       // 后台自动尝试联网补全，拉到完整作者/标签后主动通知刷新列表
-      unawaited(
-        LocalComicSourceEnricher.tryAutoEnrich(
-          comicPath: directory.path,
-          rawTitle: cleanDirTitle,
-          comicInfo: xmlInfo,
-          ehViewerHint: ehHint,
-        ).then((enriched) {
-          if (enriched != null && enriched.hasRichDetails) {
-            notifyListeners();
-          }
-        }),
+      _scheduleAutoEnrich(
+        comicPath: directoryPath,
+        rawTitle: cleanDirTitle,
+        comicInfo: xmlInfo,
+        ehViewerHint: ehHint,
       );
     }
 
     final resolvedTitle = (meta != null && meta.title.isNotEmpty)
         ? stripLeadingNumericId(meta.title)
-        : (titleOverride != null && titleOverride.trim().isNotEmpty
-            ? stripLeadingNumericId(titleOverride)
-            : cleanDirTitle);
+        : cleanDirTitle;
 
     return LocalLibraryComic(
       folderId: folderId,
       title: resolvedTitle,
-      path: directory.path,
+      path: directoryPath,
       coverPath: coverPath,
-      modifiedAt: stat.modified,
+      modifiedAt: scan.modifiedAt,
       metadata: meta,
-      chapters: chapters,
+      chapters: [
+        for (final chapter in scan.chapters)
+          LocalLibraryChapter(
+            id: chapter.id,
+            title: chapter.title,
+            path: chapter.path,
+            pageCount: chapter.pageCount,
+          ),
+      ],
     );
   }
 
-  Future<String?> _resolveCoverPath(
-    Directory directory,
-    List<File> rootImages,
-    List<LocalLibraryChapter> chapters,
-  ) async {
-    for (final file in rootImages) {
-      final name = _basenameWithoutExtension(file.path).toLowerCase();
-      if (name == "cover") {
-        return file.path;
-      }
-    }
-    if (rootImages.isNotEmpty) {
-      return rootImages.first.path;
-    }
-    if (chapters.isEmpty) {
-      return null;
-    }
-    final firstChapter = Directory(chapters.first.path);
-    final images = await _listImageFiles(firstChapter);
-    if (images.isEmpty) {
-      return null;
-    }
-    return images.first.path;
-  }
-
-  Future<List<File>> _listImageFiles(Directory directory) async {
-    if (!await directory.exists()) {
-      return const <File>[];
-    }
-
-    final images = <File>[];
-    await for (final entity in directory.list(followLinks: false)) {
-      if (entity is File && _isImageFile(entity.path)) {
-        images.add(entity);
-      }
-    }
-    images.sort((a, b) => naturalComparePaths(a.path, b.path));
-    return images;
-  }
-
-  bool _isImageFile(String path) {
-    return _imageExtensions.contains(_extension(path).toLowerCase());
-  }
-
-  bool _isHiddenName(String path) {
-    return _basename(path).startsWith(".");
+  /// 同一路径只保留一条后台自动补全任务，避免大书库反复刷新时重复触发网络请求；
+  /// 完成后仅在仍挂载于书库中的路径上通知界面刷新。
+  void _scheduleAutoEnrich({
+    required String comicPath,
+    required String rawTitle,
+    ComicInfoMetadata? comicInfo,
+    ({String gid, String token})? ehViewerHint,
+  }) {
+    final key = comicPath.trim().toLowerCase();
+    if (!_autoEnrichInFlight.add(key)) return;
+    unawaited(
+      LocalComicSourceEnricher.tryAutoEnrich(
+        comicPath: comicPath,
+        rawTitle: rawTitle,
+        comicInfo: comicInfo,
+        ehViewerHint: ehViewerHint,
+      ).then((enriched) {
+        if (enriched != null && enriched.hasRichDetails) {
+          notifyListeners();
+        }
+      }).whenComplete(() => _autoEnrichInFlight.remove(key)),
+    );
   }
 
   String _displayNameForPath(String path) {
@@ -3478,74 +3513,6 @@ String _basenameWithoutExtension(String path) {
     return base;
   }
   return base.substring(0, index);
-}
-
-String _extension(String path) {
-  final base = _basename(path);
-  final index = base.lastIndexOf(".");
-  if (index < 0) {
-    return "";
-  }
-  return base.substring(index);
-}
-
-bool _isImageFile(String path) {
-  const imageExtensions = <String>{
-    ".jpg",
-    ".jpeg",
-    ".png",
-    ".webp",
-    ".gif",
-    ".bmp",
-    ".jpe",
-    ".avif",
-  };
-  return imageExtensions.contains(_extension(path).toLowerCase());
-}
-
-int naturalComparePaths(String a, String b) {
-  final aa = a.toLowerCase();
-  final bb = b.toLowerCase();
-  var ia = 0;
-  var ib = 0;
-
-  while (ia < aa.length && ib < bb.length) {
-    final ca = aa.codeUnitAt(ia);
-    final cb = bb.codeUnitAt(ib);
-    final isDigitA = ca >= 48 && ca <= 57;
-    final isDigitB = cb >= 48 && cb <= 57;
-
-    if (isDigitA && isDigitB) {
-      var enda = ia;
-      var endb = ib;
-      while (enda < aa.length) {
-        final code = aa.codeUnitAt(enda);
-        if (code < 48 || code > 57) break;
-        enda++;
-      }
-      while (endb < bb.length) {
-        final code = bb.codeUnitAt(endb);
-        if (code < 48 || code > 57) break;
-        endb++;
-      }
-      final na = int.tryParse(aa.substring(ia, enda)) ?? 0;
-      final nb = int.tryParse(bb.substring(ib, endb)) ?? 0;
-      if (na != nb) {
-        return na.compareTo(nb);
-      }
-      ia = enda;
-      ib = endb;
-      continue;
-    }
-
-    if (ca != cb) {
-      return ca.compareTo(cb);
-    }
-    ia++;
-    ib++;
-  }
-
-  return aa.length.compareTo(bb.length);
 }
 
 Future<void> _persistString(String key, String value) async {

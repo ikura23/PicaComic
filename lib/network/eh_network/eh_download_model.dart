@@ -66,7 +66,9 @@ class DownloadedGallery extends DownloadedItem{
 
   List<String> _getTags(){
     var res = <String>[];
-    gallery.tags.forEach((key, value) => value.forEach((element) => res.add(element)));
+    for (final tags in gallery.tags.values) {
+      res.addAll(tags);
+    }
     return res;
   }
 

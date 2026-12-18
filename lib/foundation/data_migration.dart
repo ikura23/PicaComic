@@ -106,18 +106,6 @@ class MigrationRollbackSnapshot {
   final Directory snapshotDir;
   final Directory dataDir;
 
-  /// 本次导入新移入的外部路径（仅撤销这些新增项，绝不删除用户原有下载文件）。
-  final List<String> _recordedNewPaths = [];
-
-  /// 记录本次导入新移入的外部下载/附加目录路径，失败回滚时仅删除这些新增路径。
-  void recordNewPaths(Iterable<String> paths) {
-    for (final path in paths) {
-      if (path.isNotEmpty && !_recordedNewPaths.contains(path)) {
-        _recordedNewPaths.add(path);
-      }
-    }
-  }
-
   static const _trackedFiles = [
     'local_favorite.db',
     'local_favorite_temp.db',
@@ -133,6 +121,7 @@ class MigrationRollbackSnapshot {
     'animated_loop.txt',
     'comic_specific_settings.json',
     'download.db',
+    'searchHistory.txt',
     'local_comic_folders.json',
     'local_add_comic_ui.json',
     'localFavorite',
@@ -149,28 +138,39 @@ class MigrationRollbackSnapshot {
   static MigrationRollbackSnapshot create(String dataPath) {
     final dataDir = Directory(dataPath);
     final snapshotDir = dataDir.createTempSync('migration_rollback_');
-
-    for (final fileName in _trackedFiles) {
-      final src = File(p.join(dataPath, fileName));
-      if (src.existsSync()) {
-        src.copySync(p.join(snapshotDir.path, fileName));
-      }
-      for (final suffix in const ['-wal', '-shm']) {
-        final sidecar = File(p.join(dataPath, '$fileName$suffix'));
-        if (sidecar.existsSync()) {
-          sidecar.copySync(p.join(snapshotDir.path, '$fileName$suffix'));
+    try {
+      for (final fileName in _trackedFiles) {
+        final src = File(p.join(dataPath, fileName));
+        if (src.existsSync()) {
+          src.copySync(p.join(snapshotDir.path, fileName));
+        }
+        for (final suffix in const ['-wal', '-shm', '-journal']) {
+          final sidecar = File(p.join(dataPath, '$fileName$suffix'));
+          if (sidecar.existsSync()) {
+            sidecar.copySync(p.join(snapshotDir.path, '$fileName$suffix'));
+          }
         }
       }
-    }
 
-    for (final dirName in _trackedDirs) {
-      final srcDir = Directory(p.join(dataPath, dirName));
-      if (srcDir.existsSync()) {
-        _copyDirectorySync(srcDir, Directory(p.join(snapshotDir.path, dirName)));
+      for (final dirName in _trackedDirs) {
+        final srcDir = Directory(p.join(dataPath, dirName));
+        if (srcDir.existsSync()) {
+          _copyDirectorySync(
+            srcDir,
+            Directory(p.join(snapshotDir.path, dirName)),
+          );
+        }
       }
-    }
 
-    return MigrationRollbackSnapshot._(snapshotDir, dataDir);
+      return MigrationRollbackSnapshot._(snapshotDir, dataDir);
+    } catch (_) {
+      // A partially created snapshot must not be left behind or reported as
+      // a usable rollback point.
+      try {
+        snapshotDir.deleteSync(recursive: true);
+      } catch (_) {}
+      rethrow;
+    }
   }
   /// 将快照中的所有文件和目录恢复回正式数据目录。
   void restore() {
@@ -191,7 +191,7 @@ class MigrationRollbackSnapshot {
       } else if (File(targetPath).existsSync()) {
         File(targetPath).deleteSync();
       }
-      for (final suffix in const ['-wal', '-shm']) {
+      for (final suffix in const ['-wal', '-shm', '-journal']) {
         final snapSidecar = File(p.join(snapshotDir.path, '$fileName$suffix'));
         if (snapSidecar.existsSync()) {
           snapSidecar.copySync('$targetPath$suffix');
@@ -211,22 +211,9 @@ class MigrationRollbackSnapshot {
       }
     }
 
-    // 撤销本次导入新移入的外部路径（仅删除新增项，不动用户原有文件）
-    for (final newPath in _recordedNewPaths) {
-      try {
-        final type = FileSystemEntity.typeSync(newPath);
-        if (type == FileSystemEntityType.directory) {
-          Directory(newPath).deleteSync(recursive: true);
-        } else if (type == FileSystemEntityType.file) {
-          File(newPath).deleteSync();
-        }
-      } catch (_) {
-        // 单个新增路径清理失败不阻断其余回滚
-      }
-    }
   }
 
-  /// 清理临时回滚快照目录。
+  /// 清理本次快照。
   void dispose() {
     if (snapshotDir.existsSync()) {
       try {
@@ -236,9 +223,10 @@ class MigrationRollbackSnapshot {
   }
 }
 
-/// 清理指定 SQLite 数据库旁边的 `-wal` 与 `-shm` 副文件，避免替换 `.db` 后因旧 WAL 残留导致库损坏。
+/// 清理指定 SQLite 数据库旁边的 `-wal`、`-shm` 与 `-journal` 副文件，
+/// 避免替换 `.db` 后旧 WAL 或热回滚日志作用于新库导致损坏。
 void cleanupSqliteSidecars(String dbPath) {
-  for (final suffix in const ['-wal', '-shm']) {
+  for (final suffix in const ['-wal', '-shm', '-journal']) {
     final sidecar = File('$dbPath$suffix');
     if (sidecar.existsSync()) {
       try {
@@ -264,15 +252,151 @@ void checkpointSqliteFileSync(String dbPath) {
   }
 }
 
+/// Keep overwritten pages on the same volume until the whole import succeeds.
+/// Record individual files, including those in existing chapters. Directory
+/// differences alone cannot distinguish newly downloaded pages from imports.
+class DownloadImport {
+  DownloadImport(this.library);
+
+  final Directory library;
+  Directory? _saved;
+  final _changes = <(File, File?)>[];
+  final _created = <Directory>[];
+
+  Future<void> apply(Directory extracted) async {
+    if (!await extracted.exists()) return;
+    await library.create(recursive: true);
+    _saved = await library.createTemp('.restore-');
+    await _merge(extracted, library);
+  }
+
+  Future<void> _setAside(File target) async {
+    final type = await FileSystemEntity.type(target.path, followLinks: false);
+    if (type == FileSystemEntityType.notFound) {
+      _changes.add((target, null));
+      return;
+    }
+    if (type != FileSystemEntityType.file) {
+      throw const FileSystemException('书库中的同名项目不是文件');
+    }
+    final relative = p.relative(target.path, from: library.path);
+    final saved = File(p.join(_saved!.path, relative));
+    await saved.parent.create(recursive: true);
+    await target.rename(saved.path);
+    _changes.add((target, saved));
+  }
+
+  Future<void> _merge(Directory input, Directory output) async {
+    await for (final entry in input.list(followLinks: false)) {
+      final name = p.basename(entry.path);
+      final path = p.join(output.path, name);
+      if (entry is Directory) {
+        final next = Directory(path);
+        final existingType = await FileSystemEntity.type(
+          path,
+          followLinks: false,
+        );
+        if (existingType == FileSystemEntityType.link) {
+          throw FileSystemException('书库中的同名项目是链接，已停止导入', path);
+        }
+        if (existingType == FileSystemEntityType.file) {
+          throw FileSystemException('书库中的同名项目不是文件夹', path);
+        }
+        if (existingType == FileSystemEntityType.notFound) {
+          await next.create();
+          _created.add(next);
+        }
+        await _merge(entry, next);
+      } else if (entry is File) {
+        if (name == 'download.db' && output.path == library.path) {
+          for (final suffix in ['-wal', '-shm', '-journal']) {
+            await _setAside(File('$path$suffix'));
+          }
+        }
+        if (name == 'download.db-wal' ||
+            name == 'download.db-shm' ||
+            name == 'download.db-journal') {
+          continue;
+        }
+        await _setAside(File(path));
+        try {
+          await entry.rename(path);
+        } on FileSystemException {
+          await entry.copy(path);
+        }
+      }
+    }
+  }
+
+  Future<void> rollback() async {
+    Object? failed;
+    for (final (target, saved) in _changes.reversed) {
+      try {
+        if (saved != null) {
+          if (!await saved.exists()) {
+            throw FileSystemException('旧文件暂存缺失', saved.path);
+          }
+          try {
+            await saved.rename(target.path);
+          } on FileSystemException {
+            // On Windows a rename over an existing replacement file can fail;
+            // remove the imported file only then and keep the saved copy until
+            // the original is safely restored.
+            if (await target.exists()) {
+              await target.delete();
+            }
+            try {
+              await saved.rename(target.path);
+            } on FileSystemException {
+              await saved.copy(target.path);
+              await saved.delete();
+            }
+          }
+        } else if (await target.exists()) {
+          await target.delete();
+        }
+      } on FileSystemException catch (error) {
+        failed ??= error;
+      }
+    }
+    for (final dir in _created.reversed) {
+      try {
+        await dir.delete();
+      } on FileSystemException {
+        // Leave folders with newly created, unrelated files alone.
+      }
+    }
+    if (failed != null) throw failed;
+    _changes.clear();
+    _created.clear();
+  }
+
+  Future<void> dispose() async {
+    final saved = _saved;
+    if (saved != null && await saved.exists()) {
+      await saved.delete(recursive: true);
+    }
+    _saved = null;
+  }
+}
+
 /// 跨分区安全移动目录内容：优先 `rename`，遇到跨挂载点（EXDEV）等错误自动降级为 `copy + delete`。
 Future<void> safeMoveDirectory(Directory source, Directory destination) async {
   final absSource = source.absolute;
   final absDest = destination.absolute;
+  final from = p.normalize(absSource.path);
+  final to = p.normalize(absDest.path);
+  if (p.equals(from, to) || p.isWithin(from, to) || p.isWithin(to, from)) {
+    throw const FileSystemException('新旧目录不能相同或互相包含');
+  }
   if (!absDest.existsSync()) {
     absDest.createSync(recursive: true);
   }
 
-  for (final entity in absSource.listSync()) {
+  for (final entity in absSource.listSync(followLinks: false)) {
+    if (entity is Link) {
+      throw FileSystemException('目录包含无法搬移的链接，已保留原文件', entity.path);
+    }
     final baseName = p.basename(entity.path);
     final targetPath = p.join(absDest.path, baseName);
     if (entity is File) {

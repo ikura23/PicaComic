@@ -8,8 +8,8 @@ import 'package:zip_flutter/zip_flutter.dart' as zip_flutter;
 import '../foundation/platform_utils.dart';
 
 abstract class ZipArchiveWriter {
-  void addFile(String archivePath, String sourcePath);
-  void close();
+  Future<void> addFile(String archivePath, String sourcePath);
+  Future<void> close();
 }
 
 /// Flatten a script archive into numbered pages for the existing local reader.
@@ -75,15 +75,20 @@ ZipArchiveWriter createPortableZipWriter(
   if (portable || PlatformUtils.isOhos) {
     return _ArchiveZipWriter(outputPath);
   }
-  return _ZipFlutterWriter(outputPath);
-}
-
-ZipArchiveWriter createZipWriter(String outputPath) {
-  if (PlatformUtils.isOhos) {
+  try {
+    return _ZipFlutterWriter(outputPath);
+  } on ArgumentError catch (e) {
+    // Flutter tests and some desktop installs lack the native ZIP plugin.
+    if (!_missingNativeLibrary(e)) rethrow;
     return _ArchiveZipWriter(outputPath);
   }
-  return _ZipFlutterWriter(outputPath);
 }
+
+bool _missingNativeLibrary(ArgumentError error) =>
+    error.toString().contains('Failed to load dynamic library');
+
+ZipArchiveWriter createZipWriter(String outputPath) =>
+    createPortableZipWriter(outputPath);
 
 Future<void> extractPortableZipFile(
   String zipFilePath,
@@ -96,8 +101,14 @@ Future<void> extractPortableZipFile(
     Directory(root).createSync(recursive: true);
     for (final file in entries) {
       final name = file.name.replaceAll('\\', '/');
+      if (name.isEmpty || name == '.' || name == './') continue;
       final outPath = p.normalize(p.join(root, name));
-      if (file.isSymbolicLink || !p.isWithin(root, outPath)) {
+      if (file.isSymbolicLink ||
+          name.contains('\u0000') ||
+          name.startsWith('/') ||
+          RegExp(r'^[A-Za-z]:').hasMatch(name) ||
+          name.split('/').contains('..') ||
+          !p.isWithin(root, outPath)) {
         throw const FormatException('备份文件路径无效');
       }
       if (file.isFile) {
@@ -125,7 +136,13 @@ Future<void> extractZipFile(String zipFilePath, String destinationDir) async {
     return;
   }
   Directory(destinationDir).createSync(recursive: true);
-  final zip = zip_flutter.ZipFile.openRead(zipFilePath);
+  final zip_flutter.ZipFile zip;
+  try {
+    zip = zip_flutter.ZipFile.openRead(zipFilePath);
+  } on ArgumentError catch (e) {
+    if (!_missingNativeLibrary(e)) rethrow;
+    return extractPortableZipFile(zipFilePath, destinationDir);
+  }
   try {
     final root = p.normalize(Directory(destinationDir).absolute.path);
     for (var i = 0; i < zip.entriesCount; i++) {
@@ -138,6 +155,7 @@ Future<void> extractZipFile(String zipFilePath, String destinationDir) async {
       if (entry.isDir) {
         Directory(target).createSync(recursive: true);
       } else {
+        File(target).parent.createSync(recursive: true);
         entry.writeToFile(target);
       }
     }
@@ -153,7 +171,7 @@ class _ZipFlutterWriter implements ZipArchiveWriter {
       : _zipFile = zip_flutter.ZipFile.open(outputPath);
 
   @override
-  void addFile(String archivePath, String sourcePath) {
+  Future<void> addFile(String archivePath, String sourcePath) async {
     final needsAsciiPath = Platform.isWindows &&
         sourcePath.codeUnits.any((codeUnit) => codeUnit > 0x7f);
     if (!needsAsciiPath) {
@@ -174,7 +192,7 @@ class _ZipFlutterWriter implements ZipArchiveWriter {
   }
 
   @override
-  void close() {
+  Future<void> close() async {
     _zipFile.close();
   }
 }
@@ -187,17 +205,15 @@ class _ArchiveZipWriter implements ZipArchiveWriter {
   }
 
   @override
-  void addFile(String archivePath, String sourcePath) {
+  Future<void> addFile(String archivePath, String sourcePath) async {
     final file = File(sourcePath);
     if (!file.existsSync()) {
       throw FileSystemException("File not found", sourcePath);
     }
     // archive 3.6.1 的 GZIP 会将整个文件读入内存，STORE 始终分块写入。
-    _encoder.addFile(file, archivePath, archive.ZipFileEncoder.STORE);
+    await _encoder.addFile(file, archivePath, archive.ZipFileEncoder.STORE);
   }
 
   @override
-  void close() {
-    _encoder.close();
-  }
+  Future<void> close() => _encoder.close();
 }
