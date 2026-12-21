@@ -771,9 +771,16 @@ class _CommentsPageState extends State<_CommentsPage> {
   var controller = TextEditingController();
   bool sending = false;
 
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
   void firstLoad() async {
     var res = await widget.source.commentsLoader!(
         widget.data.comicId, widget.data.subId, 1, widget.replyId);
+    if (!mounted) return;
     if (res.error) {
       setState(() {
         _error = res.errorMessage;
@@ -791,6 +798,7 @@ class _CommentsPageState extends State<_CommentsPage> {
   void loadMore() async {
     var res = await widget.source.commentsLoader!(
         widget.data.comicId, widget.data.subId, _page + 1, widget.replyId);
+    if (!mounted) return;
     if (res.error) {
       showToast(message: res.errorMessage ?? "Unknown Error");
     } else {
@@ -959,6 +967,7 @@ class _CommentsPageState extends State<_CommentsPage> {
                               widget.data.subId,
                               controller.text,
                               widget.replyId);
+                          if (!mounted) return;
                           if (!b.error) {
                             controller.text = "";
                             setState(() {
@@ -3038,9 +3047,11 @@ class FavoriteComicWidget extends StatefulWidget {
   State<FavoriteComicWidget> createState() => _FavoriteComicWidgetState();
 }
 
-class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
+class _FavoriteComicWidgetState extends State<FavoriteComicWidget>
+    with SingleTickerProviderStateMixin {
   late List<String> selected;
   late int page = 0;
+  late final TabController _tabController;
 
   /// network folders
   late Map<String, String> folders;
@@ -3048,22 +3059,82 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
   /// network folders that have been added to favorite
   var favoritedFolders = <String>[];
   bool loadedData = false;
+  bool _loadingFolders = false;
   List<String> addedFolders = [];
   bool isAdding = false;
 
+  void _syncTabSelection(int nextIndex) {
+    final targetPage = widget.havePlatformFavorite ? nextIndex : 1;
+    if (targetPage == page) return;
+    setState(() {
+      selected.clear();
+      if (targetPage == 0 && widget.initialFolder != null) {
+        selected.add(widget.initialFolder!);
+      }
+      page = targetPage;
+    });
+  }
+
+  void _ensurePlatformFoldersLoaded() {
+    if (!widget.havePlatformFavorite ||
+        !widget.needLoadFolderData ||
+        loadedData ||
+        _loadingFolders ||
+        widget.foldersLoader == null) {
+      return;
+    }
+    _loadingFolders = true;
+    widget.foldersLoader!.call().then((res) {
+      _loadingFolders = false;
+      if (!mounted) return;
+      if (res.error) {
+        showToast(message: res.errorMessage ?? "Error");
+      } else {
+        setState(() {
+          loadedData = true;
+          folders = res.data;
+          favoritedFolders = res.subData ?? [];
+        });
+      }
+    }).catchError((Object e) {
+      _loadingFolders = false;
+      if (!mounted) return;
+      showToast(message: e.toString());
+    });
+  }
+
   @override
   void initState() {
+    super.initState();
     LocalFavoritesManager()
         .find(widget.localFavoriteItem.target, widget.localFavoriteItem.type)
         .then((folder) {
-      Future.microtask(() => setState(() => addedFolders = folder));
+      if (!mounted) return;
+      Future.microtask(() {
+        if (!mounted) return;
+        setState(() => addedFolders = folder);
+      });
     });
     selected = widget.initialFolder != null ? [widget.initialFolder!] : [];
     if (!widget.havePlatformFavorite) {
       page = 1;
     }
     folders = widget.folders;
-    super.initState();
+    _tabController = TabController(
+      length: widget.havePlatformFavorite ? 2 : 1,
+      vsync: this,
+    );
+    _tabController.addListener(() {
+      if (_tabController.indexIsChanging) return;
+      _syncTabSelection(_tabController.index);
+    });
+    _ensurePlatformFoldersLoaded();
+  }
+
+  @override
+  void dispose() {
+    _tabController.dispose();
+    super.dispose();
   }
 
   @override
@@ -3190,10 +3261,12 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
             }
             showToast(message: "添加收藏成功".tl);
           } else {
-            setState(() {
-              isAdding = false;
-            });
-            showToast(message: res.errorMessage!);
+            if (mounted) {
+              setState(() {
+                isAdding = false;
+              });
+            }
+            showToast(message: res.errorMessage ?? "Error");
           }
         }
       },
@@ -3229,10 +3302,12 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
                 context.pop();
               }
             } else {
-              setState(() {
-                isAdding = false;
-              });
-              showToast(message: res.errorMessage!);
+              if (mounted) {
+                setState(() {
+                  isAdding = false;
+                });
+              }
+              showToast(message: res.errorMessage ?? "Error");
             }
           },
           child: Text("取消收藏".tl),
@@ -3265,17 +3340,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
     } else if (widget.havePlatformFavorite &&
         widget.needLoadFolderData &&
         !loadedData) {
-      widget.foldersLoader!.call().then((res) {
-        if (res.error) {
-          showToast(message: res.errorMessage ?? "Error");
-        } else {
-          setState(() {
-            loadedData = true;
-            folders = res.data;
-            favoritedFolders = res.subData ?? [];
-          });
-        }
-      });
+      _ensurePlatformFoldersLoaded();
       platform = const Center(
         child: CircularProgressIndicator(),
       );
@@ -3291,7 +3356,7 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
               context.pop();
             }
           } else {
-            showToast(message: res.errorMessage!);
+            showToast(message: res.errorMessage ?? "Error");
           }
         },
         child: Text("取消收藏".tl),
@@ -3322,7 +3387,9 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
           onPressed: () => showDialog(
                   context: App.globalContext!,
                   builder: (_) => const CreateFolderDialog())
-              .then((value) => setState(() {})),
+              .then((value) {
+            if (mounted) setState(() {});
+          }),
         ),
       ),
     ));
@@ -3332,52 +3399,41 @@ class _FavoriteComicWidgetState extends State<FavoriteComicWidget> {
       ),
     );
 
-    return DefaultTabController(
-        length: widget.havePlatformFavorite ? 2 : 1,
-        child: Column(
-          children: [
-            TabBar(
-              onTap: (i) {
-                setState(() {
-                  selected.clear();
-                  if (i == 0 && widget.initialFolder != null) {
-                    selected.add(widget.initialFolder!);
-                  }
-                  page = i;
-                  if (!widget.havePlatformFavorite) {
-                    page = 1;
-                  }
-                });
-              },
-              tabs: [
-                if (widget.havePlatformFavorite)
-                  Tab(
-                    text: "网络".tl,
-                  ),
-                Tab(
-                  text: "本地".tl,
-                ),
-              ],
-            ),
-            Expanded(
-              child: TabBarView(
-                children: [
-                  if (widget.havePlatformFavorite) platform,
-                  local,
-                ],
+    return Column(
+      children: [
+        TabBar(
+          controller: _tabController,
+          onTap: _syncTabSelection,
+          tabs: [
+            if (widget.havePlatformFavorite)
+              Tab(
+                text: "网络".tl,
               ),
+            Tab(
+              text: "本地".tl,
             ),
-            SizedBox(
-              height: 60,
-              child: Center(
-                child: button,
-              ),
-            ),
-            SizedBox(
-              height: MediaQuery.of(context).padding.bottom,
-            )
           ],
-        ));
+        ),
+        Expanded(
+          child: TabBarView(
+            controller: _tabController,
+            children: [
+              if (widget.havePlatformFavorite) platform,
+              local,
+            ],
+          ),
+        ),
+        SizedBox(
+          height: 60,
+          child: Center(
+            child: button,
+          ),
+        ),
+        SizedBox(
+          height: MediaQuery.of(context).padding.bottom,
+        )
+      ],
+    );
   }
 }
 

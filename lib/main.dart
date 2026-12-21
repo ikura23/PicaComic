@@ -429,9 +429,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
 
   // 获取字体配置（与venera一致，支持自定义字体覆盖）
   (String?, List<String>?) _getFontConfig() {
-    // 检查是否有自定义字体设置
-    if (appdata.settings.length > 95 && isCustomFontName(appdata.settings[95])) {
-      return (appdata.settings[95], null);
+    // 检查是否有自定义字体设置（使用独立槽位 117，不再与 95 阅读器状态栏冲突）
+    final configuredFont =
+        GlobalSettingAccessors.fontFamily.read(appdata.settings);
+    if (isCustomFontName(configuredFont)) {
+      return (configuredFont, null);
     }
 
     String? font;

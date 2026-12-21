@@ -711,7 +711,7 @@ class _PreSearchPageState extends State<PreSearchPage> {
                 controller.text.replaceLast(words[words.length - 1], "");
           }
           if (text.contains(" ")) {
-            if (logic.target == '3' &&
+            if (logic.target == 'hitomi' &&
                 ["male", "female", "language"].contains(type?.name)) {
               text = text.replaceAll(" ", '_');
               text = "${type?.name}:$text";
@@ -719,7 +719,7 @@ class _PreSearchPageState extends State<PreSearchPage> {
               text = "\"$text\"";
             }
           }
-          if (logic.target == '1') {
+          if (logic.target == 'ehentai' || logic.target == 'nhentai') {
             if (type != null) {
               controller.text += "${type.name}:$text ";
             } else {
@@ -941,9 +941,10 @@ class _PreSearchPageState extends State<PreSearchPage> {
               logic.searchPageData.searchOptions ?? <SearchOptions>[];
           for (int i = 0; i < searchOptions.length; i++) {
             final option = searchOptions[i];
+            // 启用统一语言预设栏时，无条件隐藏源自带的重复「语言」选项，防止双语言控件打架。
             if (logic.searchPageData.enableLanguageFilter &&
-                appdata.settings[69] != "0" &&
-                option.label == "语言") {
+                (option.label == "语言" ||
+                    option.label.toLowerCase() == "language")) {
               continue;
             }
             children.add(ListTile(

@@ -204,10 +204,11 @@ class _CategoryComicsPageState extends State<CategoryComicsPage> {
 
   @override
   Widget build(BuildContext context) {
-    // 获取分类列表
-    final source = ComicSource.sources
-        .firstWhere((e) => e.categoryData?.key == widget.categoryKey);
-    // final categories = _getCategories(source);
+    // 复用 initState 缓存的 source，避免漫画源重载瞬间抛 StateError；仅对实际支持分类过滤的源显示入口。
+    final supportsCategoryFilter =
+        (source.key == "picacg" || source.key == "nhentai") &&
+            widget.param != "ca" &&
+            !_hasDynamicOptions;
 
     if (App.isFluent) {
       return fluent.ScaffoldPage(
@@ -218,7 +219,7 @@ class _CategoryComicsPageState extends State<CategoryComicsPage> {
                     ? "${selectedCategories.length}个分类"
                     : selectedCategories.firstOrNull ?? widget.category),
           ),
-          commandBar: widget.param != "ca" && !_hasDynamicOptions
+          commandBar: supportsCategoryFilter
               ? fluent.CommandBar(
                   primaryItems: [
                     fluent.CommandBarButton(
@@ -300,7 +301,7 @@ class _CategoryComicsPageState extends State<CategoryComicsPage> {
                   : selectedCategories.firstOrNull ?? widget.category),
         ),
         actions: [
-          if (widget.param != "ca" && !_hasDynamicOptions)
+          if (supportsCategoryFilter)
             Container(
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(8),

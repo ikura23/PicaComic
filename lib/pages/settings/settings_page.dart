@@ -716,20 +716,12 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
   bool get enableLiquidGlassSettingsUi =>
       GlobalSettingAccessors.liquidGlassNav.read(appdata.settings) == "1";
 
-  /// 字体家族设置（旧索引 95，缺失时按空串补齐）。
-  String get _fontFamily {
-    while (appdata.settings.length <= 95) {
-      appdata.settings.add("");
-    }
-    return appdata.settings[95];
-  }
+  /// 字体家族设置（独立索引 117，与 95 阅读器状态栏解耦）。
+  String get _fontFamily =>
+      GlobalSettingAccessors.fontFamily.read(appdata.settings);
 
-  set _fontFamily(String value) {
-    while (appdata.settings.length <= 95) {
-      appdata.settings.add("");
-    }
-    appdata.settings[95] = value;
-  }
+  set _fontFamily(String value) =>
+      GlobalSettingAccessors.fontFamily.write(appdata.settings, value);
 
   final _categoryDescriptions = <String>[
     "主题、字体、语言与界面",

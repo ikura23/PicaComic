@@ -175,7 +175,9 @@ class JmRecombine{
 
   static _handleError() async{
     _receivePort?.close();
+    _receivePort = null;
     _errorPort?.close();
+    _errorPort = null;
     _isolate = null;
     _sendPort = null;
     if(_current != null) {

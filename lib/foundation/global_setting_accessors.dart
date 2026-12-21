@@ -47,4 +47,23 @@ class GlobalSettingAccessors {
       GlobalSettingAccessor(100, fallback: '', fill: '');
   static const liquidGlassNav =
       GlobalSettingAccessor(103, fallback: '0', fill: '0');
+  /// 自定义全局字体家族名（独立槽位 117，与 95 阅读器状态栏解耦）。
+  static const fontFamily =
+      GlobalSettingAccessor(117, fallback: '', fill: '');
+
+  /// 所有具名全局设置访问器，用于单测核查下标互不冲突。
+  static const List<GlobalSettingAccessor> all = [
+    proxy,
+    authRequired,
+    downloadPath,
+    theme,
+    darkMode,
+    webDavConfig,
+    webDavVersion,
+    language,
+    fluentUi,
+    disableSyncFields,
+    liquidGlassNav,
+    fontFamily,
+  ];
 }

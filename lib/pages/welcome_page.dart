@@ -1005,24 +1005,18 @@ class _More extends StatelessWidget with _WelcomePageComponents {
             title: Text("字体".tl),
             trailing: Select(
               initialValue: (() {
-                while (appdata.settings.length <= 95) {
-                  appdata.settings.add("");
-                }
-                var font = appdata.settings[95];
+                var font =
+                    GlobalSettingAccessors.fontFamily.read(appdata.settings);
                 if (font.isEmpty) return 0;
                 var index = FontManager().availableFonts.indexOf(font);
                 return index == -1 ? 0 : index + 1;
               })(),
               values: ["Default"] + FontManager().availableFonts,
               onChange: (i) {
-                while (appdata.settings.length <= 95) {
-                  appdata.settings.add("");
-                }
-                if (i == 0) {
-                  appdata.settings[95] = "";
-                } else {
-                  appdata.settings[95] = FontManager().availableFonts[i - 1];
-                }
+                GlobalSettingAccessors.fontFamily.write(
+                  appdata.settings,
+                  i == 0 ? "" : FontManager().availableFonts[i - 1],
+                );
                 appdata.updateSettings();
                 MyApp.updater?.call();
               },

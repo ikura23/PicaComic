@@ -82,8 +82,11 @@ class _FontManagementPageState extends State<FontManagementPage> {
                                 onPressed: () async {
                                   App.globalBack();
                                   var fontName = name.split('.').first;
-                                  if (appdata.settings[95] == fontName) {
-                                    appdata.settings[95] = "";
+                                  if (GlobalSettingAccessors.fontFamily
+                                          .read(appdata.settings) ==
+                                      fontName) {
+                                    GlobalSettingAccessors.fontFamily
+                                        .write(appdata.settings, "");
                                     appdata.updateSettings();
                                     MyApp.updater?.call();
                                   }

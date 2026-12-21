@@ -33,7 +33,7 @@ void main() {
   group('磁盘旧设置逐项降级', () {
     test('非字符串槽位按原默认值填补，合法值与未知尾部完整保留', () async {
       final defaults = Appdata().settings;
-      expect(defaults.length, 117);
+      expect(defaults.length, 118);
 
       final raw = List<dynamic>.of(defaults);
       raw[0] = '0'; // 合法值覆盖默认 "1"，必须保留
@@ -53,9 +53,10 @@ void main() {
       raw[106] = 1; // 忽略证书不得启用 -> 原默认 "0"
       raw[112] = true; // 请求日志不得启用 -> 原默认 "0"
       raw[116] = '0'; // 合法值覆盖默认 "1"，必须保留
-      raw.add('tail117'); // 未知尾部合法值保留
+      raw[117] = 999; // 字体家族非字符串 -> 原默认 ""
+      raw.add('tail118'); // 未知尾部合法值保留
       raw.add(null); // 未知尾部损坏槽位按安全值填补
-      raw.add('tail119');
+      raw.add('tail120');
 
       File('${App.dataPath}/settings')
           .writeAsStringSync(jsonEncode(raw), flush: true);
@@ -63,7 +64,7 @@ void main() {
       final data = Appdata();
       await data.readSettings();
 
-      expect(data.settings.length, 120);
+      expect(data.settings.length, 121);
       expect(data.settings[0], '0');
       expect(data.settings[1], 'dd');
       expect(data.settings[2], '1');
@@ -82,9 +83,10 @@ void main() {
       expect(data.settings[106], '0');
       expect(data.settings[112], '0');
       expect(data.settings[116], '0');
-      expect(data.settings[117], 'tail117');
-      expect(data.settings[118], '0');
-      expect(data.settings[119], 'tail119');
+      expect(data.settings[117], '');
+      expect(data.settings[118], 'tail118');
+      expect(data.settings[119], '0');
+      expect(data.settings[120], 'tail120');
       expect(data.settings, everyElement(isA<String>()));
     });
 
@@ -128,14 +130,15 @@ void main() {
       raw[106] = 1; // 忽略证书不得启用 -> 默认 "0"
       raw[112] = true; // 请求日志不得启用 -> 默认 "0"
       raw[116] = '1'; // 合法值保留
-      raw.add('tail117');
+      raw[117] = 'CustomFont'; // 合法字体名保留
+      raw.add('tail118');
       raw.add(null);
-      raw.add('tail119');
+      raw.add('tail120');
 
       final ok = await data.readDataFromJson({'settings': raw});
 
       expect(ok, isTrue);
-      expect(data.settings.length, 120);
+      expect(data.settings.length, 121);
       expect(data.settings[0], '0');
       expect(data.settings[1], 'dd');
       expect(data.settings[2], '1');
@@ -151,17 +154,19 @@ void main() {
       expect(data.settings[106], '0');
       expect(data.settings[112], '0');
       expect(data.settings[116], '1');
-      expect(data.settings[117], 'tail117');
-      expect(data.settings[118], '0');
-      expect(data.settings[119], 'tail119');
+      expect(data.settings[117], 'CustomFont');
+      expect(data.settings[118], 'tail118');
+      expect(data.settings[119], '0');
+      expect(data.settings[120], 'tail120');
       expect(data.settings, everyElement(isA<String>()));
 
       final persisted =
           jsonDecode(File('${App.dataPath}/settings').readAsStringSync())
               as List;
-      expect(persisted.length, 120);
-      expect(persisted[117], 'tail117');
-      expect(persisted[119], 'tail119');
+      expect(persisted.length, 121);
+      expect(persisted[117], 'CustomFont');
+      expect(persisted[118], 'tail118');
+      expect(persisted[120], 'tail120');
       expect(persisted, everyElement(isA<String>()));
     });
 

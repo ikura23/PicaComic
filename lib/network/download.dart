@@ -999,7 +999,7 @@ class DownloadManager with _DownloadDb implements Listenable {
       await _deleteFromDb(id);
       var comic = Directory("$path/$directory");
       try {
-        comic.delete(recursive: true);
+        await comic.delete(recursive: true);
       } catch (e) {
         if (e is PathNotFoundException) {
           //忽略

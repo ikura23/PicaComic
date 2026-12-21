@@ -650,6 +650,8 @@ class LocalFavoritesManager {
     var file = File("${App.dataPath}/localFavorite");
     if (file.existsSync()) {
       final allComics = <String, List<FavoriteItem>>{};
+      // 仅在真正解析、事务落库并重载快照全部完成后才清理待导入文件，防止失败时静默销毁用户旧收藏。
+      var shouldDeleteTempFile = false;
       try {
         var data = (const JsonDecoder().convert(file.readAsStringSync()))
             as Map<String, dynamic>;
@@ -662,24 +664,115 @@ class LocalFavoritesManager {
           allComics[key] = comics.toList();
         }
 
-        await clearAll(sync: false);
-
-        for (var folder in allComics.keys) {
-          createFolder(folder, true);
-          var comics = allComics[folder]!;
-          for (int i = 0; i < comics.length; i++) {
-            addComic(folder, comics[i]);
-          }
-        }
         await _lastWrite;
+        final nowText = getCurTimeMillis();
+        final serializedFolders = <String, List<Map<String, Object?>>>{};
+        final usedNames = <String>{};
+        for (final entry in allComics.entries) {
+          var folderName = entry.key;
+          if (folderName.isEmpty) {
+            var i = 0;
+            while (usedNames.contains(i.toString())) {
+              i++;
+            }
+            folderName = i.toString();
+          } else if (usedNames.contains(folderName)) {
+            var i = 0;
+            while (usedNames.contains('$folderName$i')) {
+              i++;
+            }
+            folderName = '$folderName$i';
+          }
+          usedNames.add(folderName);
+          serializedFolders[folderName] = [
+            for (var idx = 0; idx < entry.value.length; idx++)
+              <String, Object?>{
+                'target': entry.value[idx].target,
+                'name': entry.value[idx].name,
+                'author': entry.value[idx].author,
+                'type': entry.value[idx].type.key,
+                'tags': entry.value[idx].tags.join(','),
+                'cover_path': entry.value[idx].coverPath,
+                'time': nowText,
+                'display_order': idx + 1,
+              },
+          ];
+        }
+
+        final snapshot = await DatabaseGateway.instance.isolateOp(
+          _dbPath,
+          (db) {
+            runSqliteTransaction(db, () {
+              final existingTables = _getTablesWithDB(db);
+              for (final table in existingTables) {
+                if (table != 'folder_sync' &&
+                    table != 'folder_order' &&
+                    !kLocalFavoriteMetaTables.contains(table)) {
+                  db.execute('DROP TABLE IF EXISTS ${quoteSqlIdent(table)};');
+                }
+              }
+              db.execute('DELETE FROM folder_sync;');
+              db.execute('DELETE FROM folder_order;');
+
+              var orderIdx = 0;
+              for (final entry in serializedFolders.entries) {
+                final quoted = quoteSqlIdent(entry.key);
+                db.execute('''
+                  CREATE TABLE $quoted(
+                    target text,
+                    name TEXT,
+                    author TEXT,
+                    type int,
+                    tags TEXT,
+                    cover_path TEXT,
+                    time TEXT,
+                    last_update_time TEXT DEFAULT NULL,
+                    has_new_update INTEGER DEFAULT 0,
+                    last_check_time INTEGER DEFAULT NULL,
+                    display_order int,
+                    primary key (target, type)
+                  );
+                ''');
+                db.execute(
+                  'INSERT OR REPLACE INTO folder_order (folder_name, order_value) VALUES (?, ?);',
+                  [entry.key, orderIdx++],
+                );
+                for (final row in entry.value) {
+                  db.execute('''
+                    INSERT OR REPLACE INTO $quoted
+                      (target, name, author, type, tags, cover_path, time, display_order)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                  ''', [
+                    row['target'],
+                    row['name'],
+                    row['author'],
+                    row['type'],
+                    row['tags'],
+                    row['cover_path'],
+                    row['time'],
+                    row['display_order'],
+                  ]);
+                }
+              }
+            });
+            return _readLocalFavoritesSnapshot(db);
+          },
+        );
+        _applySnapshot(snapshot);
+        updateUI();
+        shouldDeleteTempFile = true;
       } catch (e, s) {
         LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
+        rethrow;
       } finally {
-        file.deleteSync();
+        if (shouldDeleteTempFile && file.existsSync()) {
+          file.deleteSync();
+        }
       }
     } else if ((file = File("${App.dataPath}/local_favorite_temp.db"))
         .existsSync()) {
       await _lastWrite;
+      var shouldDeleteTempFile = false;
       try {
         final stats = await DatabaseGateway.instance.isolateOp<SyncMergeStats>(
           _dbPath,
@@ -698,13 +791,14 @@ class LocalFavoritesManager {
         );
         _applySnapshot(snapshot);
         updateUI();
+        shouldDeleteTempFile = true;
         LogManager.addLog(
           LogLevel.info,
           "LocalFavoritesManager.readData",
           "merged local favorites incrementally: $stats",
         );
       } finally {
-        if (file.existsSync()) {
+        if (shouldDeleteTempFile && file.existsSync()) {
           file.deleteSync();
         }
       }

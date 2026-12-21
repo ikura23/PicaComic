@@ -302,9 +302,10 @@ void main() {
       }
       expect(
         RegExp(r'appdata\.settings\[95\]').allMatches(pageSource).length,
-        2,
-        reason: '95 只允许保留在字体私有访问器内',
+        0,
+        reason: '字体已迁至独立访问器 GlobalSettingAccessors.fontFamily(117)，不再触碰 95',
       );
+      expect(pageSource, contains('GlobalSettingAccessors.fontFamily'));
       expect(pageSource, contains('String get _fontFamily'));
       expect(pageSource, contains('set _fontFamily'));
       for (final accessor in const [

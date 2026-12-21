@@ -689,6 +689,8 @@ class _SearchResultPageState extends State<_SearchResultPage> {
                       this.setState(() {
                         this.sourceKey = sourceKey!;
                         _languageOverride = null;
+                        selectedCategories = [];
+                        nhentaiCategoryFilterParam = '';
                         keyword = _buildSearchKeyword(controller.text);
                       });
                     }
@@ -1030,9 +1032,10 @@ class _SearchOptionsState extends State<_SearchOptions> {
       final searchOptions = data.searchOptions ?? <SearchOptions>[];
       for (int i = 0; i < searchOptions.length; i++) {
         final option = searchOptions[i];
+        // 启用统一语言预设栏时，无条件隐藏源自带的重复「语言」选项，防止双语言控件打架。
         if (data.enableLanguageFilter &&
-            appdata.settings[69] != "0" &&
-            option.label == "语言") {
+            (option.label == "语言" ||
+                option.label.toLowerCase() == "language")) {
           continue;
         }
         final optionContent = Column(

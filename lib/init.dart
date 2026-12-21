@@ -163,7 +163,7 @@ Future<void> init() async {
 }
 
 bool _hasConfiguredCustomFont() =>
-    appdata.settings.length > 95 && isCustomFontName(appdata.settings[95]);
+    isCustomFontName(GlobalSettingAccessors.fontFamily.read(appdata.settings));
 
 // 部分旧版将状态栏开关写在同一索引，不能当作字体名。
 bool isCustomFontName(String value) =>

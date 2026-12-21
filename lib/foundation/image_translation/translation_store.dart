@@ -158,6 +158,14 @@ class TranslationStore with ChangeNotifier {
     isInitialized = true;
   }
 
+  /// 在备份回滚恢复磁盘数据库后重新载入内存快照，避免残留失败导入的脏数据。
+  Future<void> reloadFromDisk() async {
+    if (!isInitialized) return;
+    isInitialized = false;
+    await init();
+    _notifyChanged();
+  }
+
   /// Merges the rows of another translation database at [sourcePath] into this
   /// one without dropping local rows — the WebDAV/backup import path. A device
   /// that translated chapters 1-5 and one that did 6-10 end up with all ten, and

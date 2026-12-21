@@ -46,7 +46,6 @@ class _SettingsSearchEntry {
   String? get fallbackTitle => switch (title) {
         '锐化强度' || '清晰度' || '对比度' || '色彩鲜艳度' => '图像增强',
         '章节末尾显示评论' || '下载时保存章节评论' => '显示章节评论',
-        '设置缓存限制' => '缓存限制',
         '自动同步数据' || '跳过同步字段' => '数据同步',
         '深度体检' || '回退上一版本' => '源状态',
         '重新选优' => 'JM 线路',
@@ -128,7 +127,7 @@ class _SettingsSearchEntry {
         '阅读后移动本地收藏至' ||
         '下拉更新拉取页数' =>
           '收藏排序与位置',
-        '点击漫画时' || '排序方式' || '按最新收藏更新页数' || '筛选与排序' => '点击与更新行为',
+        '点击漫画时' => '点击与更新行为',
         _ => '收藏与历史',
       };
     }
@@ -181,8 +180,8 @@ class _SettingsSearchEntry {
         '转移数据' ||
         '允许储存权限' =>
           '存储与下载',
-        '缓存大小' || '清除缓存' || '缓存限制' || '设置缓存限制' => '缓存管理',
-        '导出用户数据' || '导入用户数据' || '选择本地备份' || '从文件补导历史搜索' => '数据导入导出',
+        '缓存大小' || '清除缓存' || '缓存限制' => '缓存管理',
+        '导出用户数据' || '导入用户数据' || '选择本地备份' => '数据导入导出',
         '数据同步' || '从 WebDAV 恢复' || '自动同步数据' || '跳过同步字段' => 'WebDAV 云同步',
         '文件管理器' || '删除所有数据' => '文件与清理',
         _ => '存储、下载与同步',
@@ -719,21 +718,6 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
     3,
     keywords: ['下拉更新', '更新页数', '拉取页数', '刷新', '收藏更新', 'sync', 'update'],
   ),
-  const _SettingsSearchEntry(
-    '排序方式',
-    3,
-    keywords: ['收藏排序', '排序', '按收藏数', '按页数', '本地收藏排序', 'sort'],
-  ),
-  const _SettingsSearchEntry(
-    '按最新收藏更新页数',
-    3,
-    keywords: ['自动同步收藏更新', '收藏更新', '更新页数', '同步收藏', '最新收藏', 'sync', 'update'],
-  ),
-  const _SettingsSearchEntry(
-    '筛选与排序',
-    3,
-    keywords: ['筛选', '排序', '过滤', '本地收藏', 'filter', 'sort'],
-  ),
 
   // --- 4：漫画源 ---
   const _SettingsSearchEntry(
@@ -936,11 +920,6 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
     6,
     keywords: ['缓存上限', '自动清理', '清理限制', '缓存大小限制', '限制', 'cache', 'limit'],
   ),
-  const _SettingsSearchEntry(
-    '设置缓存限制',
-    6,
-    keywords: ['缓存上限', '自动清理限制', '缓存限制', 'cache', 'limit'],
-  ),
   _SettingsSearchEntry(
     '文件管理器',
     6,
@@ -986,11 +965,6 @@ final _settingsSearchIndex = <_SettingsSearchEntry>[
     '跳过同步字段',
     6,
     keywords: ['跳过同步', '同步排除', '不同步', '字段', 'skip', 'sync'],
-  ),
-  const _SettingsSearchEntry(
-    '从文件补导历史搜索',
-    6,
-    keywords: ['历史搜索', '补导', '搜索历史', '导入历史', '迁移', 'search history'],
   ),
   const _SettingsSearchEntry(
     'App数据目录',

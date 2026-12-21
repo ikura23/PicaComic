@@ -90,6 +90,8 @@ class Webdav {
       debug: false,
     );
     client.setConnectTimeout(10000);
+    client.setSendTimeout(30000);
+    client.setReceiveTimeout(30000);
     final files = await client.readDir(remoteDir);
     final names = [
       for (final file in files)
@@ -277,6 +279,8 @@ class Webdav {
       client.setHeaders({'content-type': 'text/plain'});
 
       client.setConnectTimeout(8000);
+      client.setSendTimeout(60000);
+      client.setReceiveTimeout(60000);
       final files = await client.readDir(configs[3]);
       if (!stillCurrent()) return false;
       final remoteFileNames = <String>[];
@@ -487,6 +491,8 @@ class Webdav {
         debug: false,
       );
       client.setConnectTimeout(8000);
+      client.setSendTimeout(60000);
+      client.setReceiveTimeout(60000);
       try {
         var files = await client.readDir(configs[3]);
         if (!stillCurrent()) return false;

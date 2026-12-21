@@ -179,7 +179,36 @@ class Appdata {
     "0", //114 点按翻页左右点击均向下一页: 0-关, 1-开
     "1", //115 点按翻页动效（EhViewer 丝滑缓动风格）: 1-开, 0-关
     "1", //116 自动识别剪贴板 JM 车牌号（默认开启）
+    "", //117 自定义全局字体家族名（独立槽位，与 95 阅读器状态栏解耦）
   ];
+
+  /// 迁移旧版与 `settings[95]`（阅读器状态栏开关）撞车的自定义字体名到独立槽位 `117`。
+  /// [padOnlyWhenMigrating] 为 `true` 时，仅在确实发现旧字体时才补齐长度，避免拉长旧备份数组。
+  static bool migrateLegacyFontSetting(
+    List<String> targetSettings, {
+    bool padOnlyWhenMigrating = false,
+  }) {
+    if (!padOnlyWhenMigrating) {
+      while (targetSettings.length < _defaultSettings.length) {
+        targetSettings.add(_defaultSettingAt(targetSettings.length));
+      }
+    }
+    if (targetSettings.length <= ReaderSettingKeys.alwaysShowStatusBar) {
+      return false;
+    }
+    final legacySlot = targetSettings[ReaderSettingKeys.alwaysShowStatusBar];
+    final isLegacyCustomFont =
+        legacySlot.isNotEmpty && legacySlot != '0' && legacySlot != '1';
+    if (!isLegacyCustomFont) return false;
+    while (targetSettings.length < _defaultSettings.length) {
+      targetSettings.add(_defaultSettingAt(targetSettings.length));
+    }
+    if (GlobalSettingAccessors.fontFamily.read(targetSettings).isEmpty) {
+      GlobalSettingAccessors.fontFamily.write(targetSettings, legacySlot);
+    }
+    targetSettings[ReaderSettingKeys.alwaysShowStatusBar] = '0';
+    return true;
+  }
 
   List<String> settings = List<String>.of(_defaultSettings);
 
@@ -336,7 +365,6 @@ class Appdata {
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readFavoriteTags",
             "Failed to read favorite tags: $e");
-        await writeFavoriteTags();
       }
     } else {
       var s = await SharedPreferences.getInstance();
@@ -498,7 +526,6 @@ class Appdata {
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readSearchHistory",
             "Failed to read search history: $e");
-        await writeSearchHistory();
       }
     } else {
       var s = await SharedPreferences.getInstance();
@@ -582,7 +609,6 @@ class Appdata {
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readImplicitData",
             "Failed to read implicit data: $e");
-        writeImplicitData();
       }
     } else {
       try {
@@ -605,8 +631,6 @@ class Appdata {
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readImplicitData",
             "Failed to read implicit data: $e");
-        // 发生错误时，重新初始化数据
-        writeImplicitData();
       }
     }
   }
@@ -651,7 +675,6 @@ class Appdata {
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readBlockingKeyword",
             "Failed to read blocking keyword: $e");
-        await writeBlockingKeyword();
       }
     } else {
       var s = await SharedPreferences.getInstance();
@@ -699,7 +722,6 @@ class Appdata {
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readJmBlockingKeyword",
             "Failed to read jm blocking keyword: $e");
-        await writeJmBlockingKeyword();
       }
     } else {
       var s = await SharedPreferences.getInstance();
@@ -747,7 +769,6 @@ class Appdata {
       } catch (e) {
         LogManager.addLog(LogLevel.error, "Appdata.readBlockedCommentWords",
             "Failed to read blocked comment words: $e");
-        await writeBlockedCommentWords();
       }
     } else {
       var s = await SharedPreferences.getInstance();
@@ -833,6 +854,7 @@ class Appdata {
       }
 
       settings[26] = normalizeDownloadSort(settings[26]);
+      final migratedLegacyFont = migrateLegacyFontSetting(settings);
 
       if (settings[10].isEmpty) {
         settings[10] = "0";
@@ -845,6 +867,8 @@ class Appdata {
       // 内置漫画源强制禁用并持久化, 确保旧版本读取同一设置文件时也是禁用状态
       if (settings[82] != "000000") {
         settings[82] = "000000";
+        await updateSettings(false);
+      } else if (migratedLegacyFont) {
         await updateSettings(false);
       }
     } catch (e) {
@@ -1063,6 +1087,8 @@ class Appdata {
           settings.length > 13 ? settings[13] : _defaultSettingAt(13);
       final syncConfig =
           settings.length > 45 ? settings[45] : _defaultSettingAt(45);
+      // 合并前先迁移旧备份中存放在 95 槽位的自定义字体，避免被本机 117 掩盖而静默丢失。
+      migrateLegacyFontSetting(newSettings, padOnlyWhenMigrating: true);
       final mergeLength = settings.length > newSettings.length
           ? settings.length
           : newSettings.length;
@@ -1100,6 +1126,7 @@ class Appdata {
       while (settings.length < _defaultSettings.length) {
         settings.add(_defaultSettingAt(settings.length));
       }
+      migrateLegacyFontSetting(settings);
       settings[26] = normalizeDownloadSort(settings[26]);
       settings[22] = downloadPath;
       settings[13] = authRequired;

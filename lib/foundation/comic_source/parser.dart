@@ -964,7 +964,7 @@ class ComicSourceParser {
       searchOptions: options,
       enableLanguageFilter: switch (_getValue("search.enableLanguageFilter")) {
         bool value => value,
-        _ => _key == "ehentai" || _key == "nhentai",
+        _ => _key == "ehentai" || _key == "nhentai" || _key == "hitomi",
       },
       enableTagsSuggestions: switch (_getValue("search.enableTagsSuggestions")) {
         bool value => value,

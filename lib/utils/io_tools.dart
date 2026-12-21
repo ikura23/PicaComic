@@ -1095,6 +1095,14 @@ Future<MigrationImportResult> _importBackupFile(
           'historyCache',
           () => HistoryManager().updateCache(),
         ),
+        RecoveryTask(
+          'localFavoritesReload',
+          () => LocalFavoritesManager().init(),
+        ),
+        RecoveryTask(
+          'translationStoreReload',
+          () => TranslationStore().reloadFromDisk(),
+        ),
       ],
       RecoveryTask(
         'comicSourceReload',
