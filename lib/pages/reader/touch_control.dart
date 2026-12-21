@@ -37,15 +37,17 @@ class ScrollManager {
     }
     tapLocation = null;
 
-    if (moveOffset != null && moveOffset != Offset.zero) {
+    if (moveOffset != null && moveOffset != Offset.zero && startTime != null) {
       if (moveOffset!.dx * moveOffset!.dx + moveOffset!.dy * moveOffset!.dy >
           400) {
-        final offset = moveOffset! /
-            (DateTime.now().millisecondsSinceEpoch - startTime!).toDouble() *
-            100;
-        logic.photoViewController.animatePosition?.call(
-            logic.photoViewController.position,
-            logic.photoViewController.position + offset);
+        final elapsedMs =
+            (DateTime.now().millisecondsSinceEpoch - startTime!).clamp(1, 60000);
+        final offset = moveOffset! / elapsedMs.toDouble() * 100;
+        final controller = logic.activePhotoViewController;
+        if (controller != null && offset.isFinite) {
+          controller.animatePosition
+              ?.call(controller.position, controller.position + offset);
+        }
       }
     }
     moveOffset = null;
@@ -54,7 +56,8 @@ class ScrollManager {
 
   /// handle pointer move event
   void addOffset(Offset value) {
-    final controller = logic.photoViewController;
+    final controller = logic.activePhotoViewController;
+    if (controller == null) return;
     final scale = controller.scale ?? 1.0;
     if ((scale - 1.0).abs() < 0.01) {
       // 未放大时列表自身负责滚动, 到达章节边界后继续拖动则直接切章。
@@ -289,6 +292,9 @@ class TapController {
         };
         await Future.delayed(const Duration(milliseconds: 200));
         _doubleClickRecognizer = null;
+        if (logic.isDisposed) {
+          return;
+        }
         if (flag) {
           _handleDoubleClick(detail.position);
           return;
@@ -299,7 +305,14 @@ class TapController {
       }
     }
 
-    _handleClick(detail, logic, App.globalContext!);
+    if (logic.isDisposed) {
+      return;
+    }
+    final ctx = App.globalContext;
+    if (ctx == null || !ctx.mounted) {
+      return;
+    }
+    _handleClick(detail, logic, ctx);
   }
 
   static void onPointerMove(PointerMoveEvent event) {
@@ -402,8 +415,14 @@ class TapController {
   }
 
   static void _handleDoubleClick(Offset position) async {
-    var logic = StateController.find<ComicReadingPageLogic>();
-    var controller = logic.photoViewController;
+    final logic = StateController.findOrNull<ComicReadingPageLogic>();
+    if (logic == null || logic.isDisposed) {
+      return;
+    }
+    final controller = logic.activePhotoViewController;
+    if (controller == null) {
+      return;
+    }
     double target;
     if (controller.scale == null ||
         controller.getInitialScale?.call() == null) {
@@ -415,7 +434,11 @@ class TapController {
     } else {
       target = initialScale * 1.75;
     }
-    var size = MediaQuery.of(App.globalContext!).size;
+    final ctx = App.globalContext;
+    if (ctx == null || !ctx.mounted) {
+      return;
+    }
+    var size = MediaQuery.of(ctx).size;
     controller.animateScale?.call(target,
         Offset(size.width / 2 - position.dx, size.height / 2 - position.dy));
   }

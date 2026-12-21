@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart' as archive;
+import 'package:archive/archive_io.dart' as archive;
 import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
@@ -682,12 +682,16 @@ ProbedLocalArchive? probeLocalComicArchiveSync(
 
   Uint8List? readBytesEntry(String targetEntryName) {
     if (usePortableDecoder || PlatformUtils.isOhos) {
-      final bytes = file.readAsBytesSync();
-      final decoded = archive.ZipDecoder().decodeBytes(bytes);
-      for (final item in decoded) {
-        if (item.isFile && item.name == targetEntryName) {
-          return Uint8List.fromList(item.content as List<int>);
+      final input = archive.InputFileStream(archivePath);
+      try {
+        final decoded = archive.ZipDecoder().decodeBuffer(input);
+        for (final item in decoded) {
+          if (item.isFile && item.name == targetEntryName) {
+            return Uint8List.fromList(item.content as List<int>);
+          }
         }
+      } finally {
+        input.close();
       }
       return null;
     }
@@ -723,11 +727,15 @@ ProbedLocalArchive? probeLocalComicArchiveSync(
 
   try {
     if (usePortableDecoder || PlatformUtils.isOhos) {
-      final bytes = file.readAsBytesSync();
-      final decoded = archive.ZipDecoder().decodeBytes(bytes);
-      for (final entry in decoded) {
-        if (!entry.isFile || entry.name.isEmpty) continue;
-        allFileEntries.add(entry.name);
+      final input = archive.InputFileStream(archivePath);
+      try {
+        final decoded = archive.ZipDecoder().decodeBuffer(input);
+        for (final entry in decoded) {
+          if (!entry.isFile || entry.name.isEmpty) continue;
+          allFileEntries.add(entry.name);
+        }
+      } finally {
+        input.close();
       }
     } else {
       final zip = zip_flutter.ZipFile.openRead(archivePath);
@@ -952,6 +960,9 @@ Future<File> _extractSingleArchiveEntryTask({
   }
 }
 
+/// 当前正在提取写入中的 `.part` 路径集合，防止并发缓存清理误删活跃提取临时文件。
+final Set<String> _activeArchivePartPaths = <String>{};
+
 Future<File> _extractEntry({
   required String archivePath,
   required String entryName,
@@ -966,21 +977,27 @@ Future<File> _extractEntry({
   final partFile = File(
     '$destinationFilePath.${DateTime.now().microsecondsSinceEpoch}.part',
   );
+  final normalizedPartPath = p.normalize(partFile.path).toLowerCase();
+  _activeArchivePartPaths.add(normalizedPartPath);
 
   try {
     if (usePortableDecoder || PlatformUtils.isOhos) {
-      final bytes = await File(archivePath).readAsBytes();
-      final decoded = archive.ZipDecoder().decodeBytes(bytes);
-      bool found = false;
-      for (final item in decoded) {
-        if (item.isFile && item.name == entryName) {
-          await partFile.writeAsBytes(item.content as List<int>, flush: true);
-          found = true;
-          break;
+      final input = archive.InputFileStream(archivePath);
+      try {
+        final decoded = archive.ZipDecoder().decodeBuffer(input);
+        bool found = false;
+        for (final item in decoded) {
+          if (item.isFile && item.name == entryName) {
+            await partFile.writeAsBytes(item.content as List<int>, flush: true);
+            found = true;
+            break;
+          }
         }
-      }
-      if (!found) {
-        throw Exception('Archive entry not found: $entryName');
+        if (!found) {
+          throw Exception('Archive entry not found: $entryName');
+        }
+      } finally {
+        input.close();
       }
     } else {
       final zip = zip_flutter.ZipFile.openRead(archivePath);
@@ -1037,6 +1054,8 @@ Future<File> _extractEntry({
       } catch (_) {}
     }
     rethrow;
+  } finally {
+    _activeArchivePartPaths.remove(normalizedPartPath);
   }
 }
 
@@ -1784,21 +1803,33 @@ class ArchiveCacheManager {
   }
 
   /// 完整清理：删除 `*.part` 残留、过期封面并按容量/数量上限淘汰最旧文件。
-  Future<void> cleanup() async {
-    await _cleanupPartFiles(pagesDir);
-    await _cleanupPartFiles(coversDir);
+  /// [partGracePeriod] 非零时跳过宽限期内刚修改的 `.part` 文件；正在提取的活跃 `.part` 始终跳过。
+  Future<void> cleanup({Duration partGracePeriod = Duration.zero}) async {
+    await _cleanupPartFiles(pagesDir, gracePeriod: partGracePeriod);
+    await _cleanupPartFiles(coversDir, gracePeriod: partGracePeriod);
     await _enforceCoversLimit();
     await _enforcePagesLimit();
   }
 
-  Future<void> _cleanupPartFiles(String dirPath) async {
+  Future<void> _cleanupPartFiles(
+    String dirPath, {
+    Duration gracePeriod = Duration.zero,
+  }) async {
     final dir = Directory(dirPath);
+    final cutoff =
+        gracePeriod > Duration.zero ? DateTime.now().subtract(gracePeriod) : null;
     try {
       if (!await dir.exists()) return;
       await for (final entity in dir.list(followLinks: false)) {
         if (entity is! File) continue;
         if (!entity.path.toLowerCase().endsWith('.part')) continue;
+        final normalized = p.normalize(entity.path).toLowerCase();
+        if (_activeArchivePartPaths.contains(normalized)) continue;
         try {
+          if (cutoff != null) {
+            final stat = await entity.stat();
+            if (!stat.modified.isBefore(cutoff)) continue;
+          }
           await entity.delete();
         } on FileSystemException {
           // 文件可能正被写入或已删除。

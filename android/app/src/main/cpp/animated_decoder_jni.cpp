@@ -678,33 +678,46 @@ void releaseSessionResources(Session* session) {
     }
 }
 
-// 初始化环形队列与 currentFrame；失败返回 false。
+// 初始化环形队列与 currentFrame；失败或超出安全像素上限返回 false，严禁异常跨过 JNI 边界。
 bool initQueue(Session* session) {
+    constexpr size_t kMaxSingleFrameBytes = 64u * 1024u * 1024u; // 64MB (~4096x4096 RGBA)
     if (session == nullptr || session->targetW <= 0 || session->targetH <= 0) {
         return false;
     }
-    session->frameBytes = static_cast<size_t>(session->targetW) *
-                          static_cast<size_t>(session->targetH) * kBytesPerPixel;
-    if (session->frameBytes == 0) {
+    const uint64_t width = static_cast<uint64_t>(session->targetW);
+    const uint64_t height = static_cast<uint64_t>(session->targetH);
+    const uint64_t totalBytes = width * height * static_cast<uint64_t>(kBytesPerPixel);
+    if (totalBytes == 0 || totalBytes > kMaxSingleFrameBytes) {
         return false;
     }
+    session->frameBytes = static_cast<size_t>(totalBytes);
     // 单帧 <= 8MB 放 3 槽，否则放 2 槽，控制内存峰值。
     session->slotCapacity = session->frameBytes <= kSlotCapacityThresholdBytes ? 3 : 2;
-    session->slots.clear();
-    session->slots.resize(static_cast<size_t>(session->slotCapacity));
-    for (auto& slot : session->slots) {
-        slot.pixels.assign(session->frameBytes, 0);
-        slot.durationMs = 0;
-        slot.wrapped = false;
-        slot.finished = false;
+    try {
+        session->slots.clear();
+        session->slots.resize(static_cast<size_t>(session->slotCapacity));
+        for (auto& slot : session->slots) {
+            slot.pixels.assign(session->frameBytes, 0);
+            slot.durationMs = 0;
+            slot.wrapped = false;
+            slot.finished = false;
+        }
+        session->head = 0;
+        session->tail = 0;
+        session->count = 0;
+        session->decoderReachedEnd = false;
+        session->currentFrame.assign(session->frameBytes, 0);
+        session->currentMs = 0;
+        return true;
+    } catch (const std::bad_alloc&) {
+        session->slots.clear();
+        session->currentFrame.clear();
+        return false;
+    } catch (...) {
+        session->slots.clear();
+        session->currentFrame.clear();
+        return false;
     }
-    session->head = 0;
-    session->tail = 0;
-    session->count = 0;
-    session->decoderReachedEnd = false;
-    session->currentFrame.assign(session->frameBytes, 0);
-    session->currentMs = 0;
-    return true;
 }
 
 // 根据源尺寸与上限计算目标尺寸（仅当明显缩小且最小边 >= 16 时才降采样）。

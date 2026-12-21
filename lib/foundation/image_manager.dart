@@ -399,7 +399,7 @@ class ImageManager {
               try {
                 expectedBytes =
                     int.parse(res.data!.headers["content-length"]![0]);
-              } finally {}
+              } catch (_) {}
             }
 
             await for (var b in stream) {
@@ -408,7 +408,7 @@ class ImageManager {
               data.add(b);
               var progress = DownloadProgress(
                 currentBytes,
-                expectedBytes + 1,
+                expectedBytes != null ? expectedBytes + 1 : currentBytes + 1,
                 cacheKey,
                 savePath,
               );

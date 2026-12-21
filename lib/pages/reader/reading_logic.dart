@@ -42,9 +42,26 @@ class ComicReadingPageLogic extends StateController {
   ///用于从上至下(连续)阅读方式, 控制滚动
   var scrollController = ScrollController(keepScrollOffset: true);
 
-  ///用于从上至下(连续)阅读方式, 获取放缩大小
+  /// 当前展示页对应的 [PhotoViewController]（安全可空，按阅读模式精确映射索引，避免双页或重建期空指针/缩放错页）。
+  PhotoViewController? get activePhotoViewController {
+    if (readingMethod == ReadingMethod.topToBottomContinuously) {
+      return photoViewControllers[0];
+    }
+    if (readingMethod.isTwoPage) {
+      if (urls.isEmpty) return null;
+      final viewIndex = twoPageViewIndexFor(
+        index.clamp(1, urls.length),
+        urls.length,
+        singlePageForFirstScreen,
+      );
+      return photoViewControllers[viewIndex];
+    }
+    return photoViewControllers[index] ?? photoViewControllers[0];
+  }
+
+  ///用于从上至下(连续)阅读方式, 获取放缩大小（保留向后兼容，调用方优先使用 [activePhotoViewController]）
   PhotoViewController get photoViewController =>
-      photoViewControllers[index] ?? photoViewControllers[0]!;
+      activePhotoViewController ?? photoViewControllers[0]!;
 
   var photoViewControllers = <int, PhotoViewController>{};
 
@@ -614,7 +631,7 @@ class ComicReadingPageLogic extends StateController {
   }
 
   void jumpToNextPage() {
-    if (isDisposed) {
+    if (isDisposed || urls.isEmpty) {
       return;
     }
     if (isAtChapterEnd) {
@@ -626,12 +643,15 @@ class ComicReadingPageLogic extends StateController {
     } else if (readingMethod == ReadingMethod.topToBottomContinuously) {
       _scrollContinuousPage(forward: true);
     } else {
-      _animatePageControllerTo(pageController.page!.round() + 1);
+      final currentPage = pageController.hasClients
+          ? (pageController.page?.round() ?? _getPage(index))
+          : _getPage(index);
+      _animatePageControllerTo(currentPage + 1);
     }
   }
 
   void jumpToLastPage() {
-    if (isDisposed) {
+    if (isDisposed || urls.isEmpty) {
       return;
     }
     if (isAtChapterStart) {
@@ -643,26 +663,33 @@ class ComicReadingPageLogic extends StateController {
     } else if (readingMethod == ReadingMethod.topToBottomContinuously) {
       _scrollContinuousPage(forward: false);
     } else {
-      _animatePageControllerTo(pageController.page!.round() - 1);
+      final currentPage = pageController.hasClients
+          ? (pageController.page?.round() ?? _getPage(index))
+          : _getPage(index);
+      _animatePageControllerTo(currentPage - 1);
     }
   }
 
   void jumpToPage(int i, [bool updateWidget = false]) {
-    if (isDisposed) {
+    if (isDisposed || urls.isEmpty) {
       return;
     }
     i = i.clamp(1, length);
     if (readingMethod == ReadingMethod.topToBottomContinuously) {
       itemScrollController.jumpTo(index: i - 1);
     } else if (!readingMethod.isTwoPage) {
-      pageController.jumpToPage(i);
+      if (pageController.hasClients) {
+        pageController.jumpToPage(i);
+      }
     } else {
       final page = twoPageViewIndexFor(
         i,
         urls.isEmpty ? i : urls.length,
         singlePageForFirstScreen,
       );
-      pageController.jumpToPage(page);
+      if (pageController.hasClients) {
+        pageController.jumpToPage(page);
+      }
     }
     if (index != i) {
       index = i;

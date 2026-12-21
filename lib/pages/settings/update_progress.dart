@@ -116,6 +116,15 @@ String buildSafeUpdateFileName(
   return sanitized;
 }
 
+String _shortStableVersionHash(String input) {
+  var hash = 0x811c9dc5;
+  for (final unit in input.codeUnits) {
+    hash ^= unit;
+    hash = (hash * 0x01000193) & 0xffffffff;
+  }
+  return hash.toRadixString(16).padLeft(8, '0');
+}
+
 /// 生成更新包的独立存放路径。
 ///
 /// 默认在系统临时目录下创建 `update_packages` 子目录；清理启动残留 APK 的
@@ -127,8 +136,16 @@ Future<String> resolveUpdateStoragePath(
 }) async {
   final tempDir =
       await (tempDirectoryProvider ?? getTemporaryDirectory)();
+  // 按版本隔离存放目录，防止不同版本复用同名固定资产的旧 .part 拼坏安装包；
+  // 若原版本含被清洗字符，则追加短哈希避免不同特殊版本号清洗后撞目录。
+  final trimmedVersion = version.trim();
+  final baseVersionDir = _safeVersionPart(trimmedVersion);
+  final safeVersionDir = baseVersionDir == trimmedVersion
+      ? baseVersionDir
+      : '${baseVersionDir}_${_shortStableVersionHash(trimmedVersion)}';
   final updateDir = Directory(
-    '${tempDir.path}${Platform.pathSeparator}$kUpdateDownloadDirectoryName',
+    '${tempDir.path}${Platform.pathSeparator}$kUpdateDownloadDirectoryName'
+    '${Platform.pathSeparator}$safeVersionDir',
   );
   await updateDir.create(recursive: true);
   final fileName = buildSafeUpdateFileName(url, version);

@@ -344,8 +344,9 @@ class _ComicImageState extends State<ComicImage> {
       _isAnimated = true;
     }
 
-    // 首帧显示或首次确认为动图（需要绕过画质增强 Shader）时刷新结构，其余动图帧仅局部刷新 RawImage
-    if (isFirstFrame || becameAnimated) {
+    // 首帧显示或首次确认为动图（需要绕过画质增强 Shader）时刷新结构，其余动图帧仅局部刷新 RawImage；
+    // 同步回调发生在 build/didUpdateWidget/didChangeDependencies 期间，无需重复 setState。
+    if (!synchronousCall && (isFirstFrame || becameAnimated) && mounted) {
       setState(() {});
     }
 
@@ -388,15 +389,13 @@ class _ComicImageState extends State<ComicImage> {
     }
 
     if (!widget.gaplessPlayback) {
-      setState(() { _replaceImage(info: null); });
+      _replaceImage(info: null);
     }
 
-    setState(() {
-      _loadingProgress.value = null;
-      _frameNumber = null;
-      _isAnimated = false;
-      _wasSynchronouslyLoaded = false;
-    });
+    _loadingProgress.value = null;
+    _frameNumber = null;
+    _isAnimated = false;
+    _wasSynchronouslyLoaded = false;
 
     _imageStream = newStream;
     if (_isListeningToStream) {

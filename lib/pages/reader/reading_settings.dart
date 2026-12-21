@@ -836,7 +836,7 @@ class _ReadingSettingsState extends State<ReadingSettings> {
                     value: i.toString(),
                   );
                   appdata.updateSettings();
-                  logic.photoViewController.resetWithNewBoxFit(switch (i) {
+                  logic.activePhotoViewController?.resetWithNewBoxFit(switch (i) {
                     0 => BoxFit.contain,
                     1 => BoxFit.fitWidth,
                     2 => BoxFit.fitHeight,

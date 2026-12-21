@@ -163,9 +163,9 @@ class MyLogInterceptor extends Interceptor {
       handler.next(options);
       return;
     }
-    options.connectTimeout = const Duration(seconds: 15);
-    options.receiveTimeout = const Duration(seconds: 15);
-    options.sendTimeout = const Duration(seconds: 15);
+    options.connectTimeout ??= const Duration(seconds: 15);
+    options.receiveTimeout ??= const Duration(seconds: 15);
+    options.sendTimeout ??= const Duration(seconds: 15);
     handler.next(options);
   }
 }
@@ -264,28 +264,52 @@ class AppHttpAdapter implements HttpClientAdapter{
     }
     options.followRedirects = false;
     var res = await adapter!.fetch(options, requestStream, cancelFuture);
-    while(res.statusCode < 400 && res.statusCode > 300){
-      var location = res.headers["location"]!.first;
-      if(location.contains("http") && Uri.tryParse(location) != null){
-        if(Uri.parse(location).host != o.uri.host){
-          options.path = location;
-          changeHost(options);
-          res = await adapter!.fetch(options, requestStream, cancelFuture);
-        } else {
-          location = Uri
-              .parse(location)
-              .path;
-          options.path = options.path.contains("https://")
-              ? "https://${options.uri.host}$location"
-              : "http://${options.uri.host}$location";
-          res = await adapter!.fetch(options, requestStream, cancelFuture);
-        }
-      } else {
-        options.path = options.path.contains("https://")
-            ? "https://${options.uri.host}$location"
-            : "http://${options.uri.host}$location";
-        res = await adapter!.fetch(options, requestStream, cancelFuture);
+    const maxRedirects = 5;
+    var redirectCount = 0;
+    var currentUri = o.uri;
+    int effectivePort(Uri u) =>
+        u.hasPort ? u.port : (u.scheme.toLowerCase() == 'https' ? 443 : 80);
+    while (res.statusCode > 300 &&
+        res.statusCode < 400 &&
+        redirectCount < maxRedirects) {
+      final locations = res.headers["location"] ?? res.headers["Location"];
+      if (locations == null || locations.isEmpty) {
+        break;
       }
+      final rawLocation = locations.first.trim();
+      if (rawLocation.isEmpty) {
+        break;
+      }
+      final parsedLocation = Uri.tryParse(rawLocation);
+      if (parsedLocation == null) {
+        break;
+      }
+      final nextUri = currentUri.resolveUri(parsedLocation);
+      if (nextUri.scheme != 'http' && nextUri.scheme != 'https') {
+        break;
+      }
+      redirectCount++;
+      final isCrossOrigin =
+          nextUri.scheme.toLowerCase() != currentUri.scheme.toLowerCase() ||
+              nextUri.host.toLowerCase() != currentUri.host.toLowerCase() ||
+              effectivePort(nextUri) != effectivePort(currentUri);
+      if (isCrossOrigin) {
+        options.headers.removeWhere((k, _) {
+          final lower = k.toLowerCase();
+          return lower == 'host' ||
+              lower == 'cookie' ||
+              lower == 'authorization';
+        });
+      }
+      options.path = nextUri.toString();
+      options.queryParameters = <String, dynamic>{};
+      final hostHeader =
+          nextUri.hasPort ? '${nextUri.host}:${nextUri.port}' : nextUri.host;
+      if (changeHost(options) || isCrossOrigin) {
+        options.headers["host"] = hostHeader;
+      }
+      currentUri = nextUri;
+      res = await adapter!.fetch(options, requestStream, cancelFuture);
     }
     return checkCookie(res);
   }

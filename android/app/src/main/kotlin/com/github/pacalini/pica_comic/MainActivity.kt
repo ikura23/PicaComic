@@ -179,11 +179,31 @@ class MainActivity: FlutterFragmentActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"pica_comic/settings").setMethodCallHandler{
                 call, res ->
             if(call.method == "link") {
-                val intent = Intent(
-                    android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS,
-                    Uri.parse("package:$packageName"),
-                )
-                startActivity(intent)
+                val primary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    Intent(
+                        android.provider.Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS,
+                        Uri.parse("package:$packageName"),
+                    )
+                } else {
+                    Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName"),
+                    )
+                }
+                try {
+                    startActivity(primary)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    try {
+                        startActivity(
+                            Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName"),
+                            ),
+                        )
+                    } catch (_: Exception) {
+                        // 精简 ROM 无应用详情页时静默降级，避免主线程闪退
+                    }
+                }
                 res.success(null)
             } else if(call.method == "files") {
                 val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -192,7 +212,20 @@ class MainActivity: FlutterFragmentActivity() {
                     Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
                 }
                 intent.data = Uri.parse("package:$packageName")
-                startActivity(intent)
+                try {
+                    startActivity(intent)
+                } catch (_: android.content.ActivityNotFoundException) {
+                    try {
+                        startActivity(
+                            Intent(
+                                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:$packageName"),
+                            ),
+                        )
+                    } catch (_: Exception) {
+                        // 精简 ROM 缺失权限设置页时避免闪退
+                    }
+                }
                 res.success(null)
             } else if(call.method == "files_check") {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

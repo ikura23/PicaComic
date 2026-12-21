@@ -473,7 +473,9 @@ extension ImageExt on ComicReadingPage {
             if (appdata.settings[43] != "1") {
               return false;
             }
-            return updateLocation(context, logic.photoViewController);
+            final controller = logic.activePhotoViewController;
+            if (controller == null) return false;
+            return updateLocation(context, controller);
           },
           child: SizedBox.fromSize(size: viewport, child: buildType4(viewport)),
         );
@@ -504,8 +506,9 @@ extension ImageExt on ComicReadingPage {
               (logic.scrollController.position.pixels >=
                       logic.scrollController.position.maxScrollExtent - 2 &&
                   pointerSignal.scrollDelta.dy > 0)) {
-            logic.photoViewController.updateMultiple(
-                position: logic.photoViewController.position -
+            final controller = logic.activePhotoViewController;
+            controller?.updateMultiple(
+                position: controller.position -
                     Offset(0, pointerSignal.scrollDelta.dy));
           } else if (!App.isMacOS) {
             logic.scrollController.smoothTo(pointerSignal.scrollDelta.dy);

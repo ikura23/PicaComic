@@ -450,7 +450,8 @@ class _NativeAnimatedImageWidgetState extends State<NativeAnimatedImageWidget> {
       widget.viewportWindow?.addListener(_onViewportChanged);
     }
     if (oldWidget.filePath != widget.filePath) {
-      _releaseHandle(rebuild: true);
+      // didUpdateWidget 之后框架立即 build，无需同步触发多余 setState。
+      _releaseHandle(rebuild: false);
       if (_isResidentInViewport) {
         unawaited(_createTexture());
       }

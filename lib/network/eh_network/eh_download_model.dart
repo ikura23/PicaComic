@@ -260,6 +260,8 @@ class EhDownloadingItem extends DownloadingItem{
     onFinish?.call();
   }
 
+  Future<void>? _pendingDownloaderStop;
+
   @override
   pause() async{
     if(downloadType == 0){
@@ -267,8 +269,11 @@ class EhDownloadingItem extends DownloadingItem{
     } else {
       _stop = true;
       _generation++;
-      _downloader?.pause();
+      final active = _downloader;
       _downloader = null;
+      if (active != null) {
+        _pendingDownloaderStop = active.stop();
+      }
     }
   }
 
@@ -279,7 +284,20 @@ class EhDownloadingItem extends DownloadingItem{
     } else {
       _stop = true;
       _generation++;
-      _downloader?.stop();
+      final active = _downloader;
+      _downloader = null;
+      if (active != null) {
+        await active.stop();
+      }
+      final pendingStop = _pendingDownloaderStop;
+      _pendingDownloaderStop = null;
+      if (pendingStop != null) {
+        await pendingStop;
+      }
+      // 若该画廊已存在于下载数据库（例如重复任务或已入库），不误删既有已下载目录。
+      if (DownloadManager().isExists(id)) {
+        return;
+      }
       var directory = Directory(path);
       if(await directory.exists()) {
         await directory.delete(recursive: true);
@@ -311,7 +329,8 @@ class _IsolateDownloader{
 
   final String savePath;
 
-  late ReceivePort port;
+  ReceivePort? port;
+  ReceivePort? _exitPort;
 
   SendPort? sendPort;
   bool _stopped = false;
@@ -324,29 +343,105 @@ class _IsolateDownloader{
       this.onError);
 
   Isolate? isolate;
+  Completer<void>? _exitCompleter;
+  Future<void>? _startFuture;
+  Future<void>? _stopFuture;
 
-  void stop(){
+  Future<void> stop() => _stopFuture ??= _stopInternal();
+
+  Future<void> _stopInternal() async {
     _stopped = true;
     if (sendPort != null) {
-      sendPort!.send("stop");
-      isolate = null;
-      port.close();
+      try {
+        sendPort!.send("stop");
+      } catch (_) {}
+      sendPort = null;
     }
+    // 若启动流程尚未完成（如正在 await getProxy() 或 Isolate.spawn），先等待其收尾，
+    // 防止遗漏刚创建出来的 Isolate。
+    if (_startFuture != null) {
+      try {
+        await _startFuture;
+      } catch (_) {}
+    }
+    if (sendPort != null) {
+      try {
+        sendPort!.send("stop");
+      } catch (_) {}
+      sendPort = null;
+    }
+    final activeIsolate = isolate;
+    final exitDone = _exitCompleter;
+    if (activeIsolate != null) {
+      if (exitDone != null && !exitDone.isCompleted) {
+        try {
+          await exitDone.future.timeout(const Duration(milliseconds: 1500));
+        } catch (_) {
+          activeIsolate.kill(priority: Isolate.immediate);
+          try {
+            await exitDone.future.timeout(const Duration(milliseconds: 500));
+          } catch (_) {}
+        }
+      } else {
+        activeIsolate.kill(priority: Isolate.immediate);
+      }
+    }
+    isolate = null;
+    try {
+      port?.close();
+    } catch (_) {}
+    port = null;
+    try {
+      _exitPort?.close();
+    } catch (_) {}
+    _exitPort = null;
   }
 
   void pause(){
-    stop();
+    unawaited(stop());
   }
 
-  void start() async{
-    port = ReceivePort();
-    isolate = await Isolate.spawn<_DownloadData>(run, _DownloadData(
-        port.sendPort, url, savePath, await getProxy()));
+  void start() {
+    _startFuture ??= _startInternal();
+  }
+
+  Future<void> _startInternal() async {
+    final proxy = await getProxy();
+    if (_stopped) {
+      return;
+    }
+    final receivePort = ReceivePort();
+    final exitPort = ReceivePort();
+    port = receivePort;
+    _exitPort = exitPort;
+    final exitCompleter = Completer<void>();
+    _exitCompleter = exitCompleter;
+    exitPort.listen((_) {
+      if (!exitCompleter.isCompleted) {
+        exitCompleter.complete();
+      }
+      exitPort.close();
+    });
+    final spawned = await Isolate.spawn<_DownloadData>(
+      run,
+      _DownloadData(receivePort.sendPort, url, savePath, proxy),
+      onExit: exitPort.sendPort,
+    );
+    isolate = spawned;
+    if (_stopped) {
+      spawned.kill(priority: Isolate.immediate);
+      return;
+    }
     var total = 0;
-    port.listen((message) {
+    receivePort.listen((message) {
       if(message is SendPort){
         sendPort = message;
-        if (_stopped) stop();
+        if (_stopped) {
+          try {
+            message.send("stop");
+          } catch (_) {}
+          unawaited(stop());
+        }
       } else if(message is DownloadingStatus){
         if (_stopped) return;
         updateInfo(message.downloadedBytes, message.totalBytes+1, message.bytesPerSecond);
@@ -397,15 +492,28 @@ class _IsolateDownloader{
             .whereType<File>()
             .toList()
           ..sort((a, b) => compareNatural(a.path, b.path));
+        const imageExts = {
+          'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif',
+        };
         int index = 0;
         for (var entry in allFiles) {
           var name = entry.path.split(pathSep).last;
-          if (name.endsWith(".zip")) {
+          final lower = name.toLowerCase();
+          if (lower.endsWith(".zip")) {
             entry.deleteSync();
-          } else if (!name.contains("cover") && !name.startsWith("._")) {
+          } else if (lower.endsWith(".download") ||
+              lower.endsWith(".part") ||
+              lower.endsWith(".tmp")) {
+            // 忽略残留临时文件，避免污染阅读页
+            continue;
+          } else if (!lower.contains("cover") && !name.startsWith("._")) {
+            final dot = name.lastIndexOf(".");
+            final ext = dot > 0 ? name.substring(dot + 1).toLowerCase() : "";
+            if (!imageExts.contains(ext)) {
+              continue;
+            }
             var baseName = index.toString();
             index++;
-            var ext = name.contains(".") ? name.split(".").last : "jpg";
             entry.renameSync("$savePath/$baseName.$ext");
           }
         }

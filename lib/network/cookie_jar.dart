@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:pica_comic/foundation/sqlite_connection.dart';
-import 'package:pica_comic/utils/extensions.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 const _createCookiesTableSql = '''
@@ -23,12 +22,15 @@ class CookieJarSql {
   final String path;
 
   late final Future<void> _ready;
+  Future<void>? _initFuture;
 
   CookieJarSql(this.path) {
     _ready = init();
   }
 
-  Future<void> init() async {
+  Future<void> init() => _initFuture ??= _initInternal();
+
+  Future<void> _initInternal() async {
     try {
       await DatabaseGateway.instance.isolateOp(path, (db) {
         db.execute(_createCookiesTableSql);
@@ -38,9 +40,15 @@ class CookieJarSql {
           e.message.contains('file is not a database') != true) {
         rethrow;
       }
-      final broken = File(path);
-      if (await broken.exists()) {
-        await broken.delete();
+      for (final suffix in const ['', '-wal', '-shm', '-journal']) {
+        final broken = File('$path$suffix');
+        try {
+          if (await broken.exists()) {
+            await broken.delete();
+          }
+        } on PathNotFoundException {
+          // 已被并发清理时忽略
+        }
       }
       await DatabaseGateway.instance.isolateOp(path, (db) {
         db.execute(_createCookiesTableSql);
@@ -97,9 +105,13 @@ class CookieJarSql {
     final map = <String, Cookie>{};
     for (final cookie in cookies) {
       if (map.containsKey(cookie.name)) {
-        if (cookie.domain![0] != '.' && map[cookie.name]!.domain![0] == '.') {
+        final curDomain = cookie.domain ?? '';
+        final prevDomain = map[cookie.name]?.domain ?? '';
+        final curHostOnly = curDomain.isNotEmpty && curDomain[0] != '.';
+        final prevDomainWide = prevDomain.isNotEmpty && prevDomain[0] == '.';
+        if (curHostOnly && prevDomainWide) {
           map[cookie.name] = cookie;
-        } else if (cookie.domain!.length > map[cookie.name]!.domain!.length) {
+        } else if (curDomain.length > prevDomain.length) {
           map[cookie.name] = cookie;
         }
       } else {
@@ -147,16 +159,47 @@ class CookieJarSql {
   }
 }
 
+/// 校验并规范化 Cookie Domain，拒绝跨站无关域、公共顶级后缀或非法 IP 父域注入。
+String? _resolveCookieDomain(String? rawDomain, String requestHost) {
+  final host = requestHost.trim().toLowerCase();
+  if (host.isEmpty) {
+    return null;
+  }
+  if (rawDomain == null || rawDomain.trim().isEmpty) {
+    return host;
+  }
+  final normalized = rawDomain.trim().toLowerCase();
+  final hasLeadingDot = normalized.startsWith('.');
+  final bare = hasLeadingDot ? normalized.substring(1) : normalized;
+  if (bare.isEmpty || bare.endsWith('.') || bare.contains('..')) {
+    return null;
+  }
+  final hostIsIp = InternetAddress.tryParse(host) != null;
+  final bareIsIp = InternetAddress.tryParse(bare) != null;
+  if (bare == host) {
+    if (hasLeadingDot && !hostIsIp && bare.contains('.')) {
+      return '.$bare';
+    }
+    return bare;
+  }
+  // 跨主机父域 Cookie：禁止 IP 与单段顶级后缀（如 .com），且必须是当前 host 的真后缀父域。
+  if (hostIsIp || bareIsIp || !bare.contains('.')) {
+    return null;
+  }
+  if (host.endsWith('.$bare')) {
+    return '.$bare';
+  }
+  return null;
+}
+
 void _saveFromResponse(Database db, Uri uri, List<Cookie> cookies) {
-  final current = _loadForRequest(db, uri);
   db.execute('BEGIN TRANSACTION;');
   try {
     for (final cookie in cookies) {
-      final currentCookie = current.firstWhereOrNull((element) =>
-          element.name == cookie.name &&
-          (cookie.path == null || cookie.path!.startsWith(element.path!)));
-      if (currentCookie != null) {
-        cookie.domain = currentCookie.domain;
+      // 校验 Domain 归属，既不借用已有父域扩域，也拒绝恶意站点向无关域或公共后缀注入 Cookie。
+      final effectiveDomain = _resolveCookieDomain(cookie.domain, uri.host);
+      if (effectiveDomain == null) {
+        continue;
       }
       db.execute('''
         INSERT OR REPLACE INTO cookies (name, value, domain, path, expires, secure, httpOnly)
@@ -164,7 +207,7 @@ void _saveFromResponse(Database db, Uri uri, List<Cookie> cookies) {
       ''', [
         cookie.name,
         cookie.value,
-        cookie.domain ?? uri.host,
+        effectiveDomain,
         cookie.path ?? '/',
         cookie.expires?.millisecondsSinceEpoch,
         cookie.secure ? 1 : 0,
@@ -196,9 +239,12 @@ List<Cookie> _loadForRequest(Database db, Uri uri) {
     ''', [cookie.name, cookie.domain, cookie.path]);
   }
 
+  final isHttps = uri.scheme.toLowerCase() == 'https';
   return cookies
       .where((cookie) =>
-          !expired.contains(cookie) && _checkPathMatch(uri, cookie.path))
+          !expired.contains(cookie) &&
+          (!cookie.secure || isHttps) &&
+          _checkPathMatch(uri, cookie.path))
       .toList();
 }
 
@@ -221,8 +267,9 @@ List<Cookie> _loadWithDomain(Database db, String domain) {
 }
 
 List<String> _getAcceptedDomains(String host) {
-  final acceptedDomains = <String>[host];
-  final hostParts = host.split('.');
+  final normalized = host.trim().toLowerCase();
+  final acceptedDomains = <String>[normalized];
+  final hostParts = normalized.split('.');
   for (var i = 0; i < hostParts.length - 1; i++) {
     acceptedDomains.add('.${hostParts.sublist(i).join('.')}');
   }
@@ -230,10 +277,17 @@ List<String> _getAcceptedDomains(String host) {
 }
 
 bool _checkPathMatch(Uri uri, String? cookiePath) {
-  if (cookiePath == null || cookiePath == uri.path || cookiePath == '/') {
+  if (cookiePath == null || cookiePath.isEmpty || cookiePath == '/') {
     return true;
   }
-  return uri.path.startsWith(cookiePath);
+  final reqPath = uri.path.isEmpty ? '/' : uri.path;
+  if (reqPath == cookiePath) {
+    return true;
+  }
+  if (!reqPath.startsWith(cookiePath)) {
+    return false;
+  }
+  return cookiePath.endsWith('/') || reqPath[cookiePath.length] == '/';
 }
 
 class SingleInstanceCookieJar extends CookieJarSql {

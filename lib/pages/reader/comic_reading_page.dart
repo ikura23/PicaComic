@@ -1052,11 +1052,14 @@ class ComicReadingPage extends StatelessWidget {
 
   void share() async {
     var logic = StateController.find<ComicReadingPageLogic>();
+    if (logic.urls.isEmpty) {
+      return;
+    }
     int? index = logic.index - 1;
     if (logic.readingMethod == ReadingMethod.topToBottomContinuously) {
       index = await selectImage();
     }
-    if (index == null) {
+    if (index == null || index < 0 || index >= logic.urls.length) {
       return;
     }
 
@@ -1068,11 +1071,14 @@ class ComicReadingPage extends StatelessWidget {
 
   Future<String?> _persistentCurrentImage() async {
     var logic = StateController.find<ComicReadingPageLogic>();
+    if (logic.urls.isEmpty) {
+      return null;
+    }
     int? index = logic.index - 1;
     if (logic.readingMethod == ReadingMethod.topToBottomContinuously) {
       index = await selectImage();
     }
-    if (index == null) {
+    if (index == null || index < 0 || index >= logic.urls.length) {
       return null;
     }
 
