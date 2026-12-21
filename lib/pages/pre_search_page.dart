@@ -13,6 +13,7 @@ import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:pica_comic/foundation/pair.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/search_result_page.dart';
+import 'package:pica_comic/pages/search/search_language_preset.dart';
 import 'package:pica_comic/pages/search/search_suggestion_tile.dart';
 import 'package:pica_comic/pages/settings/settings_page.dart';
 import 'package:pica_comic/pages/aggregated_search_page.dart';
@@ -58,7 +59,7 @@ class _FloatingSearchBarState extends State<_FloatingSearchBar> {
       margin: const EdgeInsets.symmetric(horizontal: 12) +
           const EdgeInsets.only(top: 8),
       width: double.infinity,
-      height: 48,
+      constraints: const BoxConstraints(minHeight: 48),
       decoration: BoxDecoration(
         color: colorScheme.primaryContainer,
         borderRadius: BorderRadius.circular(32),
@@ -76,9 +77,6 @@ class _FloatingSearchBarState extends State<_FloatingSearchBar> {
             child: TextField(
               controller: widget.controller,
               onChanged: (s) {
-                if (s.length <= 1) {
-                  setState(() {});
-                }
                 widget.onChanged?.call(s);
               },
               focusNode: widget.focusNode,
@@ -95,19 +93,25 @@ class _FloatingSearchBarState extends State<_FloatingSearchBar> {
             ),
           ),
         ),
-        if (widget.controller.text.isNotEmpty)
-          Tooltip(
-            message: "clear",
-            child: IconButton(
-              icon: const Icon(Icons.clear_rounded),
-              iconSize: 18,
-              onPressed: () {
-                setState(() {
-                  widget.controller.text = "";
-                });
-              },
-            ),
-          ),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: widget.controller,
+          builder: (context, value, _) {
+            if (value.text.isEmpty) {
+              return const SizedBox.shrink();
+            }
+            return Tooltip(
+              message: "clear",
+              child: IconButton(
+                icon: const Icon(Icons.clear_rounded),
+                iconSize: 18,
+                onPressed: () {
+                  widget.controller.clear();
+                  widget.onChanged?.call('');
+                },
+              ),
+            );
+          },
+        ),
         Tooltip(
           message: "一键粘贴".tl,
           child: IconButton(
@@ -297,6 +301,8 @@ class PreSearchController extends StateController {
 
   void updateTarget(String i) {
     target = i;
+    // 切换搜索来源时重置本次手动语言覆盖，避免上一源的语言预设残留。
+    language = null;
     updateOptions();
     update();
   }
@@ -350,40 +356,44 @@ class _PreSearchPageState extends State<PreSearchPage> {
       ComicSource.sources.where((element) => element.searchPageData != null);
 
   final FocusNode _focusNode = FocusNode();
+  bool _searchRoutePending = false;
 
   void search([String? s, String? type]) {
-    if (comicSources.isEmpty) return;
-    var keyword = (s ?? controller.text).trim();
+    if (comicSources.isEmpty || _searchRoutePending) return;
+    final rawInput = s ?? controller.text;
+    final keyword = rawInput.trim();
+    final targetKey = type ?? searchController.target;
+    final targetSource = ComicSource.find(targetKey);
+    final supportsLanguageFilter =
+        targetSource?.searchPageData?.enableLanguageFilter == true;
+    final languageOverride =
+        supportsLanguageFilter ? searchController.language : null;
 
-    HistoryManager.addSearchHistory(s ?? controller.text);
-
-    if (searchController.language != null &&
-        searchController.searchPageData.enableLanguageFilter) {
-      // 在添加语言筛选前，先移除掉可能存在的 language: 部分
-      // 主要是为了解决强迫症
-      final languagePattern = RegExp(r'\s*language:\w+');
-      keyword = keyword.replaceAll(languagePattern, '').trim();
-      keyword += " language:${searchController.language}";
-    }
+    HistoryManager.addSearchHistory(rawInput);
 
     var context = App.mainNavigatorKey!.currentContext!;
-
-    if (searchController.aggregatedSearchMode != 0) {
-      // 聚合搜索
-      context.to(
-                () => AggregatedSearchPage(
-          keyword: keyword,
-          displayMode: searchController.aggregatedSearchMode,
-        ),
-      );
-    } else {
-      context.to(
-        () => SearchResultPage(
-          keyword: keyword,
-          sourceKey: type ?? searchController.target,
-          options: searchController.options,
-        ),
-      );
+    _focusNode.unfocus();
+    _searchRoutePending = true;
+    try {
+      final Widget Function() pageBuilder =
+          searchController.aggregatedSearchMode != 0
+              ? () => AggregatedSearchPage(
+                    keyword: keyword,
+                    displayMode: searchController.aggregatedSearchMode,
+                  )
+              : () => SearchResultPage(
+                    keyword: keyword,
+                    sourceKey: targetKey,
+                    options: searchController.options,
+                    languageOverride: languageOverride,
+                  );
+      final routeFuture = context.to(pageBuilder);
+      routeFuture.whenComplete(() {
+        _searchRoutePending = false;
+      });
+    } catch (_) {
+      _searchRoutePending = false;
+      rethrow;
     }
   }
 
@@ -718,6 +728,9 @@ class _PreSearchPageState extends State<PreSearchPage> {
           } else {
             controller.text += "$text ";
           }
+          controller.selection = TextSelection.collapsed(
+            offset: controller.text.length,
+          );
           logic.update([1, 100]);
           _focusNode.requestFocus();
         }
@@ -885,27 +898,26 @@ class _PreSearchPageState extends State<PreSearchPage> {
   }
 
   Widget buildSearchOptions(BuildContext context) {
-    Widget buildLangSelector() {
-      const languages = ["chinese", "japanese", "english"];
-      return Padding(
-        padding: const EdgeInsets.only(top: 8, left: 12, right: 12),
-        child: Row(
-          children: [
-            const SizedBox(
-              width: 8,
-            ),
-            Text("语言".tl),
-            const SizedBox(
-              width: 16,
-            ),
-            Select(
-              initialValue: languages.indexOf(searchController.language ?? ""),
-              onChange: (i) => searchController.language = languages[i],
-              values: languages,
-              outline: true,
-            ),
-          ],
-        ),
+    Widget buildLangSelector(PreSearchController logic) {
+      return ValueListenableBuilder<TextEditingValue>(
+        valueListenable: controller,
+        builder: (context, textValue, _) {
+          final hasManualSyntax =
+              keywordHasExplicitLanguageFilter(textValue.text);
+          final effective = effectiveSearchLanguagePresetValue(
+            enableLanguageFilter: logic.searchPageData.enableLanguageFilter,
+            manualLanguage: logic.language,
+            rawInput: textValue.text,
+          );
+          return SearchLanguagePresetBar(
+            effectiveValue: effective,
+            disabledByManualSyntax: hasManualSyntax,
+            onSelected: (next) {
+              logic.language = next;
+              logic.update(['mode']);
+            },
+          );
+        },
       );
     }
 
@@ -986,7 +998,7 @@ class _PreSearchPageState extends State<PreSearchPage> {
           }
         }
         if (logic.searchPageData.enableLanguageFilter) {
-          children.add(buildLangSelector());
+          children.add(buildLangSelector(logic));
         }
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,

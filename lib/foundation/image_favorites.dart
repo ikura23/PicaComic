@@ -34,21 +34,17 @@ class ImageFavoriteManager {
       return;
     }
     await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-      db.execute("CREATE TABLE IF NOT EXISTS image_favorites ("
-          "id TEXT,"
-          "title TEXT NOT NULL,"
-          "cover TEXT NOT NULL,"
-          "ep INTEGER NOT NULL,"
-          "page INTEGER NOT NULL,"
-          "other TEXT NOT NULL,"
-          "PRIMARY KEY (id, ep, page)"
-          ");");
+      ensureImageFavoriteTable(db);
     });
     _cache = await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-      return db
-          .select("select * from image_favorites;")
-          .map(_imageFavoriteFromRow)
-          .toList();
+      final items = <ImageFavorite>[];
+      for (final row in db.select("select * from image_favorites;")) {
+        final item = _tryImageFavoriteFromRow(row);
+        if (item != null) {
+          items.add(item);
+        }
+      }
+      return items;
     });
   }
 
@@ -56,20 +52,36 @@ class ImageFavoriteManager {
     if (!_available) {
       return;
     }
-    final values = [
-      favorite.id,
-      favorite.title,
-      favorite.imagePath,
-      favorite.ep,
-      favorite.page,
-      jsonEncode(favorite.otherInfo),
-    ];
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-      db.execute("""
-        insert into image_favorites(id, title, cover, ep, page, other)
-        values(?, ?, ?, ?, ?, ?);
-      """, values);
+      ensureImageFavoriteTable(db);
+      db.execute("BEGIN TRANSACTION;");
+      try {
+        final addedAt = prepareImageFavoriteReaddTimestamp(
+            db, favorite.id, favorite.ep, favorite.page, nowMs);
+        db.execute("""
+          insert or replace into image_favorites
+            (id, title, cover, ep, page, other, added_at)
+          values(?, ?, ?, ?, ?, ?, ?);
+        """, [
+          favorite.id,
+          favorite.title,
+          favorite.imagePath,
+          favorite.ep,
+          favorite.page,
+          jsonEncode(favorite.otherInfo),
+          addedAt,
+        ]);
+        db.execute("COMMIT;");
+      } catch (_) {
+        db.execute("ROLLBACK;");
+        rethrow;
+      }
     });
+    _cache.removeWhere((item) =>
+        item.id == favorite.id &&
+        item.ep == favorite.ep &&
+        item.page == favorite.page);
     _cache.add(favorite);
     Webdav.scheduleAutoUpload();
     Future.microtask(
@@ -105,12 +117,19 @@ class ImageFavoriteManager {
     }
     final items = favorites.toList();
     if (items.isEmpty) return;
-    final deletedAt = DateTime.now().millisecondsSinceEpoch;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
     await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-      ensureImageFavoriteTombstoneTable(db);
+      ensureImageFavoriteTable(db);
       db.execute("BEGIN TRANSACTION;");
       try {
         for (final favorite in items) {
+          final deletedAt = nextImageFavoriteDeleteTimestamp(
+            db,
+            favorite.id,
+            favorite.ep,
+            favorite.page,
+            nowMs,
+          );
           db.execute("""
             delete from image_favorites
             where id = ? and ep = ? and page = ?;
@@ -149,13 +168,44 @@ class ImageFavoriteManager {
   static int get length => _cache.length;
 }
 
-ImageFavorite _imageFavoriteFromRow(Row row) {
-  return ImageFavorite(
-    row["id"],
-    row["cover"],
-    row["title"],
-    row["ep"],
-    row["page"],
-    jsonDecode(row["other"]),
-  );
+Map<String, dynamic> _parseImageFavoriteOther(Object? raw) {
+  if (raw is Map) {
+    return Map<String, dynamic>.from(raw);
+  }
+  if (raw is String && raw.trim().isNotEmpty) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {}
+  }
+  return <String, dynamic>{};
+}
+
+ImageFavorite? _tryImageFavoriteFromRow(Row row) {
+  try {
+    final id = row["id"];
+    final cover = row["cover"];
+    final title = row["title"];
+    final ep = row["ep"];
+    final page = row["page"];
+    if (id is! String ||
+        cover is! String ||
+        title is! String ||
+        ep is! int ||
+        page is! int) {
+      return null;
+    }
+    return ImageFavorite(
+      id,
+      cover,
+      title,
+      ep,
+      page,
+      _parseImageFavoriteOther(row["other"]),
+    );
+  } catch (_) {
+    return null;
+  }
 }

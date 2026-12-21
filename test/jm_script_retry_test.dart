@@ -47,14 +47,12 @@ class _ScriptJob extends CustomDownloadingItem {
     ComicInfoData comic,
     List<int> eps, {
     required String id,
-    required Future<Stream<DownloadProgress>> Function(String link) onImage,
-    Future<void> Function()? onStartHook,
+    required this._onImage,
+    this._onStartHook,
     void Function()? onFinish,
     void Function()? onError,
     Future<void> Function()? updateInfo,
-  })  : _onImage = onImage,
-        _onStartHook = onStartHook,
-        super(comic, eps, onFinish, onError, updateInfo, id);
+  }) : super(comic, eps, onFinish, onError, updateInfo, id);
 
   final Future<Stream<DownloadProgress>> Function(String link) _onImage;
   final Future<void> Function()? _onStartHook;

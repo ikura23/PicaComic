@@ -4,84 +4,100 @@ part of 'favorites_page.dart';
 Future<void> newFolder() async {
   return showDialog(
       context: App.globalContext!,
-      builder: (context) {
-        var controller = TextEditingController();
-        String? error;
+      builder: (context) => const _NewFolderDialog());
+}
 
-        return StatefulBuilder(builder: (context, setState) {
-          return ContentDialog(
-            title: "新建收藏夹".tl,
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: controller,
-                  decoration: InputDecoration(
-                    hintText: "名称".tl,
-                    errorText: error,
-                  ),
-                  onChanged: (s) {
-                    if (error != null) {
-                      setState(() {
-                        error = null;
-                      });
-                    }
-                  },
-                ),
-              ],
-            ).paddingHorizontal(16),
-            actions: [
-              TextButton(
-                child: Text("从文件导入".tl),
-                onPressed: () async {
-                  var data = await getDataFromUserSelectedFile(["json"]);
-                  if (!context.mounted) return;
-                  if (data == null) return;
-                  try {
-                    var (err, msg) = LocalFavoritesManager().loadFolderData(data);
-                    if (err) {
-                      showToast(message: msg);
-                      return;
-                    }
-                  } catch (e) {
-                    showToast(message: "导入失败".tl);
-                    return;
-                  }
-                  Navigator.of(context).pop();
-                },
-              ).paddingRight(4),
-              TextButton(
-                child: Text("从网络导入".tl),
-                onPressed: () async {
-                  Navigator.of(context).pop();
-                  await Future.delayed(const Duration(milliseconds: 200));
-                  networkToLocal();
-                },
-              ).paddingRight(4),
-              FilledButton(
-                onPressed: () {
-                  var e = validateFolderName(controller.text);
-                  if (e != null) {
-                    setState(() {
-                      error = e;
-                    });
-                  } else {
-                    try {
-                      LocalFavoritesManager().createFolder(controller.text);
-                      Navigator.of(context).pop();
-                    } catch (e) {
-                      setState(() {
-                        error = e.toString();
-                      });
-                    }
-                  }
-                },
-                child: Text("创建".tl),
-              ),
-            ],
-          );
-        });
-      });
+class _NewFolderDialog extends StatefulWidget {
+  const _NewFolderDialog();
+
+  @override
+  State<_NewFolderDialog> createState() => _NewFolderDialogState();
+}
+
+class _NewFolderDialogState extends State<_NewFolderDialog> {
+  final controller = TextEditingController();
+  String? error;
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ContentDialog(
+      title: "新建收藏夹".tl,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: controller,
+            decoration: InputDecoration(
+              hintText: "名称".tl,
+              errorText: error,
+            ),
+            onChanged: (s) {
+              if (error != null) {
+                setState(() {
+                  error = null;
+                });
+              }
+            },
+          ),
+        ],
+      ).paddingHorizontal(16),
+      actions: [
+        TextButton(
+          child: Text("从文件导入".tl),
+          onPressed: () async {
+            var data = await getDataFromUserSelectedFile(["json"]);
+            if (!context.mounted) return;
+            if (data == null) return;
+            try {
+              var (err, msg) = LocalFavoritesManager().loadFolderData(data);
+              if (err) {
+                showToast(message: msg);
+                return;
+              }
+            } catch (e) {
+              showToast(message: "导入失败".tl);
+              return;
+            }
+            Navigator.of(context).pop();
+          },
+        ).paddingRight(4),
+        TextButton(
+          child: Text("从网络导入".tl),
+          onPressed: () async {
+            Navigator.of(context).pop();
+            await Future.delayed(const Duration(milliseconds: 200));
+            networkToLocal();
+          },
+        ).paddingRight(4),
+        FilledButton(
+          onPressed: () {
+            var e = validateFolderName(controller.text);
+            if (e != null) {
+              setState(() {
+                error = e;
+              });
+            } else {
+              try {
+                LocalFavoritesManager().createFolder(controller.text);
+                Navigator.of(context).pop();
+              } catch (e) {
+                setState(() {
+                  error = e.toString();
+                });
+              }
+            }
+          },
+          child: Text("创建".tl),
+        ),
+      ],
+    );
+  }
 }
 
 String? validateFolderName(String newFolderName) {
@@ -96,194 +112,6 @@ String? validateFolderName(String newFolderName) {
     return "Folder already exists".tl;
   }
   return null;
-}
-
-void addFavorite(List<BaseComic> comics, String sourceKey) {
-  var folders = LocalFavoritesManager().folderNames;
-
-  showDialog(
-    context: App.globalContext!,
-    builder: (context) {
-      String? selectedFolder;
-
-      return StatefulBuilder(builder: (context, setState) {
-        return ContentDialog(
-          title: "选择一个文件夹".tl,
-          content: ListTile(
-            title: Text("Folder".tl),
-            trailing: DropdownButton<String>(
-              value: selectedFolder,
-              items: folders.map((f) => DropdownMenuItem(
-                value: f,
-                child: Text(f),
-              )).toList(),
-              onChanged: (v) {
-                setState(() {
-                  selectedFolder = v;
-                });
-              },
-            ),
-          ),
-          actions: [
-            FilledButton(
-              onPressed: () {
-                if (selectedFolder != null) {
-                  for (var comic in comics) {
-                    LocalFavoritesManager().addComic(
-                      selectedFolder!,
-                      FavoriteItem(
-                        target: comic.id,
-                        name: comic.title,
-                        coverPath: comic.cover,
-                        author: comic.subTitle,
-                        type: FavoriteType(sourceKey.hashCode),
-                        tags: comic.tags,
-                      ),
-                    );
-                  }
-                  Navigator.of(context).pop();
-                }
-              },
-              child: Text("确认".tl),
-            ),
-          ],
-        );
-      });
-    },
-  );
-}
-
-Future<List<FavoriteItem>> updateComicsInfo(String folder) async {
-  var comics = LocalFavoritesManager().getAllComics(folder);
-  try {
-    for (final comic in comics) {
-      final source = comic.type.comicSource;
-      if (source.isBuiltIn) throw "请先添加对应漫画源".tl;
-      if (source.loadComicInfo == null) throw "漫画源不支持加载详情".tl;
-    }
-  } catch (e) {
-    showToast(message: e.toString());
-    return comics;
-  }
-
-  Future<void> updateSingleComic(int index) async {
-    int retry = 3;
-
-    while (true) {
-      try {
-        var c = comics[index];
-        var comicSource = c.type.comicSource;
-        if (comicSource.isBuiltIn) throw "请先添加对应漫画源".tl;
-
-        var newInfo = (await comicSource.loadComicInfo!(c.target)).data;
-
-        var newTags = <String>[];
-        for (var entry in newInfo.tags.entries) {
-          const shouldIgnore = ['author', 'artist', 'time'];
-          var namespace = entry.key;
-          if (shouldIgnore.contains(namespace.toLowerCase())) {
-            continue;
-          }
-          for (var tag in entry.value) {
-            newTags.add("$namespace:$tag");
-          }
-        }
-
-        comics[index] = FavoriteItem(
-          target: c.target,
-          name: newInfo.title,
-          coverPath: newInfo.cover,
-          author: newInfo.subTitle ??
-              newInfo.tags['author']?.firstOrNull ??
-              c.author,
-          type: c.type,
-          tags: newTags,
-        );
-
-        LocalFavoritesManager().updateInfo(folder, comics[index]);
-        return;
-      } catch (e) {
-        retry--;
-        if (retry == 0) {
-          rethrow;
-        }
-        continue;
-      }
-    }
-  }
-
-  var finished = ValueNotifier(0);
-
-  var errors = 0;
-
-  var index = 0;
-
-  bool isCanceled = false;
-
-  showDialog(
-    context: App.globalContext!,
-    builder: (context) {
-      return ValueListenableBuilder(
-        valueListenable: finished,
-        builder: (context, value, child) {
-          var isFinished = value == comics.length;
-          return ContentDialog(
-            title: isFinished ? "Finished".tl : "Updating".tl,
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const SizedBox(height: 4),
-                LinearProgressIndicator(
-                  value: value / comics.length,
-                ),
-                const SizedBox(height: 4),
-                Text("$value/${comics.length}"),
-                const SizedBox(height: 4),
-                if (errors > 0) Text("Errors: $errors"),
-              ],
-            ).paddingHorizontal(16),
-            actions: [
-              Button.filled(
-                color: isFinished ? null : Theme.of(context).colorScheme.error,
-                onPressed: () {
-                  isCanceled = true;
-                  Navigator.of(context).pop();
-                },
-                child: isFinished ? Text("OK".tl) : Text("Cancel".tl),
-              ),
-            ],
-          );
-        },
-      );
-    },
-  ).then((_) {
-    isCanceled = true;
-  });
-
-  while (index < comics.length) {
-    var futures = <Future>[];
-    const maxConcurrency = 4;
-
-    if (isCanceled) {
-      return comics;
-    }
-
-    for (var i = 0; i < maxConcurrency; i++) {
-      if (index + i >= comics.length) break;
-      futures.add(updateSingleComic(index + i).then((v) {
-        finished.value++;
-      }, onError: (_) {
-        errors++;
-        finished.value++;
-      }));
-    }
-
-    await Future.wait(futures);
-    index += maxConcurrency;
-  }
-
-  return comics;
 }
 
 Future<void> sortFolders({VoidCallback? onReorder}) async {

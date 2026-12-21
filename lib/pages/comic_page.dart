@@ -10,6 +10,7 @@ import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/comic_details_cache.dart';
 import 'package:pica_comic/components/comment.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/components/episode_grid.dart';
 import 'package:pica_comic/components/select_download_eps.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -2559,94 +2560,28 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
 
     yield const SliverPadding(padding: EdgeInsets.all(6));
 
-    int length = eps!.eps.length;
-
-    if (!_logic.showFullEps) {
-      length = math.min(length, 20);
-    }
-
-    yield SliverPadding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      sliver: SliverGrid(
-        delegate: SliverChildBuilderDelegate(childCount: length, (context, i) {
-          if (_logic.reverseEpsOrder) {
-            i = eps!.eps.length - i - 1;
-          }
-          final epNumber = i + 1;
-          bool visited =
-              (_logic.history?.readEpisode ?? const {}).contains(epNumber);
-          bool isSelected =
-              _logic.selectingReadEps && _logic.selectedReadEps.contains(epNumber);
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
-            child: InkWell(
-              borderRadius: const BorderRadius.all(Radius.circular(16)),
-              child: Material(
-                elevation: isSelected ? 0 : 5,
-                color: isSelected
-                    ? colorScheme.primaryContainer
-                    : colorScheme.surface,
-                surfaceTintColor: colorScheme.surfaceTint,
-                shape: RoundedRectangleBorder(
-                  borderRadius: const BorderRadius.all(Radius.circular(12)),
-                  side: isSelected
-                      ? BorderSide(color: colorScheme.primary, width: 1.5)
-                      : BorderSide.none,
-                ),
-                shadowColor: Colors.transparent,
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  child: Center(
-                    child: Text(
-                      eps!.eps[i],
-                      maxLines: 1,
-                      textAlign: TextAlign.center,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: isSelected
-                            ? colorScheme.onPrimaryContainer
-                            : (visited ? colorScheme.outline : null),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              onTap: () {
-                if (_logic.selectingReadEps) {
-                  if (_logic.selectedReadEps.contains(epNumber)) {
-                    _logic.selectedReadEps.remove(epNumber);
-                  } else {
-                    _logic.selectedReadEps.add(epNumber);
-                  }
-                  _logic.update();
-                } else {
-                  eps!.onTap(i);
-                }
-              },
-            ),
-          );
-        }),
-        gridDelegate: const SliverGridDelegateWithFixedHeight(
-            maxCrossAxisExtent: 200, itemHeight: 48),
-      ),
+    yield EpisodeGridSliver(
+      titles: eps!.eps,
+      reverseOrder: _logic.reverseEpsOrder,
+      readEpisodes: _logic.history?.readEpisode ?? const <int>{},
+      selectingReadEps: _logic.selectingReadEps,
+      selectedReadEps: _logic.selectedReadEps,
+      showFull: _logic.showFullEps,
+      onSelectionChanged: _logic.update,
+      onEpisodeTap: (episodeIndex, _) => eps!.onTap(episodeIndex),
     );
 
-    if (eps!.eps.length > 20 && !_logic.showFullEps) {
+    if (shouldShowFullEpisodeButton(eps!.eps.length, _logic.showFullEps)) {
       yield SliverToBoxAdapter(
         child: Align(
           alignment: Alignment.center,
-          child: FilledButton.tonal(
-            style: ButtonStyle(
-              shape: WidgetStateProperty.all(const RoundedRectangleBorder(
-                  borderRadius: BorderRadius.all(Radius.circular(8)))),
-            ),
+          child: EpisodeShowAllButton(
+            total: eps!.eps.length,
             onPressed: () {
               _logic.showFullEps = true;
               _logic.update();
             },
-            child: Text("${"显示全部".tl} (${eps!.eps.length})"),
-          ).paddingTop(12),
+          ),
         ),
       );
     }
@@ -2677,11 +2612,13 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
       ),
     );
 
+    final groupOffset = groupedEpisodeOffset(
+      eps!.groupedEps!,
+      groupNames,
+      currentGroupIndex,
+    );
+
     if (_logic.selectingReadEps) {
-      int groupOffset = 0;
-      for (int j = 0; j < currentGroupIndex; j++) {
-        groupOffset += eps!.groupedEps![groupNames[j]]!.length;
-      }
       yield _buildBatchReadToolbar(
         context,
         colorScheme,
@@ -2691,100 +2628,30 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
 
     yield const SliverPadding(padding: EdgeInsets.all(4));
 
-    int length = groupEps.length;
-
-    if (!_logic.showFullEps) {
-      length = math.min(length, 20);
-    }
-
-    yield SliverPadding(
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      sliver: SliverGrid(
-        delegate: SliverChildBuilderDelegate(childCount: length, (context, i) {
-          var epIndexInGroup = i;
-          if (_logic.reverseEpsOrder) {
-            epIndexInGroup = groupEps.length - i - 1;
-          }
-          int chapterIndex = 0;
-          for (int j = 0; j < currentGroupIndex; j++) {
-            chapterIndex += eps!.groupedEps![groupNames[j]]!.length;
-          }
-          chapterIndex += epIndexInGroup;
-          final epNumber = chapterIndex + 1;
-          bool visited = (_logic.history?.readEpisode ?? const {})
-              .contains(epNumber);
-          bool isSelected =
-              _logic.selectingReadEps && _logic.selectedReadEps.contains(epNumber);
-          return Padding(
-            padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
-            child: InkWell(
-              borderRadius: const BorderRadius.all(Radius.circular(16)),
-              child: Material(
-                elevation: isSelected ? 0 : 5,
-                color: isSelected
-                    ? colorScheme.primaryContainer
-                    : colorScheme.surface,
-                surfaceTintColor: colorScheme.surfaceTint,
-                shape: RoundedRectangleBorder(
-                  borderRadius: const BorderRadius.all(Radius.circular(12)),
-                  side: isSelected
-                      ? BorderSide(color: colorScheme.primary, width: 1.5)
-                      : BorderSide.none,
-                ),
-                shadowColor: Colors.transparent,
-                child: Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  child: Center(
-                    child: Text(
-                      groupEps[epIndexInGroup],
-                      maxLines: 1,
-                      textAlign: TextAlign.center,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: isSelected
-                            ? colorScheme.onPrimaryContainer
-                            : (visited ? colorScheme.outline : null),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              onTap: () {
-                if (_logic.selectingReadEps) {
-                  if (_logic.selectedReadEps.contains(epNumber)) {
-                    _logic.selectedReadEps.remove(epNumber);
-                  } else {
-                    _logic.selectedReadEps.add(epNumber);
-                  }
-                  _logic.update();
-                } else {
-                  eps!.onGroupedTap!(currentGroupIndex, epIndexInGroup);
-                }
-              },
-            ),
-          );
-        }),
-        gridDelegate: const SliverGridDelegateWithFixedHeight(
-            maxCrossAxisExtent: 200, itemHeight: 48),
-      ),
+    yield EpisodeGridSliver(
+      titles: groupEps,
+      baseOffset: groupOffset,
+      reverseOrder: _logic.reverseEpsOrder,
+      readEpisodes: _logic.history?.readEpisode ?? const <int>{},
+      selectingReadEps: _logic.selectingReadEps,
+      selectedReadEps: _logic.selectedReadEps,
+      showFull: _logic.showFullEps,
+      onSelectionChanged: _logic.update,
+      onEpisodeTap: (episodeIndex, _) =>
+          eps!.onGroupedTap!(currentGroupIndex, episodeIndex),
     );
 
-    if (groupEps.length > 20 && !_logic.showFullEps) {
+    if (shouldShowFullEpisodeButton(groupEps.length, _logic.showFullEps)) {
       yield SliverToBoxAdapter(
         child: Align(
           alignment: Alignment.center,
-          child: FilledButton.tonal(
-            style: ButtonStyle(
-              shape: WidgetStateProperty.all(const RoundedRectangleBorder(
-                  borderRadius: BorderRadius.all(Radius.circular(8)))),
-            ),
+          child: EpisodeShowAllButton(
+            total: groupEps.length,
             onPressed: () {
               _logic.showFullEps = true;
               _logic.update();
             },
-            child: Text("${"显示全部".tl} (${groupEps.length})"),
-          ).paddingTop(12),
+          ),
         ),
       );
     }

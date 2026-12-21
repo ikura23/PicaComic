@@ -32,12 +32,12 @@ class ComicCommentsManagerPage extends StatefulWidget {
 }
 
 class _ComicCommentsManagerPageState extends State<ComicCommentsManagerPage> {
-  List<_ComicCommentItem> _comics = [];
-  List<_ComicCommentItem> _filteredComics = [];
-  bool _loading = true;
+  late final _CommentManagerListController<_ComicCommentItem> _controller =
+      _CommentManagerListController<_ComicCommentItem>(
+    pageSize: _comicCommentsPageSize,
+    matches: _matchesComic,
+  );
   int _totalSize = 0;
-  int _currentPage = 1;
-  final TextEditingController _searchController = TextEditingController();
 
   @override
   void initState() {
@@ -47,7 +47,7 @@ class _ComicCommentsManagerPageState extends State<ComicCommentsManagerPage> {
 
   @override
   void dispose() {
-    _searchController.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
@@ -80,168 +80,77 @@ class _ComicCommentsManagerPageState extends State<ComicCommentsManagerPage> {
 
     var totalSize = comics.fold(0, (sum, c) => sum + c.fileSize);
 
+    if (!mounted) return;
     setState(() {
-      _comics = comics;
+      _controller.setItems(comics);
       _totalSize = totalSize;
-      _loading = false;
-      _rebuildComicView();
     });
   }
 
-  int get _maxPage =>
-      _calculatePageCount(_filteredComics.length, _comicCommentsPageSize);
-
   int get _totalComments =>
-      _comics.fold(0, (sum, c) => sum + c.comments.length);
+      _controller.items.fold(0, (sum, c) => sum + c.comments.length);
 
   int get _filteredComments =>
-      _filteredComics.fold(0, (sum, c) => sum + c.comments.length);
+      _controller.filtered.fold(0, (sum, c) => sum + c.comments.length);
 
-  List<_ComicCommentItem> get _pageComics =>
-      _slicePageItems(_filteredComics, _currentPage, _comicCommentsPageSize);
-
-  bool _matchesComic(_ComicCommentItem comic, String keyword) {
+  static bool _matchesComic(_ComicCommentItem comic, String keyword) {
     return comic.displayName.toLowerCase().contains(keyword) ||
         comic.comicId.toLowerCase().contains(keyword) ||
         comic.sourceKey.toLowerCase().contains(keyword);
   }
 
-  void _rebuildComicView({bool resetPage = false}) {
-    var keyword = _searchController.text.trim().toLowerCase();
-    _filteredComics = keyword.isEmpty
-        ? List<_ComicCommentItem>.from(_comics)
-        : _comics.where((comic) => _matchesComic(comic, keyword)).toList();
-
-    if (_filteredComics.isEmpty) {
-      _currentPage = 1;
-      return;
-    }
-
-    _currentPage = resetPage ? 1 : _normalizePage(_currentPage, _maxPage);
-  }
-
-  void _onSearchChanged(String _) {
+  void _onSearchChanged(String value) {
     setState(() {
-      _rebuildComicView(resetPage: true);
+      _controller.onSearchChanged(value);
     });
   }
 
   void _nextPage() {
-    if (_currentPage >= _maxPage) {
+    if (!_controller.nextPage()) {
       showToast(message: "已经是最后一页了".tl);
       return;
     }
-    setState(() {
-      _currentPage++;
-    });
+    setState(() {});
   }
 
   void _prevPage() {
-    if (_currentPage <= 1) {
+    if (!_controller.previousPage()) {
       showToast(message: "已经是第一页了".tl);
       return;
     }
-    setState(() {
-      _currentPage--;
-    });
+    setState(() {});
   }
 
   Future<void> _selectPage() async {
     await _selectManagerPage(
       context: context,
-      maxPage: _maxPage,
+      maxPage: _controller.maxPage,
       onSelected: (page) {
         setState(() {
-          _currentPage = page;
+          _controller.selectPage(page);
         });
       },
     );
   }
 
-  String _formatSize(int bytes) {
-    if (bytes < 1024) return "$bytes B";
-    if (bytes < 1024 * 1024) return "${(bytes / 1024).toStringAsFixed(1)} KB";
-    return "${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB";
-  }
-
-  String _formatDate(DateTime? date) {
-    if (date == null) return "";
-    return "${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}";
-  }
-
   Future<void> _deleteComic(_ComicCommentItem comic) async {
     var displayName = comic.displayName;
-    var confirmed = await showDialog<bool>(
+    await _confirmAndDeleteCommentManagerItem(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text("确认删除".tl),
-        content: Text("确定要删除《$displayName》的 ${comic.comments.length} 条评论吗？".tl),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text("取消".tl),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text("删除".tl,
-                style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          ),
-        ],
-      ),
+      content: "确定要删除《$displayName》的 ${comic.comments.length} 条评论吗？".tl,
+      delete: () =>
+          ComicCommentsStorage.deleteComicComments(comic.sourceKey, comic.comicId),
+      reload: _loadData,
     );
-
-    if (confirmed == true) {
-      var success = await ComicCommentsStorage.deleteComicComments(
-          comic.sourceKey, comic.comicId);
-      if (success) {
-        await _loadData();
-        if (mounted) {
-          context.showMessage(message: "删除成功".tl);
-        }
-      } else {
-        if (mounted) {
-          context.showMessage(message: "删除失败".tl);
-        }
-      }
-    }
   }
 
   Future<void> _deleteAll() async {
-    var confirmed = await showDialog<bool>(
+    await _deleteAllCommentManagerData(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text("确认删除全部".tl),
-        content: Text("确定要删除所有已保存的普通评论吗？此操作不可恢复。".tl),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text("取消".tl),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text("全部删除".tl,
-                style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          ),
-        ],
-      ),
+      content: "确定要删除所有已保存的普通评论吗？此操作不可恢复。".tl,
+      directoryName: "comic_comments",
+      reload: _loadData,
     );
-
-    if (confirmed == true) {
-      try {
-        var baseDir = Directory("${App.dataPath}/comic_comments");
-        if (await baseDir.exists()) {
-          await baseDir.delete(recursive: true);
-        }
-        await _loadData();
-        if (mounted) {
-          context.showMessage(message: "已全部删除".tl);
-        }
-      } catch (e) {
-        if (mounted) {
-          context.showMessage(message: "删除失败: $e".tl);
-        }
-      }
-    }
   }
 
   void _viewComic(_ComicCommentItem comic) {
@@ -250,14 +159,16 @@ class _ComicCommentsManagerPageState extends State<ComicCommentsManagerPage> {
 
   @override
   Widget build(BuildContext context) {
-    var pageComics = _pageComics;
-    var hasKeyword = _searchController.text.trim().isNotEmpty;
+    var comics = _controller.items;
+    var filteredComics = _controller.filtered;
+    var pageComics = _controller.pageItems;
+    var hasKeyword = _controller.hasKeyword;
 
     return Scaffold(
       appBar: Appbar(
         title: Text("已保存的普通评论".tl),
         actions: [
-          if (_comics.isNotEmpty)
+          if (comics.isNotEmpty)
             IconButton(
               onPressed: _deleteAll,
               icon: const Icon(Icons.delete_forever),
@@ -265,98 +176,44 @@ class _ComicCommentsManagerPageState extends State<ComicCommentsManagerPage> {
             ),
         ],
       ),
-      body: _loading
+      body: _controller.loading
           ? const Center(child: CircularProgressIndicator())
-          : _comics.isEmpty
-              ? Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.folder_open,
-                          size: 64,
-                          color: Theme.of(context).colorScheme.outline),
-                      const SizedBox(height: 16),
-                      Text("暂无已保存的评论".tl,
-                          style: TextStyle(
-                              color: Theme.of(context).colorScheme.outline)),
-                    ],
-                  ),
+          : comics.isEmpty
+              ? const _CommentManagerEmptyHint(
+                  icon: Icons.folder_open,
+                  message: "暂无已保存的评论",
                 )
               : Column(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(16),
+                    _CommentManagerSummaryCard(
+                      summary:
+                          "共 ${filteredComics.length} / ${comics.length} 个漫画, $_filteredComments / $_totalComments 条评论",
+                      totalSize: _totalSize,
                       margin: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context)
-                            .colorScheme
-                            .surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.storage,
-                              color: Theme.of(context).colorScheme.primary),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  "共 ${_filteredComics.length} / ${_comics.length} 个漫画, $_filteredComments / $_totalComments 条评论"
-                                      .tl,
-                                ),
-                                Text("占用空间: ${_formatSize(_totalSize)}".tl,
-                                    style: TextStyle(
-                                        fontSize: 12,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .outline)),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
                       child: _buildManagerSearchBox(
                         context: context,
-                        controller: _searchController,
+                        controller: _controller.searchController,
                         hintText: "搜索漫画名或 ID",
                         onChanged: _onSearchChanged,
                       ),
                     ),
-                    if (_filteredComics.isNotEmpty)
+                    if (filteredComics.isNotEmpty)
                       _buildManagerPageSelector(
                         context: context,
-                        currentPage: _currentPage,
-                        totalPages: _maxPage,
+                        currentPage: _controller.currentPage,
+                        totalPages: _controller.maxPage,
                         onPrevPage: _prevPage,
                         onNextPage: _nextPage,
                         onSelectPage: _selectPage,
                       ),
                     Expanded(
-                      child: _filteredComics.isEmpty
-                          ? Center(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(Icons.search_off,
-                                      size: 64,
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .outline),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    hasKeyword ? "没有匹配的搜索结果".tl : "暂无已保存的评论".tl,
-                                    style: TextStyle(
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .outline),
-                                  ),
-                                ],
-                              ),
+                      child: filteredComics.isEmpty
+                          ? _CommentManagerEmptyHint(
+                              icon: Icons.search_off,
+                              message: hasKeyword ? "没有匹配的搜索结果" : "暂无已保存的评论",
                             )
                           : ListView.builder(
                               padding:
@@ -396,7 +253,7 @@ class _ComicCommentsManagerPageState extends State<ComicCommentsManagerPage> {
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                     subtitle: Text(
-                                        "$subtitle · ${_formatDate(comic.savedAt)}"
+                                        "$subtitle · ${_formatCommentManagerDate(comic.savedAt)}"
                                             .tl),
                                     trailing: Row(
                                       mainAxisSize: MainAxisSize.min,
@@ -422,13 +279,13 @@ class _ComicCommentsManagerPageState extends State<ComicCommentsManagerPage> {
                               },
                             ),
                     ),
-                    if (_filteredComics.isNotEmpty)
+                    if (filteredComics.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: _buildManagerPageSelector(
                           context: context,
-                          currentPage: _currentPage,
-                          totalPages: _maxPage,
+                          currentPage: _controller.currentPage,
+                          totalPages: _controller.maxPage,
                           onPrevPage: _prevPage,
                           onNextPage: _nextPage,
                           onSelectPage: _selectPage,
@@ -461,11 +318,6 @@ class _ComicCommentsDetailPageState extends State<_ComicCommentsDetailPage> {
         .toList();
   }
 
-  String _formatDate(DateTime? date) {
-    if (date == null) return "";
-    return "${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}";
-  }
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -477,7 +329,7 @@ class _ComicCommentsDetailPageState extends State<_ComicCommentsDetailPage> {
             Text(widget.comic.displayName,
                 style: const TextStyle(fontSize: 18)),
             Text(
-              "${widget.comic.sourceKey} · ${_comments.length}条评论 · ${_formatDate(widget.comic.savedAt)}"
+              "${widget.comic.sourceKey} · ${_comments.length}条评论 · ${_formatCommentManagerDate(widget.comic.savedAt)}"
                   .tl,
               style: const TextStyle(fontSize: 12),
               maxLines: 1,

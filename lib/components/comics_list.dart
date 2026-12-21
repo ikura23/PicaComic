@@ -185,6 +185,13 @@ abstract class ComicsPage<T extends BaseComic> extends StatelessWidget {
     Widget? removeSliver(Widget? widget) {
       if (widget == null) return null;
 
+      if (widget is SearchResultHeaderSliver) {
+        return SizedBox(
+          height: searchResultHeaderHeightFor(context, widget.width),
+          child: widget.child,
+        );
+      }
+
       if (widget is SliverToBoxAdapter) {
         return widget.child;
       }

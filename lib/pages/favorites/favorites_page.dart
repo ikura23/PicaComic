@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/components/page_number_dialog.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';

@@ -10,15 +10,11 @@ import 'package:pica_comic/network/favorite_download.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'support/slim_fixtures_io.dart';
+
 final _gif = base64Decode(
   'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==',
 );
-
-Directory _createBuildTemp(String prefix) {
-  final build = Directory('build');
-  if (!build.existsSync()) build.createSync(recursive: true);
-  return build.createTempSync(prefix);
-}
 
 Map<String, dynamic> _favoriteMap(String id, {String? directory}) {
   final task = FavoriteDownloading(
@@ -104,7 +100,7 @@ void main() {
 
   setUpAll(() async {
     SharedPreferences.setMockInitialValues({});
-    appRoot = _createBuildTemp('pica-safety-queue-app-');
+    appRoot = createBuildTemp('pica-safety-queue-app-');
     App.dataPath = App.cachePath = appRoot.path;
   });
 
@@ -119,7 +115,7 @@ void main() {
     manager.isDownloading = false;
     manager.setPathHealth(DownloadPathHealth.ready);
     appdata.settings[22] = '';
-    temp = _createBuildTemp('pica-safety-queue-');
+    temp = createBuildTemp('pica-safety-queue-');
   });
 
   tearDown(() async {

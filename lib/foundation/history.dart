@@ -171,25 +171,7 @@ base class History extends LinkedListEntry<History> {
     return 'NewHistory{type: $type, time: $time, title: $title, subtitle: $subtitle, cover: $cover, ep: $ep, page: $page, target: $target}';
   }
 
-  History.fromRow(Row row)
-      : type = HistoryType(_parseStoredInt(row["type"])),
-        time = _parseStoredTime(row["time"]),
-        title = _parseStoredString(row["title"]),
-        subtitle = _parseStoredString(row["subtitle"]),
-        cover = _parseStoredString(row["cover"]),
-        ep = _parseStoredInt(row["ep"]),
-        page = _parseStoredPage(row["page"]),
-        target = _parseStoredString(row["target"]),
-        readEpisode = _parseStoredReadEpisode(row["readEpisode"]),
-        maxPage = row["max_page"] == null
-            ? null
-            : _parseStoredInt(row["max_page"]),
-        tags = _parseStoredTags(
-          row.keys.contains("tags") ? row["tags"] : null,
-        ),
-        scrollOffset = _parseStoredScrollOffset(
-          row.keys.contains("scroll_offset") ? row["scroll_offset"] : null,
-        );
+  History.fromRow(Row row) : this.fromMap(row);
 
   static int _parseStoredInt(Object? raw) {
     if (raw is num && raw.isFinite) return raw.toInt();
@@ -212,10 +194,7 @@ base class History extends LinkedListEntry<History> {
     return 0;
   }
 
-  static String _parseStoredString(Object? raw) {
-    if (raw == null) return '';
-    return raw.toString();
-  }
+  static String _parseStoredString(Object? raw) => raw?.toString() ?? '';
 
   static DateTime _parseStoredTime(Object? raw) {
     int? ms;
@@ -281,11 +260,7 @@ base class History extends LinkedListEntry<History> {
   static List<String> _parseStoredTags(Object? raw) {
     if (raw == null) return <String>[];
     if (raw is List) {
-      return raw
-          .where((e) => e != null)
-          .map((e) => e.toString().trim())
-          .where((e) => e.isNotEmpty)
-          .toList();
+      return _cleanStoredTags(raw);
     }
     final text = raw.toString().trim();
     if (text.isEmpty) return <String>[];
@@ -293,11 +268,7 @@ base class History extends LinkedListEntry<History> {
       try {
         final decoded = jsonDecode(text);
         if (decoded is List) {
-          return decoded
-              .where((e) => e != null)
-              .map((e) => e.toString().trim())
-              .where((e) => e.isNotEmpty)
-              .toList();
+          return _cleanStoredTags(decoded);
         }
       } catch (_) {}
     }
@@ -307,6 +278,12 @@ base class History extends LinkedListEntry<History> {
         .where((e) => e.isNotEmpty)
         .toList();
   }
+
+  static List<String> _cleanStoredTags(Iterable raw) => raw
+      .where((e) => e != null)
+      .map((e) => e.toString().trim())
+      .where((e) => e.isNotEmpty)
+      .toList();
 
   static Future<History> findOrCreate(
     HistoryMixin model, {
@@ -383,74 +360,48 @@ class HistoryManager {
           LogLevel.info, "HistoryManager.tryUpdateDb", "db file not exist");
       return;
     }
+    // 仅在真正完成合并后才删除临时库，防止本地库不可用时静默销毁待合并历史。
+    var shouldDeleteTempFile = false;
     try {
-      var images = <ImageFavorite>[];
-      if (_ensureDbAvailable()) {
-        final merged = await DatabaseGateway.instance
-            .isolateOp<({SyncMergeStats stats, List<ImageFavorite> images})>(
-          _dbPath,
-          (localDb) {
-            final remoteDb = sqlite3.open(file.path, mode: OpenMode.readOnly);
-            final extractedImages = <ImageFavorite>[];
-            try {
-              final tables = remoteDb
-                  .select("SELECT name FROM sqlite_master WHERE type='table';")
-                  .map((row) => row["name"] as String)
-                  .toSet();
-              if (tables.contains("image_favorites")) {
-                for (final e
-                    in remoteDb.select("select * from image_favorites;")) {
-                  try {
-                    final rawOther = e["other"];
-                    final other = rawOther is String && rawOther.isNotEmpty
-                        ? jsonDecode(rawOther)
-                        : <String, dynamic>{};
-                    extractedImages.add(ImageFavorite(
-                      e["id"],
-                      e["cover"],
-                      e["title"],
-                      e["ep"],
-                      e["page"],
-                      other is Map
-                          ? Map<String, dynamic>.from(other)
-                          : <String, dynamic>{},
-                    ));
-                  } catch (_) {
-                    // 跳过单条损坏的旧版图片收藏，避免阻断整体历史迁移。
-                  }
-                }
-              }
-              final stats = mergeHistoryDatabase(localDb, remoteDb);
-              return (stats: stats, images: extractedImages);
-            } finally {
-              remoteDb.dispose();
-            }
-          },
-        );
-        images = merged.images;
-        await updateCache();
-        _notifyMePageHistory();
-        _scheduleOhosWidgetHistorySync();
+      if (!_ensureDbAvailable()) {
+        await init();
+      }
+      if (!_ensureDbAvailable()) {
         LogManager.addLog(
-          LogLevel.info,
-          "HistoryManager",
-          "merged history incrementally: ${merged.stats}",
+          LogLevel.error,
+          "HistoryManager.tryUpdateDb",
+          "本地历史数据库不可用，已保留 history_temp.db 并中止合并",
         );
+        throw StateError("本地历史数据库不可用，无法合并历史记录");
       }
-
-      var skips = 0;
+      final stats = await DatabaseGateway.instance
+          .isolateOp<SyncMergeStats>(
+        _dbPath,
+        (localDb) {
+          final remoteDb = sqlite3.open(file.path, mode: OpenMode.readOnly);
+          try {
+            return mergeHistoryDatabase(localDb, remoteDb);
+          } finally {
+            remoteDb.dispose();
+          }
+        },
+      );
+      shouldDeleteTempFile = true;
+      await updateCache();
+      // 图片收藏已在 mergeHistoryDatabase 内按墓碑完成增删与去重，
+      // 这里只刷新内存缓存，不再回放远端图片收藏（否则会复活合法删除）。
       await ImageFavoriteManager.init();
-      for (final image in images) {
-        if (ImageFavoriteManager.exist(image.id, image.ep, image.page)) {
-          skips++;
-        } else {
-          await ImageFavoriteManager.add(image);
-        }
-      }
-      LogManager.addLog(LogLevel.info, "HistoryManager",
-          "merge favorite images, skipped $skips, added ${images.length - skips}");
+      Future.microtask(
+          () => StateController.findOrNull(tag: "me_page")?.update());
+      _notifyMePageHistory();
+      _scheduleOhosWidgetHistorySync();
+      LogManager.addLog(
+        LogLevel.info,
+        "HistoryManager",
+        "merged history incrementally: $stats",
+      );
     } finally {
-      if (await file.exists()) {
+      if (shouldDeleteTempFile && await file.exists()) {
         await file.delete();
       }
     }
@@ -473,16 +424,18 @@ class HistoryManager {
             max_page int
           );
         """);
-        final res = db.select("PRAGMA table_info(history);");
-        if (res.every((row) => row["name"] != "max_page")) {
-          db.execute("alter table history add column max_page int;");
-        }
-        if (res.every((row) => row["name"] != "tags")) {
-          db.execute("alter table history add column tags text;");
-        }
-        if (res.every((row) => row["name"] != "scroll_offset")) {
-          db.execute(
-              "alter table history add column scroll_offset REAL DEFAULT 0;");
+        final columns = db
+            .select("PRAGMA table_info(history);")
+            .map((row) => row["name"])
+            .toSet();
+        const migrations = [
+          ("max_page", "alter table history add column max_page int;"),
+          ("tags", "alter table history add column tags text;"),
+          ("scroll_offset",
+              "alter table history add column scroll_offset REAL DEFAULT 0;"),
+        ];
+        for (final (column, sql) in migrations) {
+          if (!columns.contains(column)) db.execute(sql);
         }
         ensureHistoryTombstoneTable(db);
       });
@@ -589,8 +542,7 @@ class HistoryManager {
     final now = DateTime.now().millisecondsSinceEpoch;
     await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
       ensureHistoryTombstoneTable(db);
-      db.execute('BEGIN TRANSACTION');
-      try {
+      runSqliteTransaction(db, () {
         final encodedTags =
             (item['tags'] is List && (item['tags'] as List).isNotEmpty)
                 ? jsonEncode(item['tags'])
@@ -644,11 +596,7 @@ class HistoryManager {
         }
         db.execute(
             "delete from history_tombstones where target == ?;", [item['target']]);
-        db.execute('COMMIT');
-      } catch (_) {
-        db.execute('ROLLBACK');
-        rethrow;
-      }
+      });
     });
     saveData();
     await updateCache();
@@ -728,8 +676,7 @@ class HistoryManager {
       )).toList(growable: false);
       try {
         await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-          db.execute('BEGIN TRANSACTION');
-          try {
+          runSqliteTransaction(db, () {
             for (final row in rows) {
               db.execute("""
                 update history
@@ -737,11 +684,7 @@ class HistoryManager {
                 where target == ?;
               """, [row.$2, row.$3, row.$4, row.$5, row.$6, row.$7, row.$1]);
             }
-            db.execute('COMMIT');
-          } catch (_) {
-            db.execute('ROLLBACK');
-            rethrow;
-          }
+          });
         });
       } catch (e, stack) {
         LogManager.addLog(LogLevel.error, "阅读进度", "$e\n$stack");
@@ -800,8 +743,7 @@ class HistoryManager {
     try {
       await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
         ensureHistoryTombstoneTable(db);
-        db.execute('BEGIN TRANSACTION;');
-        try {
+        runSqliteTransaction(db, () {
           final targets = db
               .select('select target from history;')
               .map((r) => r['target'].toString())
@@ -817,11 +759,7 @@ class HistoryManager {
             stmt.dispose();
           }
           db.execute("delete from history;");
-          db.execute('COMMIT;');
-        } catch (_) {
-          db.execute('ROLLBACK;');
-          rethrow;
-        }
+        });
       });
     } catch (e, stack) {
       LogManager.addLog(LogLevel.error, "HistoryManager",
@@ -858,18 +796,13 @@ class HistoryManager {
     try {
       await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
         ensureHistoryTombstoneTable(db);
-        db.execute('BEGIN TRANSACTION');
-        try {
+        runSqliteTransaction(db, () {
           db.execute("delete from history where target == ?;", [id]);
           db.execute(
             "insert or replace into history_tombstones (target, deleted_at) values (?, ?);",
             [id, deletedAt],
           );
-          db.execute('COMMIT');
-        } catch (_) {
-          db.execute('ROLLBACK');
-          rethrow;
-        }
+        });
       });
     } catch (e, stack) {
       LogManager.addLog(LogLevel.error, "HistoryManager",
@@ -1149,23 +1082,6 @@ class HistoryManager {
     });
   }
 
-  /// 获取最近一周的阅读数据, 用于生成图表, List中的元素是当天阅读的漫画数量
-  List<int> getWeekData(int days) {
-    final start = DateTime.now().add(Duration(days: 1 - days));
-    final histories = _historyCache.values
-        .where((history) => history.time.isAfter(start))
-        .toList()
-      ..sort((a, b) => a.time.compareTo(b.time));
-    final data = List<int>.filled(days, 0);
-    for (final history in histories) {
-      final index = DateTime.now().difference(history.time).inDays;
-      if (index >= 0 && index < data.length) {
-        data[index]++;
-      }
-    }
-    return data.reversed.toList();
-  }
-
   /// 获取最近阅读的漫画
   List<History> getRecent() => _historyCache.values.take(20).toList();
 
@@ -1181,17 +1097,16 @@ class HistoryManager {
 
     // remove jm blocking keywords
     if (appdata.jmBlockingKeyword.isNotEmpty) {
-      var words = result.trim().split(' ').where((s) => s.isNotEmpty);
-      var userWords = <String>[];
-      var jmBlockingSet = appdata.jmBlockingKeyword.toSet();
-      for (var word in words) {
-        if (word.startsWith('-') && jmBlockingSet.contains(word.substring(1))) {
-          // is a blocking keyword, skip it
-        } else {
-          userWords.add(word);
-        }
-      }
-      result = userWords.join(' ');
+      final jmBlockingSet = appdata.jmBlockingKeyword.toSet();
+      // is a blocking keyword, skip it
+      result = result
+          .trim()
+          .split(' ')
+          .where((s) => s.isNotEmpty)
+          .where((word) =>
+              !(word.startsWith('-') &&
+                  jmBlockingSet.contains(word.substring(1))))
+          .join(' ');
     }
 
     return result;

@@ -348,18 +348,99 @@ class ImageEnhanceSettings extends StatefulWidget {
   State<ImageEnhanceSettings> createState() => _ImageEnhanceSettingsState();
 }
 
-class _ImageEnhanceSettingsState extends State<ImageEnhanceSettings> {
-  Widget _slider(
-    String title,
-    int settingsIndex,
-    double max,
-    double fallback,
-  ) {
-    final value = (double.tryParse(appdata.settings[settingsIndex]) ?? fallback)
-        .clamp(0.0, max)
-        .toDouble();
+class ImageEnhanceSliderSpec {
+  const ImageEnhanceSliderSpec({
+    required this.titleKey,
+    required this.settingsIndex,
+    required this.max,
+    required this.fallback,
+  });
+
+  final String titleKey;
+  final int settingsIndex;
+  final double max;
+  final double fallback;
+}
+
+const imageEnhanceSliderSpecs = [
+  ImageEnhanceSliderSpec(
+    titleKey: "锐化强度",
+    settingsIndex: ImageEnhanceShader.strengthSettingIndex,
+    max: ImageEnhanceShader.maxStrength,
+    fallback: 0.5,
+  ),
+  ImageEnhanceSliderSpec(
+    titleKey: "清晰度",
+    settingsIndex: ImageEnhanceShader.claritySettingIndex,
+    max: 1.0,
+    fallback: 0.0,
+  ),
+  ImageEnhanceSliderSpec(
+    titleKey: "对比度",
+    settingsIndex: ImageEnhanceShader.contrastSettingIndex,
+    max: 1.0,
+    fallback: 0.0,
+  ),
+  ImageEnhanceSliderSpec(
+    titleKey: "色彩鲜艳度",
+    settingsIndex: ImageEnhanceShader.vibranceSettingIndex,
+    max: 1.0,
+    fallback: 0.0,
+  ),
+];
+
+double imageEnhanceSliderValue(
+  String? raw,
+  double max,
+  double fallback,
+) {
+  return (double.tryParse(raw ?? '') ?? fallback)
+      .clamp(0.0, max)
+      .toDouble();
+}
+
+int imageEnhancePreviewVersion(List<String> settings) {
+  return Object.hash(
+    settings[ImageEnhanceShader.strengthSettingIndex],
+    settings[ImageEnhanceShader.claritySettingIndex],
+    settings[ImageEnhanceShader.contrastSettingIndex],
+    settings[ImageEnhanceShader.vibranceSettingIndex],
+  );
+}
+
+const imageEnhancePreviewPadding = EdgeInsets.fromLTRB(16, 4, 16, 8);
+
+/// Shared enhancement slider. It only updates memory on drag; callers decide
+/// when to persist via [onChangeEnd] (reader) or [onChanged] (global page).
+class ImageEnhanceSliderTile extends StatelessWidget {
+  const ImageEnhanceSliderTile({
+    super.key,
+    required this.title,
+    required this.settingsIndex,
+    required this.max,
+    required this.fallback,
+    this.leading,
+    this.onChanged,
+    this.onChangeEnd,
+  });
+
+  final String title;
+  final int settingsIndex;
+  final double max;
+  final double fallback;
+  final Widget? leading;
+  final ValueChanged<double>? onChanged;
+  final ValueChanged<double>? onChangeEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    final value = imageEnhanceSliderValue(
+      appdata.settings[settingsIndex],
+      max,
+      fallback,
+    );
     return ListTile(
-      leading: const SizedBox(width: 40),
+      leading: leading,
       title: Text(title),
       subtitle: Slider(
         min: 0,
@@ -367,11 +448,15 @@ class _ImageEnhanceSettingsState extends State<ImageEnhanceSettings> {
         divisions: (max * 10).round(),
         value: value,
         onChanged: (value) {
-          setState(() {
-            appdata.settings[settingsIndex] = value.toStringAsFixed(1);
-          });
-          appdata.updateSettings();
+          appdata.settings[settingsIndex] = value.toStringAsFixed(1);
+          onChanged?.call(value);
         },
+        onChangeEnd: onChangeEnd == null
+            ? null
+            : (value) {
+                appdata.settings[settingsIndex] = value.toStringAsFixed(1);
+                onChangeEnd!(value);
+              },
       ),
       trailing: SizedBox(
         width: 36,
@@ -379,7 +464,9 @@ class _ImageEnhanceSettingsState extends State<ImageEnhanceSettings> {
       ),
     );
   }
+}
 
+class _ImageEnhanceSettingsState extends State<ImageEnhanceSettings> {
   @override
   Widget build(BuildContext context) {
     return Column(
@@ -405,40 +492,23 @@ class _ImageEnhanceSettingsState extends State<ImageEnhanceSettings> {
         if (appdata.settings[ImageEnhanceShader.enabledSettingIndex] ==
             "1") ...[
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            padding: imageEnhancePreviewPadding,
             child: ImageEnhancePreview(
-              settingsVersion: Object.hash(
-                appdata.settings[ImageEnhanceShader.strengthSettingIndex],
-                appdata.settings[ImageEnhanceShader.claritySettingIndex],
-                appdata.settings[ImageEnhanceShader.contrastSettingIndex],
-                appdata.settings[ImageEnhanceShader.vibranceSettingIndex],
-              ),
+              settingsVersion: imageEnhancePreviewVersion(appdata.settings),
             ),
           ),
-          _slider(
-            "锐化强度".tl,
-            ImageEnhanceShader.strengthSettingIndex,
-            ImageEnhanceShader.maxStrength,
-            0.5,
-          ),
-          _slider(
-            "清晰度".tl,
-            ImageEnhanceShader.claritySettingIndex,
-            1.0,
-            0.0,
-          ),
-          _slider(
-            "对比度".tl,
-            ImageEnhanceShader.contrastSettingIndex,
-            1.0,
-            0.0,
-          ),
-          _slider(
-            "色彩鲜艳度".tl,
-            ImageEnhanceShader.vibranceSettingIndex,
-            1.0,
-            0.0,
-          ),
+          for (final spec in imageEnhanceSliderSpecs)
+            ImageEnhanceSliderTile(
+              leading: const SizedBox(width: 40),
+              title: spec.titleKey.tl,
+              settingsIndex: spec.settingsIndex,
+              max: spec.max,
+              fallback: spec.fallback,
+              onChanged: (_) {
+                setState(() {});
+                appdata.updateSettings();
+              },
+            ),
         ],
       ],
     );

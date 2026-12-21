@@ -1,37 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:archive/archive.dart' as archive;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/local_gallery_scanner.dart';
 import 'package:pica_comic/pages/local_add_comic.dart';
 
-File _writeZip(
-  Directory dir,
-  String relativePath,
-  Map<String, List<int>> files,
-) {
-  final arch = archive.Archive();
-  for (final entry in files.entries) {
-    arch.addFile(
-      archive.ArchiveFile(entry.key, entry.value.length, entry.value),
-    );
-  }
-  final encoded = archive.ZipEncoder().encode(arch)!;
-  final out = File(p.join(dir.path, relativePath));
-  out.parent.createSync(recursive: true);
-  out.writeAsBytesSync(encoded, flush: true);
-  return out;
-}
-
-File _writeImage(String path, List<int> bytes) {
-  final file = File(path);
-  file.parent.createSync(recursive: true);
-  file.writeAsBytesSync(bytes, flush: true);
-  return file;
-}
+import 'support/slim_fixtures_io.dart';
 
 void main() {
   group('本地画廊文件夹导入扫描', () {
@@ -52,31 +28,31 @@ void main() {
         ..createSync(recursive: true);
 
       // 多章节画廊（直接子目录）
-      _writeImage(p.join(root.path, 'Gallery 2', '第1话', '10.jpg'), [10]);
-      _writeImage(p.join(root.path, 'Gallery 2', '第1话', '2.jpg'), [2]);
-      _writeImage(p.join(root.path, 'Gallery 2', '第1话', '1.jpg'), [1]);
-      _writeImage(p.join(root.path, 'Gallery 2', '第2话', '1.jpg'), [3]);
+      writeTestFile(p.join(root.path, 'Gallery 2', '第1话', '10.jpg'), [10]);
+      writeTestFile(p.join(root.path, 'Gallery 2', '第1话', '2.jpg'), [2]);
+      writeTestFile(p.join(root.path, 'Gallery 2', '第1话', '1.jpg'), [1]);
+      writeTestFile(p.join(root.path, 'Gallery 2', '第2话', '1.jpg'), [3]);
 
       // 单章画廊（自然序页码）
-      final gallery10First = _writeImage(
+      final gallery10First = writeTestFile(
         p.join(root.path, 'Gallery 10', '1.jpg'),
         [11],
       );
-      _writeImage(p.join(root.path, 'Gallery 10', '2.jpg'), [12]);
-      _writeImage(p.join(root.path, 'Gallery 10', '10.jpg'), [13]);
+      writeTestFile(p.join(root.path, 'Gallery 10', '2.jpg'), [12]);
+      writeTestFile(p.join(root.path, 'Gallery 10', '10.jpg'), [13]);
       final gallery10OriginalBytes = gallery10First.readAsBytesSync();
 
       // 套一层的父目录：内部是多个独立画廊 + 压缩包 + 损坏压缩包
-      _writeImage(p.join(root.path, 'Wrapper', 'Nested Gallery A', '1.jpg'), [
+      writeTestFile(p.join(root.path, 'Wrapper', 'Nested Gallery A', '1.jpg'), [
         1,
       ]);
-      _writeImage(p.join(root.path, 'Wrapper', 'Nested Gallery A', '2.jpg'), [
+      writeTestFile(p.join(root.path, 'Wrapper', 'Nested Gallery A', '2.jpg'), [
         2,
       ]);
-      _writeImage(p.join(root.path, 'Wrapper', 'Nested Gallery B', '01.png'), [
+      writeTestFile(p.join(root.path, 'Wrapper', 'Nested Gallery B', '01.png'), [
         3,
       ]);
-      _writeZip(Directory(p.join(root.path, 'Wrapper')), 'wrapped.cbz', {
+      writeTestZip(Directory(p.join(root.path, 'Wrapper')), 'wrapped.cbz', {
         '第2话/2.jpg': [22],
         '第2话/1.jpg': [21],
         '第1话/1.jpg': [11],
@@ -86,7 +62,7 @@ void main() {
       ).writeAsBytesSync([1, 2, 3, 4], flush: true);
 
       // 根目录混入有效压缩包、损坏压缩包和无关文件
-      _writeZip(root, 'root_archive.cbz', {
+      writeTestZip(root, 'root_archive.cbz', {
         'RootWrap/Ch2/1.jpg': [2],
         'RootWrap/Ch1/1.jpg': [1],
       });
@@ -178,12 +154,12 @@ void main() {
       addTearDown(() => shelf.removeListener(listener));
 
       final root = Directory(p.join(tempDir.path, 'archives'));
-      _writeImage(p.join(root.path, '01 - Spring', '2.webp'), [2]);
-      _writeImage(p.join(root.path, '01 - Spring', '10.webp'), [10]);
-      _writeImage(p.join(root.path, '01 - Spring', '._1.webp'), [0]);
-      _writeImage(p.join(root.path, '02 - Autumn', '1.png'), [1]);
-      _writeImage(p.join(root.path, '.cache', '1.jpg'), [1]);
-      _writeImage(p.join(root.path, 'broken.cbz'), [0]);
+      writeTestFile(p.join(root.path, '01 - Spring', '2.webp'), [2]);
+      writeTestFile(p.join(root.path, '01 - Spring', '10.webp'), [10]);
+      writeTestFile(p.join(root.path, '01 - Spring', '._1.webp'), [0]);
+      writeTestFile(p.join(root.path, '02 - Autumn', '1.png'), [1]);
+      writeTestFile(p.join(root.path, '.cache', '1.jpg'), [1]);
+      writeTestFile(p.join(root.path, 'broken.cbz'), [0]);
       final entry = await shelf.addFolder(root.path);
       expect(listenerState.isCompleted, isTrue);
       expect(shelf.errorFor(entry.id), isNull);
@@ -209,10 +185,10 @@ void main() {
     test('直接选择单个多章节画廊目录时保留多章节与自然排序', () async {
       final gallery = Directory(p.join(tempDir.path, 'My Gallery'))
         ..createSync(recursive: true);
-      _writeImage(p.join(gallery.path, 'Ch1', '10.png'), [10]);
-      _writeImage(p.join(gallery.path, 'Ch1', '2.png'), [2]);
-      _writeImage(p.join(gallery.path, 'Ch1', '1.png'), [1]);
-      _writeImage(p.join(gallery.path, 'Ch2', '1.png'), [3]);
+      writeTestFile(p.join(gallery.path, 'Ch1', '10.png'), [10]);
+      writeTestFile(p.join(gallery.path, 'Ch1', '2.png'), [2]);
+      writeTestFile(p.join(gallery.path, 'Ch1', '1.png'), [1]);
+      writeTestFile(p.join(gallery.path, 'Ch2', '1.png'), [3]);
 
       final scanned = await scanLocalGalleryFolder(
         gallery.path,

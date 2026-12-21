@@ -20,20 +20,54 @@ extension TagsTranslation on String {
   static final Map<String, Map<String, String>> _data = {};
 
   static Future<void> readData() async {
-    var fileName = App.locale.countryCode == 'TW'
-        ? "assets/tags_tw.json"
-        : "assets/tags.json";
+    var data = await _loadTagData("assets/tags.json");
+    if (App.locale.countryCode == 'TW') {
+      data = mergeTagData(
+        data,
+        await _loadTagData("assets/tags_tw.json"),
+      );
+    }
+    _data
+      ..clear()
+      ..addAll(data);
+  }
+
+  static Future<Map<String, Map<String, String>>> _loadTagData(
+      String fileName) async {
     var data = await rootBundle.load(fileName);
     List<int> bytes =
         data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
-    const JsonDecoder()
-        .convert(const Utf8Decoder().convert(bytes))
-        .forEach((key, value) {
-      _data[key] = {};
+    return parseTagData(const Utf8Decoder().convert(bytes));
+  }
+
+  /// Parses a full tag table or a sparse override table in file order.
+  static Map<String, Map<String, String>> parseTagData(String source) {
+    final result = <String, Map<String, String>>{};
+    const JsonDecoder().convert(source).forEach((key, value) {
+      final tags = <String, String>{};
       value.forEach((key1, value1) {
-        _data[key]?[key1] = value1;
+        tags[key1] = value1;
       });
+      result[key] = tags;
     });
+    return result;
+  }
+
+  /// Applies [overlay] on top of [base]. A legacy full table works too;
+  /// namespace and key order from [base] are preserved.
+  static Map<String, Map<String, String>> mergeTagData(
+      Map<String, Map<String, String>> base,
+      Map<String, Map<String, String>> overlay) {
+    final result = <String, Map<String, String>>{
+      for (final entry in base.entries)
+        entry.key: Map<String, String>.from(entry.value)
+    };
+    for (final entry in overlay.entries) {
+      result
+          .putIfAbsent(entry.key, () => <String, String>{})
+          .addAll(entry.value);
+    }
+    return result;
   }
 
   static bool _haveNamespace(String key) {

@@ -57,9 +57,30 @@ class App {
   /// **Warning: The end of String is not '/'**
   static late final String dataPath;
 
-  static Future<void> init() async {
-    cachePath = await _resolveCachePath();
-    dataPath = await _resolveDataPath();
+  static Future<void>? _initFuture;
+
+  static Future<void> init() {
+    final existing = _initFuture;
+    if (existing != null) {
+      return existing;
+    }
+    final future = _initialize();
+    _initFuture = future;
+    return future;
+  }
+
+  static Future<void> _initialize() async {
+    try {
+      final paths = await Future.wait<String>([
+        _resolveCachePath(),
+        _resolveDataPath(),
+      ]);
+      cachePath = paths[0];
+      dataPath = paths[1];
+    } catch (_) {
+      _initFuture = null;
+      rethrow;
+    }
   }
 
   static Future<String> _resolveCachePath() async {

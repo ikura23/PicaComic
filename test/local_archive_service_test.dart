@@ -2,22 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:archive/archive.dart' as archive;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/foundation/local_archive_service.dart';
 
-File _writeTestZip(Directory dir, String name, Map<String, List<int>> files) {
-  final arch = archive.Archive();
-  for (final entry in files.entries) {
-    arch.addFile(
-      archive.ArchiveFile(entry.key, entry.value.length, entry.value),
-    );
-  }
-  final encoded = archive.ZipEncoder().encode(arch)!;
-  final out = File('${dir.path}${Platform.pathSeparator}$name');
-  out.writeAsBytesSync(encoded, flush: true);
-  return out;
-}
+import 'support/slim_fixtures_io.dart';
 
 void main() {
   group('本地压缩包免解压扫描与自动认源测试', () {
@@ -43,7 +31,7 @@ void main() {
   <Web>https://e-hentai.org/g/2345678/abcdef0123/</Web>
 </ComicInfo>
 ''';
-      final cbz = _writeTestZip(tempDir, 'sample.cbz', {
+      final cbz = writeTestZip(tempDir, 'sample.cbz', {
         '__MACOSX/._1.jpg': [1, 2, 3],
         '._hidden.jpg': [1, 2, 3],
         'ComicInfo.xml': utf8.encode(xml),
@@ -74,7 +62,7 @@ void main() {
     });
 
     test('支持包内多章节目录分组与按需提取单页', () async {
-      final cbz = _writeTestZip(tempDir, 'JM456789_multi.cbz', {
+      final cbz = writeTestZip(tempDir, 'JM456789_multi.cbz', {
         'RootWrap/第2话/2.png': [22],
         'RootWrap/第2话/1.png': [21],
         'RootWrap/第1话/1.png': [11],

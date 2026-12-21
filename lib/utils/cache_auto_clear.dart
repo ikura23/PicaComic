@@ -5,15 +5,16 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/local_archive_service.dart';
 
-/// 清除长期未使用的缓存
-Future<void> _autoClearCache(String cachePath) async {
-  final cutoff = DateTime.now().subtract(const Duration(days: 7));
-  for (final bucket in [
-    'imageCache',
-    'cachedNetwork',
-    'local_archive_pages',
-    'local_archive_covers',
-  ]) {
+const _autoClearBuckets = [
+  'imageCache',
+  'cachedNetwork',
+  'local_archive_pages',
+  'local_archive_covers',
+];
+
+Future<void> _autoClearCache(String cachePath, [DateTime? cutoff]) async {
+  cutoff ??= DateTime.now().subtract(const Duration(days: 7));
+  for (final bucket in _autoClearBuckets) {
     final dir = Directory('$cachePath${Platform.pathSeparator}$bucket');
     try {
       if (!await dir.exists()) continue;
@@ -30,7 +31,7 @@ Future<void> _autoClearCache(String cachePath) async {
         }
       }
     } on FileSystemException {
-      continue;
+      // 目录不可访问时跳过当前分组。
     }
   }
 
@@ -46,8 +47,14 @@ Future<void> _autoClearCache(String cachePath) async {
   }
 }
 
+@visibleForTesting
+Future<void> autoClearCacheForTesting(String cachePath, DateTime cutoff) =>
+    _autoClearCache(cachePath, cutoff);
+
 Future<void> startClearCache() async {
   final temp = await getTemporaryDirectory();
   await compute(_autoClearCache, temp.path);
-  if (temp.path != App.cachePath) await compute(_autoClearCache, App.cachePath);
+  if (temp.path != App.cachePath) {
+    await compute(_autoClearCache, App.cachePath);
+  }
 }

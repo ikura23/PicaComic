@@ -20,27 +20,21 @@ import 'package:pica_comic/network/jm_network/jm_image.dart';
 import 'package:pica_comic/network/jm_network/jm_models.dart';
 import 'package:pica_comic/network/nhentai_network/models.dart';
 import 'package:pica_comic/network/picacg_network/models.dart';
-import 'package:pica_comic/pages/favorites/main_favorites_page.dart';
 import 'package:pica_comic/utils/extensions.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'dart:io';
 import '../network/base_comic.dart';
 import '../network/webdav.dart';
 
-String getCurTime() {
-  return DateTime.now()
-      .toIso8601String()
-      .replaceFirst("T", " ")
-      .substring(0, 19);
-}
+String getCurTime() => _nowString(19);
 
 /// 毫秒精度当前时间，用于收藏时间戳避免同秒删除墓碑误杀重收藏。
-String getCurTimeMillis() {
-  return DateTime.now()
-      .toIso8601String()
-      .replaceFirst("T", " ")
-      .substring(0, 23);
-}
+String getCurTimeMillis() => _nowString(23);
+
+String _nowString(int length) => DateTime.now()
+    .toIso8601String()
+    .replaceFirst("T", " ")
+    .substring(0, length);
 
 final class FavoriteType {
   final int key;
@@ -499,8 +493,7 @@ Future<void> _updateReadRows(
   List<Map<String, dynamic>> updates,
 ) {
   return DatabaseGateway.instance.isolateOp(path, (db) {
-    db.execute("BEGIN TRANSACTION;");
-    try {
+    runSqliteTransaction(db, () {
       for (final update in updates) {
         final folder = quoteSqlIdent(update['folder'] as String);
         final order = update['order'] as int?;
@@ -518,11 +511,7 @@ Future<void> _updateReadRows(
           """, [order, update['time'], update['target']]);
         }
       }
-      db.execute("COMMIT;");
-    } catch (_) {
-      db.execute("ROLLBACK;");
-      rethrow;
-    }
+    });
   });
 }
 
@@ -552,6 +541,11 @@ class LocalFavoritesManager {
       _checkAndCreate(db);
       return _readLocalFavoritesSnapshot(db);
     });
+    _applySnapshot(snapshot);
+    await readData();
+  }
+
+  void _applySnapshot(Map<String, dynamic> snapshot) {
     _folderNames = List<String>.from(snapshot['folders'] as List);
     _comics = {
       for (final entry in (snapshot['comics'] as Map<String, dynamic>).entries)
@@ -562,7 +556,6 @@ class LocalFavoritesManager {
         (snapshot['folderSync'] as List)
             .map((e) => Map<String, dynamic>.from(e as Map)));
     _modifiedAfterLastCache = true;
-    await readData();
   }
 
   void _runBackground(Future<void> operation, {bool upload = false}) {
@@ -577,6 +570,11 @@ class LocalFavoritesManager {
       }
     }();
     unawaited(_lastWrite);
+  }
+
+  void _runBackgroundDb(void Function(Database db) op, {bool upload = false}) {
+    _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, op),
+        upload: upload);
   }
 
   void _sortFolderNames() {
@@ -601,8 +599,6 @@ class LocalFavoritesManager {
         () => StateController.findOrNull(tag: "me_page")?.update());
     Future.microtask(
         () => StateController.findOrNull(tag: "me page")?.update());
-    Future.microtask(
-        () => StateController.findOrNull<FavoritesPageController>()?.update());
   }
 
   Future<List<String>> find(String target, FavoriteType type) async {
@@ -653,18 +649,15 @@ class LocalFavoritesManager {
   Future<void> readData() async {
     var file = File("${App.dataPath}/localFavorite");
     if (file.existsSync()) {
-      Map<String, List<FavoriteItem>> allComics = {};
+      final allComics = <String, List<FavoriteItem>>{};
       try {
         var data = (const JsonDecoder().convert(file.readAsStringSync()))
             as Map<String, dynamic>;
 
-        for (var key in data.keys.toList()) {
-          Set<FavoriteItem> comics = {};
+        for (final key in data.keys) {
+          final comics = <FavoriteItem>{};
           for (var comic in data[key]!) {
             comics.add(FavoriteItem.fromJson(comic));
-          }
-          if (allComics.containsKey(key)) {
-            comics.addAll(allComics[key]!);
           }
           allComics[key] = comics.toList();
         }
@@ -703,20 +696,7 @@ class LocalFavoritesManager {
           _dbPath,
           _readLocalFavoritesSnapshot,
         );
-        _folderNames = List<String>.from(snapshot['folders'] as List);
-        _comics = {
-          for (final entry in (snapshot['comics'] as Map).entries)
-            entry.key as String: List<Map<String, dynamic>>.from(
-              (entry.value as List)
-                  .map((e) => Map<String, dynamic>.from(e as Map)),
-            ),
-        };
-        _folderOrder = Map<String, int>.from(snapshot['folderOrder'] as Map);
-        _folderSync = List<Map<String, dynamic>>.from(
-          (snapshot['folderSync'] as List)
-              .map((e) => Map<String, dynamic>.from(e as Map)),
-        );
-        _modifiedAfterLastCache = true;
+        _applySnapshot(snapshot);
         updateUI();
         LogManager.addLog(
           LogLevel.info,
@@ -740,7 +720,7 @@ class LocalFavoritesManager {
     final values = <List<Object>>[
       for (final entry in order.entries) [entry.key, entry.value],
     ];
-    _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+    _runBackgroundDb((db) {
       db.execute("BEGIN TRANSACTION;");
       for (final value in values) {
         db.execute("""
@@ -749,7 +729,7 @@ class LocalFavoritesManager {
         """, value);
       }
       db.execute("COMMIT;");
-    }));
+    });
   }
 
   FolderSync _folderSyncFromMap(Map<String, dynamic> row) {
@@ -765,13 +745,13 @@ class LocalFavoritesManager {
         row['time'] = time;
       }
     }
-    _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+    _runBackgroundDb((db) {
       db.execute("""
         update folder_sync
         set time = ?
         where folder_name == ?
       """, [time, folderName]);
-    }));
+    });
   }
 
   void insertFolderSync(FolderSync folderSync) {
@@ -787,12 +767,12 @@ class LocalFavoritesManager {
       'key': values[2],
       'sync_data': values[3],
     });
-    _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+    _runBackgroundDb((db) {
       db.execute("""
         insert into folder_sync (folder_name, time, key, sync_data)
         values (?, ?, ?, ?);
       """, values);
-    }));
+    });
   }
 
   int count(String folderName) => _comics[folderName]?.length ?? 0;
@@ -867,17 +847,14 @@ class LocalFavoritesManager {
         row['tags'] = '$prefix${row['tags']}';
       }
     }
-    _runBackground(
-      DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-        final quotedFolder = quoteSqlIdent(folder);
-        db.execute("""
-          update $quotedFolder
-          set tags = ? || tags
-          where target == ?
-        """, [prefix, target]);
-      }),
-      upload: true,
-    );
+    _runBackgroundDb((db) {
+      final quotedFolder = quoteSqlIdent(folder);
+      db.execute("""
+        update $quotedFolder
+        set tags = ? || tags
+        where target == ?
+      """, [prefix, target]);
+    }, upload: true);
   }
 
   List<FavoriteItemWithFolderInfo> allComics() {
@@ -926,27 +903,24 @@ class LocalFavoritesManager {
     _folderOrder.putIfAbsent(name, () => 0);
     _folderNames.add(name);
     _sortFolderNames();
-    _runBackground(
-      DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-        db.execute("""
-          create table ${quoteSqlIdent(name)}(
-            target text,
-            name TEXT,
-            author TEXT,
-            type int,
-            tags TEXT,
-            cover_path TEXT,
-            time TEXT,
-            last_update_time TEXT DEFAULT NULL,
-            has_new_update INTEGER DEFAULT 0,
-            last_check_time INTEGER DEFAULT NULL,
-            display_order int,
-            primary key (target, type)
-          );
-        """);
-      }),
-      upload: true,
-    );
+    _runBackgroundDb((db) {
+      db.execute("""
+        create table ${quoteSqlIdent(name)}(
+          target text,
+          name TEXT,
+          author TEXT,
+          type int,
+          tags TEXT,
+          cover_path TEXT,
+          time TEXT,
+          last_update_time TEXT DEFAULT NULL,
+          has_new_update INTEGER DEFAULT 0,
+          last_check_time INTEGER DEFAULT NULL,
+          display_order int,
+          primary key (target, type)
+        );
+      """);
+    }, upload: true);
     return name;
   }
 
@@ -1013,33 +987,25 @@ class LocalFavoritesManager {
       row['time'],
       displayOrder,
     ];
-    _runBackground(
-      DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-        ensureFavoriteTombstoneTables(db);
-        db.execute("BEGIN TRANSACTION;");
-        try {
-          db.execute("""
-            insert into $quotedFolder (target, name, author, type, tags, cover_path, time, display_order)
-            values (?, ?, ?, ?, ?, ?, ?, ?);
-          """, values);
-          // 清除同秒或更早的条目墓碑/文件夹墓碑，确保重收藏不被旧墓碑删除
-          final nowMs = DateTime.now().millisecondsSinceEpoch;
-          db.execute(
-            'delete from favorite_tombstones where folder = ? and target = ? and type = ? and deleted_at <= ?;',
-            [folder, row['target'], row['type'].toString(), nowMs + 1000],
-          );
-          db.execute(
-            'delete from folder_tombstones where folder = ? and deleted_at <= ?;',
-            [folder, nowMs + 1000],
-          );
-          db.execute("COMMIT;");
-        } catch (_) {
-          db.execute("ROLLBACK;");
-          rethrow;
-        }
-      }),
-      upload: true,
-    );
+    _runBackgroundDb((db) {
+      ensureFavoriteTombstoneTables(db);
+      runSqliteTransaction(db, () {
+        db.execute("""
+          insert into $quotedFolder (target, name, author, type, tags, cover_path, time, display_order)
+          values (?, ?, ?, ?, ?, ?, ?, ?);
+        """, values);
+        // 清除同秒或更早的条目墓碑/文件夹墓碑，确保重收藏不被旧墓碑删除
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        db.execute(
+          'delete from favorite_tombstones where folder = ? and target = ? and type = ? and deleted_at <= ?;',
+          [folder, row['target'], row['type'].toString(), nowMs + 1000],
+        );
+        db.execute(
+          'delete from folder_tombstones where folder = ? and deleted_at <= ?;',
+          [folder, nowMs + 1000],
+        );
+      });
+    }, upload: true);
     updateUI();
     try {
       var file =
@@ -1099,29 +1065,21 @@ class LocalFavoritesManager {
     _folderSync.removeWhere((row) => row['folder_name'] == name);
     final deletedAt = DateTime.now().millisecondsSinceEpoch;
     final quotedFolder = quoteSqlIdent(name);
-    _runBackground(
-      DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-        ensureFavoriteTombstoneTables(db);
-        db.execute("BEGIN TRANSACTION;");
-        try {
-          db.execute("""
-            delete from folder_sync where folder_name == ?;
-          """, [name]);
-          db.execute("""
-            drop table if exists $quotedFolder;
-          """);
-          db.execute("""
-            insert or replace into folder_tombstones (folder, deleted_at)
-            values (?, ?);
-          """, [name, deletedAt]);
-          db.execute("COMMIT;");
-        } catch (_) {
-          db.execute("ROLLBACK;");
-          rethrow;
-        }
-      }),
-      upload: true,
-    );
+    _runBackgroundDb((db) {
+      ensureFavoriteTombstoneTables(db);
+      runSqliteTransaction(db, () {
+        db.execute("""
+          delete from folder_sync where folder_name == ?;
+        """, [name]);
+        db.execute("""
+          drop table if exists $quotedFolder;
+        """);
+        db.execute("""
+          insert or replace into folder_tombstones (folder, deleted_at)
+          values (?, ?);
+        """, [name, deletedAt]);
+      });
+    }, upload: true);
   }
 
   void checkAndDeleteCover(FavoriteItem item) async {
@@ -1145,29 +1103,21 @@ class LocalFavoritesManager {
         (row) => row['target'] == target && keys.contains(row['type']));
     final deletedAt = DateTime.now().millisecondsSinceEpoch;
     final quotedFolder = quoteSqlIdent(folder);
-    _runBackground(
-      DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-        ensureFavoriteTombstoneTables(db);
-        db.execute("BEGIN TRANSACTION;");
-        try {
+    _runBackgroundDb((db) {
+      ensureFavoriteTombstoneTables(db);
+      runSqliteTransaction(db, () {
+        db.execute("""
+          delete from $quotedFolder
+          where target == ? and type in (${List.filled(keys.length, '?').join(',')});
+        """, [target, ...keys]);
+        for (final key in keys) {
           db.execute("""
-            delete from $quotedFolder
-            where target == ? and type in (${List.filled(keys.length, '?').join(',')});
-          """, [target, ...keys]);
-          for (final key in keys) {
-            db.execute("""
-              insert or replace into favorite_tombstones (folder, target, type, deleted_at)
-              values (?, ?, ?, ?);
-            """, [folder, target, key.toString(), deletedAt]);
-          }
-          db.execute("COMMIT;");
-        } catch (_) {
-          db.execute("ROLLBACK;");
-          rethrow;
+            insert or replace into favorite_tombstones (folder, target, type, deleted_at)
+            values (?, ?, ?, ?);
+          """, [folder, target, key.toString(), deletedAt]);
         }
-      }),
-      upload: true,
-    );
+      });
+    }, upload: true);
   }
 
   Future<void> clearAll({bool sync = true}) async {
@@ -1179,8 +1129,7 @@ class LocalFavoritesManager {
     final deletedAt = DateTime.now().millisecondsSinceEpoch;
     await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
       final tables = _getTablesWithDB(db);
-      db.execute("BEGIN TRANSACTION;");
-      try {
+      runSqliteTransaction(db, () {
         for (final table in tables) {
           db.execute('DROP TABLE ${quoteSqlIdent(table)};');
         }
@@ -1197,11 +1146,7 @@ class LocalFavoritesManager {
             stmt.dispose();
           }
         }
-        db.execute("COMMIT;");
-      } catch (_) {
-        db.execute("ROLLBACK;");
-        rethrow;
-      }
+      });
     });
     if (sync) {
       saveData();
@@ -1245,44 +1190,36 @@ class LocalFavoritesManager {
     }
     _comics[folder] = newRows;
     final quoted = quoteSqlIdent(folder);
-    _runBackground(
-      DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-        db.execute("BEGIN TRANSACTION;");
+    _runBackgroundDb((db) {
+      runSqliteTransaction(db, () {
+        db.execute('DELETE FROM $quoted;');
+        final stmt = db.prepare('''
+          INSERT OR REPLACE INTO $quoted
+            (target, name, author, type, tags, cover_path, time,
+             last_update_time, has_new_update, last_check_time, display_order)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        ''');
         try {
-          db.execute('DELETE FROM $quoted;');
-          final stmt = db.prepare('''
-            INSERT OR REPLACE INTO $quoted
-              (target, name, author, type, tags, cover_path, time,
-               last_update_time, has_new_update, last_check_time, display_order)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-          ''');
-          try {
-            for (final row in newRows) {
-              stmt.execute([
-                row['target'],
-                row['name'],
-                row['author'],
-                row['type'],
-                row['tags'],
-                row['cover_path'],
-                row['time'],
-                row['last_update_time'],
-                row['has_new_update'],
-                row['last_check_time'],
-                row['display_order'],
-              ]);
-            }
-          } finally {
-            stmt.dispose();
+          for (final row in newRows) {
+            stmt.execute([
+              row['target'],
+              row['name'],
+              row['author'],
+              row['type'],
+              row['tags'],
+              row['cover_path'],
+              row['time'],
+              row['last_update_time'],
+              row['has_new_update'],
+              row['last_check_time'],
+              row['display_order'],
+            ]);
           }
-          db.execute("COMMIT;");
-        } catch (_) {
-          db.execute("ROLLBACK;");
-          rethrow;
+        } finally {
+          stmt.dispose();
         }
-      }),
-      upload: true,
-    );
+      });
+    }, upload: true);
     updateUI();
   }
 
@@ -1308,29 +1245,21 @@ class LocalFavoritesManager {
     }
     final quotedBefore = quoteSqlIdent(before);
     final quotedAfter = quoteSqlIdent(after);
-    _runBackground(
-      DatabaseGateway.instance.isolateOp(_dbPath, (db) {
-        db.execute("BEGIN TRANSACTION;");
-        try {
+    _runBackgroundDb((db) {
+      runSqliteTransaction(db, () {
+        db.execute("""
+          ALTER TABLE $quotedBefore
+          RENAME TO $quotedAfter;
+        """);
+        if (hasFolderSync) {
           db.execute("""
-            ALTER TABLE $quotedBefore
-            RENAME TO $quotedAfter;
-          """);
-          if (hasFolderSync) {
-            db.execute("""
-              UPDATE folder_sync
-              set folder_name = ?
-              where folder_name == ?
-            """, [after, before]);
-          }
-          db.execute("COMMIT;");
-        } catch (_) {
-          db.execute("ROLLBACK;");
-          rethrow;
+            UPDATE folder_sync
+            set folder_name = ?
+            where folder_name == ?
+          """, [after, before]);
         }
-      }),
-      upload: true,
-    );
+      });
+    }, upload: true);
   }
 
   void onReadEnd(String target, FavoriteType type) async {
@@ -1476,13 +1405,13 @@ class LocalFavoritesManager {
       if (row['target'] == target) row['tags'] = value;
     }
     final quotedFolder = quoteSqlIdent(folder);
-    _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+    _runBackgroundDb((db) {
       db.execute("""
         update $quotedFolder
         set tags = ?
         where target == ?;
       """, [value, target]);
-    }));
+    });
   }
 
   final _cachedFavoritedTargets = <String, bool>{};
@@ -1526,13 +1455,13 @@ class LocalFavoritesManager {
       }
     }
     final quotedFolder = quoteSqlIdent(folder);
-    _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+    _runBackgroundDb((db) {
       db.execute("""
         update $quotedFolder
         set name = ?, author = ?, cover_path = ?, tags = ?
         where target == ? and type == ?;
       """, values);
-    }));
+    });
     if (notify) {
       updateUI();
     }
@@ -1541,9 +1470,9 @@ class LocalFavoritesManager {
   void prepareTableForFollowUpdates(String folder) {
     if (!folderNames.contains(folder)) return;
     final tables = [folder];
-    _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+    _runBackgroundDb((db) {
       _migrateFollowUpdatesFields(db, tables);
-    }));
+    });
   }
 
   int countUpdates(String folder) {
@@ -1578,13 +1507,13 @@ class LocalFavoritesManager {
       }
     }
     final quotedFolder = quoteSqlIdent(folder);
-    _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+    _runBackgroundDb((db) {
       db.execute("""
         update $quotedFolder
         set has_new_update = 0
         where target == ? and type == ?;
       """, [id, typeKey]);
-    }));
+    });
   }
 
   void updateUpdateTime(
@@ -1608,13 +1537,13 @@ class LocalFavoritesManager {
     row['has_new_update'] = hasNewUpdate ? 1 : 0;
     row['last_check_time'] = checkTime;
     final quotedFolder = quoteSqlIdent(folder);
-    _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+    _runBackgroundDb((db) {
       db.execute("""
         update $quotedFolder
         set last_update_time = ?, has_new_update = ?, last_check_time = ?
         where target == ? and type == ?;
       """, [updateTime, hasNewUpdate ? 1 : 0, checkTime, target, typeKey]);
-    }));
+    });
   }
 
   void updateCheckTime(
@@ -1630,12 +1559,12 @@ class LocalFavoritesManager {
       }
     }
     final quotedFolder = quoteSqlIdent(folder);
-    _runBackground(DatabaseGateway.instance.isolateOp(_dbPath, (db) {
+    _runBackgroundDb((db) {
       db.execute("""
         update $quotedFolder
         set last_check_time = ?
         where target == ? and type == ?;
       """, [checkTime, target, typeKey]);
-    }));
+    });
   }
 }

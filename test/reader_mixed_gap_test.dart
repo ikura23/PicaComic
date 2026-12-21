@@ -1,7 +1,5 @@
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,54 +8,7 @@ import 'package:pica_comic/foundation/native_animated_texture.dart';
 import 'package:pica_comic/foundation/state_controller.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 
-/// 真实内存双帧 GIF（2x1，两帧各 100ms），供 Flutter 多帧解码路径与
-/// 本地动图文件探针共用。
-final Uint8List _twoFrameGif = Uint8List.fromList([
-  // Header + logical screen descriptor (2x1, global color table, 2 colors)
-  0x47, 0x49, 0x46, 0x38, 0x39, 0x61,
-  0x02, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00,
-  // Global color table: red, blue
-  0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF,
-  // Frame 1 (delay 100ms)
-  0x21, 0xF9, 0x04, 0x04, 0x0A, 0x00, 0x00, 0x00,
-  0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, 0x00, 0x00,
-  0x02, 0x02, 0x44, 0x0A, 0x00,
-  // Frame 2 (delay 100ms)
-  0x21, 0xF9, 0x04, 0x04, 0x0A, 0x00, 0x00, 0x00,
-  0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x01, 0x00, 0x00,
-  0x02, 0x02, 0x0C, 0x0A, 0x00,
-  // Trailer
-  0x3B,
-]);
-
-class _Gallery extends Fake implements ReadingData {
-  _Gallery(this.pages);
-
-  final List<ImageProvider> pages;
-
-  @override
-  ComicType get type => ComicType.other;
-
-  @override
-  String get sourceKey => 'local-folder';
-
-  @override
-  bool get hasEp => false;
-
-  @override
-  ImageProvider createImageProvider(int ep, int page, String url) =>
-      pages[page];
-}
-
-Future<MemoryImage> _staticPng(int width, int height) async {
-  final image = await createTestImage(width: width, height: height);
-  try {
-    final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-    return MemoryImage(bytes!.buffer.asUint8List());
-  } finally {
-    image.dispose();
-  }
-}
+import 'support/slim_fixtures_reader.dart';
 
 class _RenderedContent {
   const _RenderedContent({
@@ -76,13 +27,13 @@ Future<void> _pumpUntil(
   bool Function() condition, {
   int maxTries = 150,
 }) async {
-  for (var i = 0; i < maxTries && !condition(); i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pump(const Duration(milliseconds: 16));
-  }
-  expect(condition(), isTrue, reason: '等待混排连续阅读图片解码/原生纹理创建超时');
+  await pumpUntilCondition(
+    tester,
+    condition,
+    maxTries: maxTries,
+    stepMilliseconds: 16,
+    reason: '等待混排连续阅读图片解码/原生纹理创建超时',
+  );
 }
 
 void main() {
@@ -93,9 +44,9 @@ void main() {
         final saved = List<String>.of(appdata.settings);
         final tempDir = Directory.systemTemp.createTempSync('pica_mixed_gap_');
         final nativeWideFile = File('${tempDir.path}/native_wide.gif')
-          ..writeAsBytesSync(_twoFrameGif);
+          ..writeAsBytesSync(twoFrameGif());
         final nativeTallFile = File('${tempDir.path}/native_tall.gif')
-          ..writeAsBytesSync(_twoFrameGif);
+          ..writeAsBytesSync(twoFrameGif());
         final messenger =
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
         const handleSizes = <int, Size>{
@@ -155,17 +106,17 @@ void main() {
         addTearDown(tester.view.resetPhysicalSize);
 
         final gallery = (await tester.runAsync(
-          () async => _Gallery([
+          () async => ReaderGalleryFixture([
             // 竖图静图（Flutter 路径）
-            await _staticPng(1000, 1333),
+            await staticPngMemoryImage(1000, 1333),
             // 横图动图（原生纹理路径，1333x1000）
             FileImage(nativeWideFile),
             // 2:1 多帧动图（Flutter 解码路径）
-            MemoryImage(Uint8List.fromList(_twoFrameGif)),
+            MemoryImage(twoFrameGif()),
             // 竖图动图（原生纹理路径，800x1200）
             FileImage(nativeTallFile),
             // 横图静图（Flutter 路径）
-            await _staticPng(790, 777),
+            await staticPngMemoryImage(790, 777),
           ]),
         ))!;
         final reader = ComicReadingPage(gallery, 1, 1);

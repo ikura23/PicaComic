@@ -1,12 +1,11 @@
-import 'dart:math';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/components/category_selector.dart';
+import 'package:pica_comic/components/search_result_scroll.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
@@ -16,6 +15,7 @@ import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/pages/nhentai/nhentai_category_filter_dialog.dart';
+import 'package:pica_comic/pages/search/search_language_preset.dart';
 import 'package:pica_comic/pages/search/search_suggestion_tile.dart';
 import 'package:pica_comic/utils/extensions.dart';
 import 'package:pica_comic/utils/tags_translation.dart';
@@ -105,6 +105,7 @@ class SearchResultPage extends StatelessWidget {
     required this.keyword,
     this.options = const [],
     required this.sourceKey,
+    this.languageOverride,
   });
 
   final String keyword;
@@ -112,6 +113,9 @@ class SearchResultPage extends StatelessWidget {
   final List<String> options;
 
   final String sourceKey;
+
+  /// 单次搜索的语言预设覆盖值：`null` 跟随全局设置，`''` 显式不限，其余为语言键。
+  final String? languageOverride;
 
   @override
   Widget build(BuildContext context) {
@@ -131,8 +135,14 @@ class SearchResultPage extends StatelessWidget {
       }
     }
     if (comicSource.searchPageData?.overrideSearchResultBuilder != null) {
+      final resolvedKeyword = composeSearchKeywordWithLanguage(
+        rawInput: keyword,
+        enableLanguageFilter:
+            comicSource.searchPageData?.enableLanguageFilter == true,
+        manualLanguage: languageOverride,
+      );
       return comicSource.searchPageData!.overrideSearchResultBuilder!(
-        keyword,
+        resolvedKeyword,
         options,
       );
     } else {
@@ -140,6 +150,7 @@ class SearchResultPage extends StatelessWidget {
         keyword: keyword,
         options: options,
         sourceKey: sourceKey,
+        languageOverride: languageOverride,
       );
     }
   }
@@ -150,6 +161,7 @@ class _SearchResultPage extends StatefulWidget {
     required this.keyword,
     required this.options,
     required this.sourceKey,
+    this.languageOverride,
   });
 
   final String keyword;
@@ -158,11 +170,15 @@ class _SearchResultPage extends StatefulWidget {
 
   final String sourceKey;
 
+  final String? languageOverride;
+
   @override
   State<_SearchResultPage> createState() => _SearchResultPageState();
 }
 
 class _SearchResultPageState extends State<_SearchResultPage> {
+  // 在加载态与列表之间以及吸顶模式变化时保留输入焦点和选区。
+  final _searchBarKey = GlobalKey();
   var controller = TextEditingController();
   bool _showFab = true;
   late String keyword;
@@ -173,6 +189,10 @@ class _SearchResultPageState extends State<_SearchResultPage> {
   late _SuggestionsController suggestionsController;
   late var sourceKey = widget.sourceKey;
   late var options = widget.options;
+  late String? _languageOverride = widget.languageOverride;
+
+  bool get _supportsLanguageFilter =>
+      ComicSource.find(sourceKey)?.searchPageData?.enableLanguageFilter == true;
 
   @override
   void initState() {
@@ -180,11 +200,12 @@ class _SearchResultPageState extends State<_SearchResultPage> {
     sourceKey = widget.sourceKey;
     keyword = widget.keyword;
     options = widget.options;
+    _languageOverride = widget.languageOverride;
 
     var plainKeyword = HistoryManager.getPlainSearchKeyword(widget.keyword);
     controller.text = plainKeyword;
 
-    keyword = _buildSearchKeyword(keyword);
+    keyword = _buildSearchKeyword(plainKeyword);
     suggestionsController = _SuggestionsController(controller);
   }
 
@@ -236,12 +257,23 @@ class _SearchResultPageState extends State<_SearchResultPage> {
     } else if (suggestionsController.suggestions.isNotEmpty) {
       suggestionsController.entry = OverlayEntry(
         builder: (context) {
-          final leftInset =
-              RouteDisplayInsets.maybeOf(context)?.padding.left ?? 0.0;
+          final routeInsets =
+              RouteDisplayInsets.maybeOf(context)?.padding ?? EdgeInsets.zero;
+          final pageWidth =
+              MediaQuery.sizeOf(context).width - routeInsets.horizontal;
+          final top = MediaQuery.paddingOf(context).top +
+              searchResultHeaderHeightFor(
+                context,
+                pageWidth,
+                extraHeight: _supportsLanguageFilter
+                    ? searchLanguagePresetBarHeight
+                    : 0.0,
+              ) +
+              12;
           return Positioned(
-            top: context.padding.top + 56 + 16,
-            left: leftInset,
-            right: 0,
+            top: top,
+            left: routeInsets.left,
+            right: routeInsets.right,
             bottom: 0,
             child: Material(
               child: _Suggestions(
@@ -263,28 +295,38 @@ class _SearchResultPageState extends State<_SearchResultPage> {
     }
   }
 
-  String? _preferredSearchLanguage(String currentKeyword) {
-    if (ComicSource.find(sourceKey)?.searchPageData?.enableLanguageFilter !=
-        true) {
+  String? _preferredSearchLanguage(
+    String currentKeyword, {
+    String? override,
+    bool useCustomOverride = false,
+  }) {
+    if (!_supportsLanguageFilter) {
       return null;
     }
-    if (currentKeyword.toLowerCase().contains('language:')) {
+    if (keywordHasExplicitLanguageFilter(currentKeyword)) {
       return null;
     }
-    final lang = int.tryParse(appdata.settings[69]) ?? 0;
-    if (lang < 1 || lang > 3) {
-      return null;
-    }
-    return ["chinese", "english", "japanese"][lang - 1];
+    return resolveEffectiveSearchLanguage(
+      enableLanguageFilter: true,
+      manualLanguage: useCustomOverride ? override : _languageOverride,
+    );
   }
 
-  String _buildSearchKeyword(String input) {
+  String _buildSearchKeyword(
+    String input, {
+    String? override,
+    bool useCustomOverride = false,
+  }) {
     var newKeyword = input.trim();
     if (sourceKey == "jm") {
       newKeyword = _addJmBlockingKeywords(newKeyword);
     }
 
-    final preferredLanguage = _preferredSearchLanguage(newKeyword);
+    final preferredLanguage = _preferredSearchLanguage(
+      newKeyword,
+      override: override,
+      useCustomOverride: useCustomOverride,
+    );
     if (sourceKey == "nhentai" && nhentaiCategoryFilterParam.trim().isNotEmpty) {
       final filterQuery = buildNhentaiCategoryQueryFromParam(
         nhentaiCategoryFilterParam,
@@ -301,6 +343,18 @@ class _SearchResultPageState extends State<_SearchResultPage> {
           : "$newKeyword language:$preferredLanguage";
     }
     return newKeyword;
+  }
+
+  void _onLanguagePresetSelected(String nextManual) {
+    final nextKeyword = _buildSearchKeyword(
+      controller.text,
+      override: nextManual,
+      useCustomOverride: true,
+    );
+    setState(() {
+      _languageOverride = nextManual;
+      keyword = nextKeyword;
+    });
   }
 
   void _submitSearch(String input) {
@@ -442,65 +496,84 @@ class _SearchResultPageState extends State<_SearchResultPage> {
       );
     }
 
+    final searchBar = FloatingSearchBar(
+      key: _searchBarKey,
+      onSearch: _submitSearch,
+      controller: controller,
+      onChanged: onChanged,
+      trailing: trailing,
+    );
+    final showLangBar = _supportsLanguageFilter;
+    final extraHeaderHeight =
+        showLangBar ? searchLanguagePresetBarHeight : 0.0;
+    final baseHeader = context.width > 600
+        ? Column(
+            children: [
+              const SizedBox(height: 36.0),
+              Expanded(child: searchBar),
+            ],
+          )
+        : searchBar;
+    final headerChild = showLangBar
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: baseHeader),
+              ValueListenableBuilder<TextEditingValue>(
+                valueListenable: controller,
+                builder: (context, textValue, _) {
+                  final hasManualSyntax =
+                      keywordHasExplicitLanguageFilter(textValue.text);
+                  final effectiveLangValue = effectiveSearchLanguagePresetValue(
+                    enableLanguageFilter: showLangBar,
+                    manualLanguage: _languageOverride,
+                    rawInput: textValue.text,
+                  );
+                  return SearchLanguagePresetBar(
+                    effectiveValue: effectiveLangValue,
+                    disabledByManualSyntax: hasManualSyntax,
+                    onSelected: _onLanguagePresetSelected,
+                    compact: true,
+                  );
+                },
+              ),
+            ],
+          )
+        : baseHeader;
+    final searchBody = SearchResultScrollView(
+      showFab: _showFab,
+      onDismissSuggestions: () {
+        if (suggestionsController.entry != null) {
+          suggestionsController.remove();
+        }
+      },
+      onShowFabChanged: (showFab) {
+        setState(() {
+          _showFab = showFab;
+        });
+      },
+      child: _SearchPageComicList(
+        keyword: keyword,
+        sourceKey: sourceKey,
+        key: Key(keyword +
+            options.toString() +
+            sourceKey +
+            selectedCategories.toString()),
+        header: SearchResultHeaderSliver(
+          width: context.width,
+          showFab: _showFab,
+          useMouseScroll: SmoothScrollProvider.isMouseScroll,
+          extraHeight: extraHeaderHeight,
+          child: headerChild,
+        ),
+        options: options,
+        selectedCategories: selectedCategories,
+      ),
+    );
+
     if (App.isFluent) {
       return fluent.ScaffoldPage(
-        content: NotificationListener<ScrollUpdateNotification>(
-          onNotification: (notification) {
-            if (suggestionsController.entry != null) {
-              suggestionsController.remove();
-            }
-            final ScrollDirection direction = (notification.scrollDelta ?? 0) < 0
-                ? ScrollDirection.forward
-                : ScrollDirection.reverse;
-            var showFab = _showFab;
-            if (direction == ScrollDirection.reverse) {
-              _showFab = false;
-            } else if (direction == ScrollDirection.forward) {
-              _showFab = true;
-            }
-            if (_showFab == showFab) return true;
-            setState(() {});
-            return false;
-          },
-          child: _SearchPageComicList(
-            keyword: keyword,
-            sourceKey: sourceKey,
-            key: Key(keyword +
-                options.toString() +
-                sourceKey +
-                selectedCategories.toString()),
-            header: SliverPersistentHeader(
-              pinned: _showFab && SmoothScrollProvider.isMouseScroll,
-              floating: !SmoothScrollProvider.isMouseScroll,
-              delegate: _SliverAppBarDelegate(
-                minHeight: context.width > 600 ? 96.0 : 60.0,
-                maxHeight: context.width > 600 ? 96.0 : 60.0,
-                child: context.width > 600
-                    ? Column(
-                        children: [
-                          const SizedBox(height: 36.0),
-                          Expanded(
-                            child: FloatingSearchBar(
-                              onSearch: _submitSearch,
-                              controller: controller,
-                              onChanged: onChanged,
-                              trailing: trailing,
-                            ),
-                          ),
-                        ],
-                      )
-                    : FloatingSearchBar(
-                        onSearch: _submitSearch,
-                        controller: controller,
-                        onChanged: onChanged,
-                        trailing: trailing,
-                      ),
-              ),
-            ),
-            options: options,
-            selectedCategories: selectedCategories,
-          ),
-        ),
+        content: searchBody,
       );
     }
     return Scaffold(
@@ -517,63 +590,7 @@ class _SearchResultPageState extends State<_SearchResultPage> {
                   onPressed: () => _submitSearch(controller.text),
                 )
           : null,
-      body: NotificationListener<ScrollUpdateNotification>(
-        onNotification: (notification) {
-          if (suggestionsController.entry != null) {
-            suggestionsController.remove();
-          }
-          final ScrollDirection direction = (notification.scrollDelta ?? 0) < 0
-              ? ScrollDirection.forward
-              : ScrollDirection.reverse;
-          var showFab = _showFab;
-          if (direction == ScrollDirection.reverse) {
-            _showFab = false;
-          } else if (direction == ScrollDirection.forward) {
-            _showFab = true;
-          }
-          if (_showFab == showFab) return true;
-          setState(() {});
-          return false;
-        },
-        child: _SearchPageComicList(
-          keyword: keyword,
-          sourceKey: sourceKey,
-          key: Key(keyword +
-              options.toString() +
-              sourceKey +
-              selectedCategories.toString()),
-          header: SliverPersistentHeader(
-            pinned: _showFab && SmoothScrollProvider.isMouseScroll,
-            floating: !SmoothScrollProvider.isMouseScroll,
-            delegate: _SliverAppBarDelegate(
-              minHeight: context.width > 600 ? 96.0 : 60.0,
-              maxHeight: context.width > 600 ? 96.0 : 60.0,
-              child: context.width > 600
-                  ? Column(
-                      children: [
-                        const SizedBox(height: 36.0),
-                        Expanded(
-                          child: FloatingSearchBar(
-                            onSearch: _submitSearch,
-                            controller: controller,
-                            onChanged: onChanged,
-                            trailing: trailing,
-                          ),
-                        ),
-                      ],
-                    )
-                  : FloatingSearchBar(
-                      onSearch: _submitSearch,
-                      controller: controller,
-                      onChanged: onChanged,
-                      trailing: trailing,
-                    ),
-            ),
-          ),
-          options: options,
-          selectedCategories: selectedCategories,
-        ),
-      ),
+      body: searchBody,
     );
   }
 
@@ -662,14 +679,17 @@ class _SearchResultPageState extends State<_SearchResultPage> {
                     if (searchData.overrideSearchResultBuilder != null) {
                       this.context.off(() {
                         return SearchResultPage(
-                          keyword: keyword,
+                          keyword: controller.text.trim(),
                           options: options,
                           sourceKey: sourceKey!,
+                          languageOverride: null,
                         );
                       });
                     } else {
                       this.setState(() {
                         this.sourceKey = sourceKey!;
+                        _languageOverride = null;
+                        keyword = _buildSearchKeyword(controller.text);
                       });
                     }
                   }
@@ -757,42 +777,19 @@ class _SearchResultPageState extends State<_SearchResultPage> {
       builder: (context) => _SearchOptions(
         current: options,
         sourceKey: sourceKey,
-        onChanged: (options) {
+        languageOverride: _languageOverride,
+        rawInput: controller.text,
+        onChanged: (options, nextLanguage) {
           setState(() {
             this.options = options;
+            if (nextLanguage != _languageOverride) {
+              _languageOverride = nextLanguage;
+              keyword = _buildSearchKeyword(controller.text);
+            }
           });
         },
       ),
     );
-  }
-}
-
-class _SliverAppBarDelegate extends SliverPersistentHeaderDelegate {
-  _SliverAppBarDelegate(
-      {required this.child, required this.maxHeight, required this.minHeight});
-
-  final double minHeight;
-  final double maxHeight;
-  final Widget child;
-
-  @override
-  Widget build(
-      BuildContext context, double shrinkOffset, bool overlapsContent) {
-    return SizedBox.expand(
-      child: child,
-    );
-  }
-
-  @override
-  double get maxExtent => minHeight;
-
-  @override
-  double get minExtent => max(maxHeight, minHeight);
-
-  @override
-  bool shouldRebuild(SliverPersistentHeaderDelegate oldDelegate) {
-    return maxHeight != oldDelegate.maxExtent ||
-        minHeight != oldDelegate.minExtent;
   }
 }
 
@@ -908,6 +905,9 @@ class _SuggestionsState extends State<_Suggestions> {
     } else {
       controller.text += "$text ";
     }
+    controller.selection = TextSelection.collapsed(
+      offset: controller.text.length,
+    );
     widget.controller.suggestions.clear();
     widget.controller.remove();
   }
@@ -918,13 +918,19 @@ class _SearchOptions extends StatefulWidget {
     required this.current,
     required this.sourceKey,
     required this.onChanged,
+    this.languageOverride,
+    this.rawInput = '',
   });
 
   final List<String> current;
 
   final String sourceKey;
 
-  final void Function(List<String>) onChanged;
+  final String? languageOverride;
+
+  final String rawInput;
+
+  final void Function(List<String>, String?) onChanged;
 
   @override
   State<_SearchOptions> createState() => _SearchOptionsState();
@@ -934,6 +940,7 @@ class _SearchOptionsState extends State<_SearchOptions> {
   late SearchPageData data;
 
   var options = <String>[];
+  String? _languageOverride;
 
   @override
   void initState() {
@@ -941,6 +948,7 @@ class _SearchOptionsState extends State<_SearchOptions> {
     options = widget.sourceKey == 'ehentai'
         ? List<String>.of(widget.current)
         : widget.current;
+    _languageOverride = widget.languageOverride;
     if (data.searchOptions != null &&
         options.length != data.searchOptions!.length) {
       options = data.searchOptions!.map((e) => e.defaultValue).toList();
@@ -958,7 +966,7 @@ class _SearchOptionsState extends State<_SearchOptions> {
           child: Text("确认".tl),
           onPressed: () {
             context.pop();
-            widget.onChanged(options);
+            widget.onChanged(options, _languageOverride);
           },
         )
       ],
@@ -1056,6 +1064,24 @@ class _SearchOptionsState extends State<_SearchOptions> {
         );
         children.add(optionContent);
       }
+    }
+    if (data.enableLanguageFilter) {
+      final hasManualSyntax = keywordHasExplicitLanguageFilter(widget.rawInput);
+      children.add(
+        SearchLanguagePresetBar(
+          effectiveValue: effectiveSearchLanguagePresetValue(
+            enableLanguageFilter: true,
+            manualLanguage: _languageOverride,
+            rawInput: widget.rawInput,
+          ),
+          disabledByManualSyntax: hasManualSyntax,
+          onSelected: (next) {
+            setState(() {
+              _languageOverride = next;
+            });
+          },
+        ),
+      );
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

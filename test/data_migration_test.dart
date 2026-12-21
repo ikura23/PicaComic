@@ -1,11 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:archive/archive_io.dart' as archive;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pica_comic/foundation/data_migration.dart';
 import 'package:sqlite3/sqlite3.dart';
+
+import 'support/slim_fixtures_io.dart';
 
 void main() {
   late Directory workDir;
@@ -19,18 +20,6 @@ void main() {
       workDir.deleteSync(recursive: true);
     }
   });
-
-  /// 辅助方法：用纯 Dart archive 生成真实的 .picadata 备份包
-  String buildZip(String fileName, Map<String, List<int>> files) {
-    final zipPath = p.join(workDir.path, fileName);
-    final arc = archive.Archive();
-    files.forEach((name, bytes) {
-      arc.addFile(archive.ArchiveFile(name, bytes.length, bytes));
-    });
-    final encoded = archive.ZipEncoder().encode(arc)!;
-    File(zipPath).writeAsBytesSync(encoded);
-    return zipPath;
-  }
 
   List<int> buildLocalFavoriteDbBytes() {
     final dbPath = p.join(workDir.path, 'tmp_fav.db');
@@ -88,7 +77,7 @@ void main() {
       'translationSettings': {'enabled': true},
     }));
 
-    final backupPath = buildZip('v5.picadata', {
+    final backupPath = writeTestZip(workDir, 'v5.picadata', {
       'appdata': appdataBytes,
       'local_favorite.db': buildLocalFavoriteDbBytes(),
       'history.db': buildHistoryDbBytes(includeImageFavorites: true),
@@ -99,7 +88,7 @@ void main() {
       'comic_source/jm.js': utf8.encode('class JM {}'),
       'comic_source/eh.js': utf8.encode('class EH {}'),
       'download/1001/1.jpg': List<int>.filled(2048, 0xFF),
-    });
+    }).path;
 
     final info = await inspectBackupFile(backupPath);
     expect(info.isValid, isTrue);
@@ -127,7 +116,7 @@ void main() {
     settings[22] = '/storage/emulated/0/Android/data/com.github.pacalini.pica_comic/files/download';
     settings[46] = '1';
 
-    final backupPath = buildZip('legacy_nested.picadata', {
+    final backupPath = writeTestZip(workDir, 'legacy_nested.picadata', {
       'nested_root/appdata': utf8.encode(jsonEncode({'settings': settings})),
       'nested_root/localFavorite': utf8.encode(jsonEncode({
         '旧收藏夹': [
@@ -136,7 +125,7 @@ void main() {
         ],
       })),
       'nested_root/history.db': buildHistoryDbBytes(includeImageFavorites: false),
-    });
+    }).path;
 
     final info = await inspectBackupFile(backupPath);
     expect(info.isValid, isTrue);

@@ -56,19 +56,18 @@ CacheScanResult scanCacheDirectory(
       }
       if (known.contains(rel)) {
         seen.add(rel);
-        size += length;
       } else if (modified.millisecondsSinceEpoch < orphanCutoffMs) {
         try {
           entity.deleteSync();
           removedFiles++;
           removedBytes += length;
+          continue;
         } catch (_) {
-          size += length;
+          // 删除失败时仍计入剩余大小。
         }
-      } else {
-        // Probably being written right now.
-        size += length;
       }
+      // 已登记文件、正在写入的新文件和删除失败的文件都计入剩余大小。
+      size += length;
     }
   }
   return CacheScanResult(size, removedFiles, removedBytes,
@@ -76,6 +75,9 @@ CacheScanResult scanCacheDirectory(
 }
 
 String _mb(int bytes) => '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
+
+String _md5Hex(String value) =>
+    md5.convert(Uint8List.fromList(value.codeUnits)).toString();
 
 CacheScanResult _scanInIsolate((String, Set<String>, int) args) =>
     scanCacheDirectory(args.$1, args.$2, args.$3);
@@ -134,6 +136,13 @@ class CacheManager {
   /// Tests run the scan on the current isolate.
   static bool _scanInline = false;
 
+  String _filePath(String dir, String name) => '$_cacheDir/$dir/$name';
+
+  void _changeSize(int delta) {
+    final size = _currentSize;
+    if (size != null) _currentSize = size + delta;
+  }
+
   Future<void>? _scanTask;
 
   DateTime? _lastScan;
@@ -166,16 +175,15 @@ class CacheManager {
     final rows = await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
       return db
           .select('SELECT key, type FROM cache')
-          .map((row) => <String, Object?>{
-                'key': row['key'],
-                'type': row['type'],
-              })
+          .map((row) => (
+                key: row['key'] as String,
+                type: row['type'] as String?,
+              ))
           .toList();
     });
     _types
       ..clear()
-      ..addEntries(rows.map(
-          (row) => MapEntry(row['key'] as String, row['type'] as String?)));
+      ..addEntries(rows.map((row) => MapEntry(row.key, row.type)));
   }
 
   /// Removes untracked files and recomputes [currentSize] from disk.
@@ -184,16 +192,16 @@ class CacheManager {
     final rows = await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
       return db
           .select('SELECT key, dir, name FROM cache')
-          .map((row) => <String, Object?>{
-                'key': row['key'],
-                'dir': row['dir'],
-                'name': row['name'],
-              })
+          .map((row) => (
+                key: row['key'] as String,
+                dir: row['dir'] as String,
+                name: row['name'] as String,
+              ))
           .toList();
     });
     final keyByEntry = <String, String>{
       for (final row in rows)
-        '${row['dir']}/${row['name']}': row['key'] as String,
+        '${row.dir}/${row.name}': row.key,
     };
     final known = keyByEntry.keys.toSet();
     final cutoff =
@@ -258,11 +266,11 @@ class CacheManager {
     this.dir++;
     this.dir %= 100;
     var dir = this.dir.toString();
-    var name = md5.convert(Uint8List.fromList(key.codeUnits)).toString();
-    var file = File('$_cacheDir/$dir/$name');
+    var name = _md5Hex(key);
+    var file = File(_filePath(dir, name));
     while (await file.exists()) {
-      name = md5.convert(Uint8List.fromList(name.codeUnits)).toString();
-      file = File('$_cacheDir/$dir/$name');
+      name = _md5Hex(name);
+      file = File(_filePath(dir, name));
     }
     await file.create(recursive: true);
     return (dir, name, file);
@@ -286,9 +294,7 @@ class CacheManager {
       return rows;
     });
     _types.remove(key);
-    if (_currentSize != null) {
-      _currentSize = _currentSize! + bytes;
-    }
+    _changeSize(bytes);
     for (final row in old) {
       if (row.dir == dir && row.name == name) continue;
       await _deleteFile(row.dir, row.name);
@@ -297,28 +303,37 @@ class CacheManager {
   }
 
   Future<void> _deleteFile(String dir, String name) async {
-    var file = File('$_cacheDir/$dir/$name');
+    var file = File(_filePath(dir, name));
     try {
       if (await file.exists()) {
         var size = await file.length();
         await file.delete();
-        if (_currentSize != null) {
-          _currentSize = _currentSize! - size;
-        }
+        _changeSize(-size);
       }
     } catch (e) {
       // ignore
     }
   }
 
+  Future<void> _dropEntry(
+      ({String key, String dir, String name}) row) async {
+    await _deleteFile(row.dir, row.name);
+    _types.remove(row.key);
+  }
+
+  Future<void> _deleteRow(
+      ({String key, String dir, String name}) row) async {
+    await _execute('DELETE FROM cache WHERE key = ?', [row.key]);
+    await _dropEntry(row);
+  }
+
   /// Cleans up only when needed, instead of after every image.
   Future<void> _afterWrite() async {
     _writesSinceCountCheck++;
     var overSize = _currentSize != null && _currentSize! > _limitSize;
-    if (overSize || _writesSinceCountCheck >= countCheckInterval) {
-      _writesSinceCountCheck = 0;
-      await checkCache();
-    }
+    if (!overSize && _writesSinceCountCheck < countCheckInterval) return;
+    _writesSinceCountCheck = 0;
+    await checkCache();
   }
 
   Future<void> writeCache(String key, Uint8List data,
@@ -345,38 +360,35 @@ class CacheManager {
       ''', [key]);
       if (rows.isEmpty) return null;
       final row = rows.first;
-      return <String, Object?>{
-        'key': row['key'],
-        'dir': row['dir'],
-        'name': row['name'],
-        'type': row['type'],
-      };
+      return (
+        dir: row['dir'] as String,
+        name: row['name'] as String,
+        type: row['type'] as String?,
+      );
     });
     if (row == null) {
       _types.remove(key);
       return null;
     }
-    _types[key] = row['type'] as String?;
-    var file = File('$_cacheDir/${row['dir']}/${row['name']}');
+    _types[key] = row.type;
+    var file = File(_filePath(row.dir, row.name));
     if (await file.exists()) {
       return file.path;
     }
     return null;
   }
 
-  Future<List<Map<String, Object?>>> _queryRows(
+  Future<List<({String key, String dir, String name})>> _queryRows(
       String sql, List<Object?> params) async {
     await _ready;
     return DatabaseGateway.instance.isolateOp(_dbPath, (db) {
       return db
           .select(sql, params)
-          .map((row) => <String, Object?>{
-                'key': row['key'],
-                'dir': row['dir'],
-                'name': row['name'],
-                'expires': row['expires'],
-                'type': row['type'],
-              })
+          .map((row) => (
+                key: row['key'] as String,
+                dir: row['dir'] as String,
+                name: row['name'] as String,
+              ))
           .toList();
     });
   }
@@ -411,8 +423,7 @@ class CacheManager {
         WHERE expires < ?
       ''', [now]);
       for (final row in expired) {
-        await _deleteFile(row['dir'] as String, row['name'] as String);
-        _types.remove(row['key']);
+        await _dropEntry(row);
       }
 
       final count = await DatabaseGateway.instance.isolateOp(_dbPath, (db) {
@@ -437,10 +448,7 @@ class CacheManager {
           break;
         }
         for (final row in rows) {
-          final key = row['key'] as String;
-          await _execute('DELETE FROM cache WHERE key = ?', [key]);
-          await _deleteFile(row['dir'] as String, row['name'] as String);
-          _types.remove(key);
+          await _deleteRow(row);
           remaining--;
           if (_currentSize! <= _limitSize && remaining <= maxEntries) {
             break;
@@ -460,10 +468,7 @@ class CacheManager {
     if (rows.isEmpty) {
       return;
     }
-    final row = rows.first;
-    await _execute('DELETE FROM cache WHERE key = ?', [key]);
-    await _deleteFile(row['dir'] as String, row['name'] as String);
-    _types.remove(key);
+    await _deleteRow(rows.first);
   }
 
   /// Deletes every cache entry whose key starts with [prefix], returning the
@@ -475,8 +480,7 @@ class CacheManager {
       WHERE key LIKE ? ESCAPE '\\'
     ''', ['$escapedPrefix%']);
     for (final row in rows) {
-      await _deleteFile(row['dir'] as String, row['name'] as String);
-      _types.remove(row['key']);
+      await _dropEntry(row);
     }
     await _execute('''
       DELETE FROM cache
@@ -506,10 +510,7 @@ class CacheManager {
       WHERE key LIKE ?
     ''', ['%$keyword%']);
     for (final row in rows) {
-      final key = row['key'] as String;
-      await _execute('DELETE FROM cache WHERE key = ?', [key]);
-      await _deleteFile(row['dir'] as String, row['name'] as String);
-      _types.remove(key);
+      await _deleteRow(row);
     }
   }
 }
@@ -532,20 +533,21 @@ class CachingFile {
 
   bool _done = false;
 
+  Future<void> _flushBuffer() async {
+    _written += _buffer.length;
+    await file.writeAsBytes(_buffer.takeBytes(), mode: FileMode.append);
+  }
+
   Future<void> writeBytes(List<int> data) async {
     _buffer.add(data);
     if (_buffer.length > 1024 * 1024) {
-      _written += _buffer.length;
-      await file.writeAsBytes(_buffer.takeBytes(), mode: FileMode.append);
+      await _flushBuffer();
     }
   }
 
   Future<void> close() async {
     if (_done) return;
-    if (_buffer.isNotEmpty) {
-      _written += _buffer.length;
-      await file.writeAsBytes(_buffer.takeBytes(), mode: FileMode.append);
-    }
+    if (_buffer.isNotEmpty) await _flushBuffer();
     _done = true;
     await CacheManager()._commit(
         key,

@@ -15,47 +15,7 @@ import 'package:pica_comic/pages/download_page.dart';
 import 'package:pica_comic/pages/local_add_comic.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-class _FakeDownloadedItem extends DownloadedItem {
-  _FakeDownloadedItem({
-    required this.id,
-    required this.name,
-    this.subTitle = '',
-    this.tags = const [],
-    this.type = DownloadType.other,
-    double? comicSize,
-    DateTime? time,
-  }) {
-    this.comicSize = comicSize;
-    this.time = time;
-  }
-
-  @override
-  final String id;
-
-  @override
-  final String name;
-
-  @override
-  final String subTitle;
-
-  @override
-  final List<String> tags;
-
-  @override
-  final DownloadType type;
-
-  @override
-  double? comicSize;
-
-  @override
-  List<String> get eps => const ['EP 1'];
-
-  @override
-  List<int> get downloadedEps => const [1];
-
-  @override
-  Map<String, dynamic> toJson() => {'id': id, 'name': name};
-}
+import 'support/slim_fixtures_download.dart';
 
 class _RecordingDownloadPageLogic extends DownloadPageLogic {
   int deleteCalls = 0;
@@ -71,29 +31,38 @@ class _RecordingDownloadPageLogic extends DownloadPageLogic {
 
 List<DownloadedItem> _sampleDownloaded() {
   return [
-    _FakeDownloadedItem(
+    FakeDownloadedItem(
       id: 'd1',
       name: 'Alpha',
       subTitle: 'Author B',
       tags: const ['Action', 'Big'],
+      eps: const ['EP 1'],
+      downloadedEps: const [1],
+      includeIdNameJson: true,
       comicSize: 30,
       time: DateTime(2024, 1, 2),
       type: DownloadType.picacg,
     ),
-    _FakeDownloadedItem(
+    FakeDownloadedItem(
       id: 'd2',
       name: 'Beta',
       subTitle: 'Author A',
       tags: const ['Romance'],
+      eps: const ['EP 1'],
+      downloadedEps: const [1],
+      includeIdNameJson: true,
       comicSize: 10,
       time: DateTime(2024, 1, 4),
       type: DownloadType.jm,
     ),
-    _FakeDownloadedItem(
+    FakeDownloadedItem(
       id: 'd3',
       name: 'Delta',
       subTitle: 'Writer C',
       tags: const ['Action'],
+      eps: const ['EP 1'],
+      downloadedEps: const [1],
+      includeIdNameJson: true,
       comicSize: 20,
       time: DateTime(2024, 1, 3),
       type: DownloadType.ehentai,

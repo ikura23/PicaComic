@@ -17,47 +17,7 @@ import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/utils/file_type.dart';
 import 'package:pica_comic/utils/io_tools.dart';
 
-/// 测试用的极简已下载条目，避免依赖具体网络源的下载模型。
-class _FakeDownloadedItem extends DownloadedItem {
-  _FakeDownloadedItem({
-    required this.id,
-    required this.name,
-    this.subTitle = '',
-    this.tags = const [],
-    DateTime? timeValue,
-    String? directoryValue,
-  }) {
-    time = timeValue;
-    directory = directoryValue;
-  }
-
-  @override
-  final String id;
-
-  @override
-  final String name;
-
-  @override
-  final String subTitle;
-
-  @override
-  final List<String> tags;
-
-  @override
-  double? comicSize;
-
-  @override
-  DownloadType get type => DownloadType.other;
-
-  @override
-  List<String> get eps => const [];
-
-  @override
-  List<int> get downloadedEps => const [];
-
-  @override
-  Map<String, dynamic> toJson() => const <String, dynamic>{};
-}
+import 'support/slim_fixtures_download.dart';
 
 /// 把普通字节列表包装为 Uint8List，便于构造图片魔数样本。
 Uint8List _u8(List<int> values) => Uint8List.fromList(values);
@@ -384,7 +344,7 @@ void main() {
 
       setUp(() {
         downloaded = [
-          _FakeDownloadedItem(
+          FakeDownloadedItem(
             id: '101',
             name: '3456789-下载漫画A',
             subTitle: '作者甲',
@@ -392,7 +352,7 @@ void main() {
             timeValue: DateTime(2024, 1, 1),
             directoryValue: 'dir101',
           ),
-          _FakeDownloadedItem(
+          FakeDownloadedItem(
             id: '102',
             name: '[12345] 下载漫画B',
             subTitle: '作者乙',
@@ -543,7 +503,7 @@ void main() {
       });
 
       test('缺失时间回退 epoch，元数据 matchedAt 可作为更新时间兜底', () {
-        final itemWithoutTime = _FakeDownloadedItem(
+        final itemWithoutTime = FakeDownloadedItem(
           id: '201',
           name: '123456',
         );

@@ -7,7 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:pica_comic/components/components.dart'
-    show Button, ContentDialog, showSideBar, showToast;
+    show showSideBar, showToast;
+import 'package:pica_comic/components/page_number_dialog.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/def.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -914,42 +915,12 @@ class _LocalAddComicPageState extends State<LocalAddComicPage> {
               child: InkWell(
                 borderRadius: BorderRadius.circular(8),
                 onTap: () async {
-                  final page = await showDialog<int>(
-                    context: context,
-                    builder: (context) {
-                      final controller = TextEditingController(
-                        text: currentPage.toString(),
-                      );
-                      return ContentDialog(
-                        title: "输入页码".tl,
-                        content: TextField(
-                          controller: controller,
-                          keyboardType: TextInputType.number,
-                          decoration: InputDecoration(
-                            labelText: "页码".tl,
-                            hintText: "1-$maxPage",
-                          ),
-                          inputFormatters: <TextInputFormatter>[
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
-                        ).paddingHorizontal(16),
-                        actions: [
-                          Button.filled(
-                            onPressed: () {
-                              final p = int.tryParse(controller.text);
-                              if (p != null && p >= 1 && p <= maxPage) {
-                                Navigator.pop(context, p);
-                              } else {
-                                showToast(message: "页码无效".tl);
-                              }
-                            },
-                            child: Text("确认".tl),
-                          ),
-                        ],
-                      );
-                    },
+                  final page = await showPageNumberDialog(
+                    context,
+                    maxPage,
+                    initialPage: currentPage,
                   );
-                  if (page != null) {
+                  if (page != null && mounted) {
                     _changePage(page, maxPage);
                   }
                 },

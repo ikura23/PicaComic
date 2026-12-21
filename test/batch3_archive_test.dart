@@ -2,10 +2,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:archive/archive.dart' as archive;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/local_archive_service.dart';
+
+import 'support/slim_fixtures_io.dart';
 
 /// 生成可校验的合成页字节（每页内容互不相同）。
 List<int> _syntheticPageBytes(int page, {int size = 512}) {
@@ -16,19 +17,6 @@ List<int> _syntheticPageBytes(int page, {int size = 512}) {
   // 页头写入页号，便于快速定位错页。
   out[0] = page & 0xFF;
   out[1] = (page >> 8) & 0xFF;
-  return out;
-}
-
-File _writeTestZip(Directory dir, String name, Map<String, List<int>> files) {
-  final arch = archive.Archive();
-  for (final entry in files.entries) {
-    arch.addFile(
-      archive.ArchiveFile(entry.key, entry.value.length, entry.value),
-    );
-  }
-  final encoded = archive.ZipEncoder().encode(arch)!;
-  final out = File('${dir.path}${Platform.pathSeparator}$name');
-  out.writeAsBytesSync(encoded, flush: true);
   return out;
 }
 
@@ -82,7 +70,7 @@ void main() {
       for (var i = 100; i >= 1; i--) {
         files['page$i.jpg'] = _syntheticPageBytes(i);
       }
-      final cbz = _writeTestZip(workDir, '100pages.cbz', files);
+      final cbz = writeTestZip(workDir, '100pages.cbz', files);
 
       final probed = probeLocalComicArchiveSync(
         cbz.path,
@@ -115,8 +103,8 @@ void main() {
         pageBytes[i] = bytes;
         files['pages/p$i.png'] = bytes;
       }
-      final zip = _writeTestZip(workDir, 'random_access.zip', files);
-      final cbz = _writeTestZip(workDir, 'random_access.cbz', files);
+      final zip = writeTestZip(workDir, 'random_access.zip', files);
+      final cbz = writeTestZip(workDir, 'random_access.cbz', files);
 
       for (final archiveFile in [zip, cbz]) {
         final probed = probeLocalComicArchiveSync(
@@ -192,7 +180,7 @@ void main() {
         sourcePages['p$i.jpg'] = bytes;
         files['p$i.jpg'] = bytes;
       }
-      cbz = _writeTestZip(workDir, 'dup.cbz', files);
+      cbz = writeTestZip(workDir, 'dup.cbz', files);
     });
 
     tearDown(() {
@@ -287,7 +275,7 @@ void main() {
         ..createSync(recursive: true);
       final sep = Platform.pathSeparator;
       final directPath = '${outDir.path}${sep}same_p9.jpg';
-      final aliasPath = '${outDir.path}${sep}.${sep}same_p9.jpg';
+      final aliasPath = '${outDir.path}$sep.${sep}same_p9.jpg';
 
       // 同一目标的不同规范路径写法应合并为一次提取，全部拿到同一页内容。
       final samePageResults = await Future.wait(
@@ -508,7 +496,7 @@ void main() {
 
     test('buildArchiveCachePath 稳定、区分条目且随压缩包变更刷新', () {
       final files = <String, List<int>>{'p1.png': [1, 2, 3]};
-      final cbz = _writeTestZip(cacheRoot, 'cache_key.cbz', files);
+      final cbz = writeTestZip(cacheRoot, 'cache_key.cbz', files);
 
       final pathA = LocalComicMetadataStore.buildArchiveCachePath(
         bucket: 'local_archive_pages',
@@ -538,7 +526,7 @@ void main() {
 
       // 压缩包内容变化（size 改变）后缓存键变化，避免读到旧页。
       files['p1.png'] = [1, 2, 3, 4, 5, 6];
-      final cbz2 = _writeTestZip(cacheRoot, 'cache_key.cbz', files);
+      final cbz2 = writeTestZip(cacheRoot, 'cache_key.cbz', files);
       final pathChanged = LocalComicMetadataStore.buildArchiveCachePath(
         bucket: 'local_archive_pages',
         archivePath: cbz2.path,

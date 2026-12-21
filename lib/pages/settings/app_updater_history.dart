@@ -160,54 +160,19 @@ class _AppUpdaterHistoryPageState extends State<AppUpdaterHistoryPage> {
   List<InstallationType> _downloadableTypes(List<dynamic> assets) {
     final types = <InstallationType>[];
 
-    void addIfAvailable(InstallationType type) {
-      final asset = getUpdateAssetForType(assets, type);
-      final url = getUpdateDownloadUrlFromAsset(asset);
-      if (asset != null && url.isNotEmpty) {
-        types.add(type);
-      }
-    }
-
     try {
-      if (PlatformUtils.isOhos) {
-        addIfAvailable(InstallationType.ohos);
-      } else if (Platform.isWindows) {
-        addIfAvailable(InstallationType.windowsMsix);
-        addIfAvailable(InstallationType.windowsPortable);
-      } else if (Platform.isMacOS) {
-        addIfAvailable(InstallationType.macosDmg);
-      } else if (Platform.isAndroid) {
-        addIfAvailable(InstallationType.androidApk);
-      }
+      types.addAll(
+        getDownloadableInstallationTypes(
+          assets,
+          getPlatformInstallationTypes(),
+        ),
+      );
     } catch (e) {
       KazumiLogger()
           .w('Update history: detect downloadable types failed', error: e);
     }
 
     return types;
-  }
-
-  String _installationTypeDescription(InstallationType type) {
-    switch (type) {
-      case InstallationType.windowsMsix:
-        return 'Windows MSIX 包';
-      case InstallationType.windowsPortable:
-        return 'Windows 便携版 (ZIP)';
-      case InstallationType.linuxDeb:
-        return 'Linux DEB 包';
-      case InstallationType.linuxTar:
-        return 'Linux TAR 包';
-      case InstallationType.macosDmg:
-        return 'macOS DMG 镜像';
-      case InstallationType.androidApk:
-        return 'Android APK';
-      case InstallationType.ios:
-        return 'iOS ipa';
-      case InstallationType.ohos:
-        return 'OHOS HAP';
-      case InstallationType.unknown:
-        return '未知安装类型';
-    }
   }
 
   String _normalizeVersion(String version) {
@@ -294,63 +259,23 @@ class _AppUpdaterHistoryPageState extends State<AppUpdaterHistoryPage> {
                             ),
                             const SizedBox(height: 8),
                             ...downloadableTypes.map(
-                              (type) => Container(
-                                margin: const EdgeInsets.symmetric(vertical: 2),
-                                child: Material(
-                                  color: Colors.transparent,
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(4),
-                                    onTap: () {
-                                      Navigator.of(context).pop();
-                                      final updateInfo = UpdateInfo(
-                                        version: release.version,
-                                        description: description,
-                                        downloadUrl: '',
-                                        releaseNotes: release.htmlUrl,
-                                        publishedAt: release.publishedAt,
-                                        installationType: type,
-                                        availableInstallationTypes:
-                                            downloadableTypes,
-                                        assets: release.assets,
-                                      );
-                                      AutoUpdater()
-                                          .downloadRelease(updateInfo, type);
-                                    },
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 12, vertical: 8),
-                                      decoration: BoxDecoration(
-                                        border: Border.all(
-                                          color: theme.colorScheme.outline
-                                              .withValues(alpha: 0.3),
-                                        ),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            Icons.download,
-                                            size: 16,
-                                            color: theme.colorScheme.primary,
-                                          ),
-                                          const SizedBox(width: 8),
-                                          Expanded(
-                                            child: Text(
-                                              _installationTypeDescription(
-                                                  type),
-                                              style: theme.textTheme.bodySmall,
-                                            ),
-                                          ),
-                                          Icon(
-                                            Icons.arrow_forward_ios,
-                                            size: 12,
-                                            color: theme.colorScheme.outline,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
+                              (type) => InstallationTypeOptionTile(
+                                type: type,
+                                onTap: () {
+                                  Navigator.of(context).pop();
+                                  final updateInfo = UpdateInfo(
+                                    version: release.version,
+                                    description: description,
+                                    downloadUrl: '',
+                                    releaseNotes: release.htmlUrl,
+                                    publishedAt: release.publishedAt,
+                                    installationType: type,
+                                    availableInstallationTypes:
+                                        downloadableTypes,
+                                    assets: release.assets,
+                                  );
+                                  AutoUpdater().downloadRelease(updateInfo, type);
+                                },
                               ),
                             ),
                           ],
@@ -396,36 +321,104 @@ class _AppUpdaterHistoryPageState extends State<AppUpdaterHistoryPage> {
     );
   }
 
+  Widget _buildLoading({bool embedded = false}) {
+    if (embedded) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 48),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+    return const Center(child: CircularProgressIndicator());
+  }
+
+  Widget _buildError() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.error_outline, size: 40),
+            const SizedBox(height: 12),
+            const Text('加载历史版本失败'),
+            const SizedBox(height: 8),
+            Text(
+              _errorMessage!,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: _loadReleases,
+              child: const Text('重试'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildReleaseTile(_ReleaseHistoryItem release) {
+    final isCurrent = _isCurrentVersion(release.version);
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      leading: Icon(
+        isCurrent ? Icons.check_circle_outline : Icons.history,
+        color: isCurrent ? Theme.of(context).colorScheme.primary : null,
+      ),
+      title: Text(release.version),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('发布时间: ${formatDate(release.publishedAt)}'),
+            const SizedBox(height: 4),
+            Text(
+              _summaryText(release.description),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      ),
+      trailing: const Icon(Icons.arrow_forward_ios, size: 14),
+      onTap: () => _showReleaseDetails(release),
+    );
+  }
+
+  Widget _buildLoadMore() {
+    if (_loadingMore) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 16),
+        child: Center(child: CircularProgressIndicator()),
+      );
+    }
+
+    if (_hasMore) {
+      return ListTile(
+        title: const Center(child: Text('加载更多')),
+        trailing: const Icon(Icons.expand_more),
+        onTap: _loadNextPage,
+      );
+    }
+
+    return ListTile(
+      title: Text(
+        '没有更多历史版本了',
+        textAlign: TextAlign.center,
+        style: Theme.of(context).textTheme.bodySmall,
+      ),
+    );
+  }
+
   Widget _buildBody() {
     if (_loading) {
-      return const Center(child: CircularProgressIndicator());
+      return _buildLoading();
     }
 
     if (_errorMessage != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.error_outline, size: 40),
-              const SizedBox(height: 12),
-              const Text('加载历史版本失败'),
-              const SizedBox(height: 8),
-              Text(
-                _errorMessage!,
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: _loadReleases,
-                child: const Text('重试'),
-              ),
-            ],
-          ),
-        ),
-      );
+      return _buildError();
     }
 
     if (_releases.isEmpty) {
@@ -449,58 +442,9 @@ class _AppUpdaterHistoryPageState extends State<AppUpdaterHistoryPage> {
         separatorBuilder: (_, __) => const Divider(height: 1),
         itemBuilder: (context, index) {
           if (index == _releases.length) {
-            if (_loadingMore) {
-              return const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Center(child: CircularProgressIndicator()),
-              );
-            }
-
-            if (_hasMore) {
-              return ListTile(
-                title: const Center(child: Text('加载更多')),
-                trailing: const Icon(Icons.expand_more),
-                onTap: _loadNextPage,
-              );
-            }
-
-            return ListTile(
-              title: Text(
-                '没有更多历史版本了',
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            );
+            return _buildLoadMore();
           }
-
-          final release = _releases[index];
-          final isCurrent = _isCurrentVersion(release.version);
-          return ListTile(
-            contentPadding:
-                const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            leading: Icon(
-              isCurrent ? Icons.check_circle_outline : Icons.history,
-              color: isCurrent ? Theme.of(context).colorScheme.primary : null,
-            ),
-            title: Text(release.version),
-            subtitle: Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('发布时间: ${formatDate(release.publishedAt)}'),
-                  const SizedBox(height: 4),
-                  Text(
-                    _summaryText(release.description),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-            trailing: const Icon(Icons.arrow_forward_ios, size: 14),
-            onTap: () => _showReleaseDetails(release),
-          );
+          return _buildReleaseTile(_releases[index]);
         },
       ),
     );
@@ -508,37 +452,11 @@ class _AppUpdaterHistoryPageState extends State<AppUpdaterHistoryPage> {
 
   Widget _buildEmbeddedBody() {
     if (_loading) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 48),
-        child: Center(child: CircularProgressIndicator()),
-      );
+      return _buildLoading(embedded: true);
     }
 
     if (_errorMessage != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.error_outline, size: 40),
-              const SizedBox(height: 12),
-              const Text('加载历史版本失败'),
-              const SizedBox(height: 8),
-              Text(
-                _errorMessage!,
-                textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: _loadReleases,
-                child: const Text('重试'),
-              ),
-            ],
-          ),
-        ),
-      );
+      return _buildError();
     }
 
     if (_releases.isEmpty) {
@@ -551,62 +469,16 @@ class _AppUpdaterHistoryPageState extends State<AppUpdaterHistoryPage> {
     return Column(
       children: [
         ...List.generate(_releases.length, (index) {
-          final release = _releases[index];
-          final isCurrent = _isCurrentVersion(release.version);
           return Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              ListTile(
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                leading: Icon(
-                  isCurrent ? Icons.check_circle_outline : Icons.history,
-                  color:
-                      isCurrent ? Theme.of(context).colorScheme.primary : null,
-                ),
-                title: Text(release.version),
-                subtitle: Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('发布时间: ${formatDate(release.publishedAt)}'),
-                      const SizedBox(height: 4),
-                      Text(
-                        _summaryText(release.description),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-                trailing: const Icon(Icons.arrow_forward_ios, size: 14),
-                onTap: () => _showReleaseDetails(release),
-              ),
+              _buildReleaseTile(_releases[index]),
               if (index != _releases.length - 1) const Divider(height: 1),
             ],
           );
         }),
         const Divider(height: 1),
-        if (_loadingMore)
-          const Padding(
-            padding: EdgeInsets.symmetric(vertical: 16),
-            child: Center(child: CircularProgressIndicator()),
-          )
-        else if (_hasMore)
-          ListTile(
-            title: const Center(child: Text('加载更多')),
-            trailing: const Icon(Icons.expand_more),
-            onTap: _loadNextPage,
-          )
-        else
-          ListTile(
-            title: Text(
-              '没有更多历史版本了',
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-          ),
+        _buildLoadMore(),
       ],
     );
   }

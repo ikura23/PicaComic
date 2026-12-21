@@ -139,6 +139,13 @@ Future<void> _runDeferredStartup() async {
   ]);
 }
 
+/// 高刷触控重采样只在前台活跃（resumed/inactive）时开启，
+/// 退后台或销毁时关闭，回到前台后再恢复，避免后台残留采样定时器。
+bool shouldEnableTouchResampling(AppLifecycleState state) {
+  return state == AppLifecycleState.resumed ||
+      state == AppLifecycleState.inactive;
+}
+
 class _CustomScrollBehavior extends MaterialScrollBehavior {
   const _CustomScrollBehavior();
 
@@ -202,6 +209,11 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     ReaderMemoryPressureBus.instance.notifyMemoryPressure();
   }
 
+  void _syncTouchResampling(AppLifecycleState state) {
+    GestureBinding.instance.resamplingEnabled =
+        shouldEnableTouchResampling(state);
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.hidden ||
@@ -212,6 +224,7 @@ class _MyAppState extends State<MyApp> with WidgetsBindingObserver {
     animatedPlaybackActive.value =
         state == AppLifecycleState.resumed ||
         state == AppLifecycleState.inactive;
+    _syncTouchResampling(state);
     // 安全检查settings数组
     bool enableAuth = false;
     try {

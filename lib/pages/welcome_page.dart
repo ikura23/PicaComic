@@ -35,6 +35,12 @@ class _WelcomePageState extends State<WelcomePage> {
   int page = 0;
 
   @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return Material(
       color: context.colorScheme.surfaceContainerLow,

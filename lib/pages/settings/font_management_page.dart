@@ -25,10 +25,12 @@ class _FontManagementPageState extends State<FontManagementPage> {
   }
 
   Future<void> loadFonts() async {
+    if (!mounted) return;
     setState(() {
       loading = true;
     });
     var path = await FontManager().getFontsDir();
+    if (!mounted) return;
     if (path != null) {
       var dir = Directory(path);
       if (await dir.exists()) {
@@ -36,9 +38,10 @@ class _FontManagementPageState extends State<FontManagementPage> {
         fonts = files.whereType<File>().toList();
         // Sort by name
         fonts.sort((a, b) =>
-            a.uri.pathSegments.last.compareTo(b.uri.pathSegments.last));
+          a.uri.pathSegments.last.compareTo(b.uri.pathSegments.last));
       }
     }
+    if (!mounted) return;
     setState(() {
       loading = false;
     });

@@ -3,41 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/pages/settings/settings_page.dart';
 
-class _FakeWebDavSettingsBackend implements WebDavSettingsBackend {
-  _FakeWebDavSettingsBackend({
-    this.config = '',
-    this.version = '0',
-    this.disableSync = '',
-    this.autoSync = false,
-  });
-
-  @override
-  String config;
-
-  @override
-  String version;
-
-  @override
-  String disableSync;
-
-  @override
-  bool autoSync;
-
-  int saveCalls = 0;
-  int flushCalls = 0;
-  final List<bool> syncDataFlags = [];
-
-  @override
-  Future<void> save({bool syncData = true}) async {
-    saveCalls++;
-    syncDataFlags.add(syncData);
-  }
-
-  @override
-  Future<void> flush() async {
-    flushCalls++;
-  }
-}
+import 'support/slim_fixtures_webdav.dart';
 
 const _oldRequest = WebDavSettingsRequest(
   url: 'https://old.example/dav',
@@ -63,7 +29,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('提交前取消不改动已有配置', () {
-    final backend = _FakeWebDavSettingsBackend(
+    final backend = FakeWebDavSettingsBackend(
       config: _oldRequest.config,
       version: '7',
       disableSync: '3',
@@ -85,7 +51,7 @@ void main() {
   });
 
   test('提交中取消会恢复旧配置，迟到的成功不会开启自动同步', () async {
-    final backend = _FakeWebDavSettingsBackend(
+    final backend = FakeWebDavSettingsBackend(
       config: _oldRequest.config,
       version: '7',
       disableSync: '3',
@@ -125,7 +91,7 @@ void main() {
   });
 
   test('失败不污染配置也不误启自动同步，重试成功后才提交', () async {
-    final backend = _FakeWebDavSettingsBackend(
+    final backend = FakeWebDavSettingsBackend(
       config: _oldRequest.config,
       version: '7',
       disableSync: '3',
@@ -163,7 +129,7 @@ void main() {
 
   test('下载失败与异常同样回滚配置并保持自动同步关闭', () async {
     for (final failWithException in [false, true]) {
-      final backend = _FakeWebDavSettingsBackend(
+      final backend = FakeWebDavSettingsBackend(
         config: _oldRequest.config,
         version: '9',
         disableSync: '3',
@@ -198,7 +164,7 @@ void main() {
   });
 
   test('提交进行中重复点击会被忽略，不会发起第二次请求', () async {
-    final backend = _FakeWebDavSettingsBackend(
+    final backend = FakeWebDavSettingsBackend(
       config: _oldRequest.config,
       version: '1',
       disableSync: '3',
@@ -228,7 +194,7 @@ void main() {
   });
 
   test('关闭自动同步时直接保存配置，配置变化才重置版本号', () async {
-    final backend = _FakeWebDavSettingsBackend(
+    final backend = FakeWebDavSettingsBackend(
       config: _oldRequest.config,
       version: '8',
       disableSync: '3',
@@ -280,7 +246,7 @@ void main() {
   });
 
   test('清空地址、用户名和密码会禁用同步并关闭自动同步', () async {
-    final backend = _FakeWebDavSettingsBackend(
+    final backend = FakeWebDavSettingsBackend(
       config: _oldRequest.config,
       version: '11',
       disableSync: '3',
@@ -319,7 +285,7 @@ void main() {
   });
 
   test('成功或失败后关闭对话框触发的取消不会二次回滚', () async {
-    final backend = _FakeWebDavSettingsBackend(
+    final backend = FakeWebDavSettingsBackend(
       config: _oldRequest.config,
       version: '7',
       disableSync: '3',
@@ -338,7 +304,7 @@ void main() {
     expect(backend.disableSync, '4');
     expect(backend.autoSync, isTrue);
 
-    final failedBackend = _FakeWebDavSettingsBackend(
+    final failedBackend = FakeWebDavSettingsBackend(
       config: _oldRequest.config,
       version: '7',
       disableSync: '3',

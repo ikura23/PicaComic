@@ -3,49 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/pages/settings/settings_page.dart';
 
-class _Backend implements WebDavSettingsBackend {
-  _Backend({
-    required this.config,
-    required this.version,
-    required this.disableSync,
-    required this.autoSync,
-  });
-
-  @override
-  String config;
-
-  @override
-  String version;
-
-  @override
-  String disableSync;
-
-  @override
-  bool autoSync;
-
-  int saveCalls = 0;
-  int flushCalls = 0;
-  int? gateOnSaveCall;
-  Completer<void>? saveGate;
-  int? failOnSaveCall;
-
-  @override
-  Future<void> save({bool syncData = true}) async {
-    saveCalls++;
-    final call = saveCalls;
-    if (gateOnSaveCall == call) {
-      await saveGate!.future;
-    }
-    if (failOnSaveCall == call) {
-      throw StateError('disk full');
-    }
-  }
-
-  @override
-  Future<void> flush() async {
-    flushCalls++;
-  }
-}
+import 'support/slim_fixtures_webdav.dart';
 
 const _oldConfig = 'https://old.example/dav;old-user;old-pass;/old';
 
@@ -68,14 +26,14 @@ WebDavSettingsRequest _request({
       upload: upload,
     );
 
-_Backend _oldBackend({bool autoSync = false}) => _Backend(
+FakeWebDavSettingsBackend _oldBackend({bool autoSync = false}) => FakeWebDavSettingsBackend(
       config: _oldConfig,
       version: '7',
       disableSync: '3',
       autoSync: autoSync,
     );
 
-void _expectOldState(_Backend backend, {bool autoSync = false}) {
+void _expectOldState(FakeWebDavSettingsBackend backend, {bool autoSync = false}) {
   expect(backend.config, _oldConfig);
   expect(backend.version, '7');
   expect(backend.disableSync, '3');

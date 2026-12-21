@@ -56,6 +56,60 @@ class _QueueSaveSnapshot {
   final Map<String, dynamic> data;
 }
 
+class _QueueSnapshotRead {
+  const _QueueSnapshotRead({
+    required this.exists,
+    required this.items,
+    required this.bytes,
+    required this.damaged,
+  });
+
+  final bool exists;
+  final List<dynamic>? items;
+  final List<int>? bytes;
+  final bool damaged;
+}
+
+Future<_QueueSnapshotRead> _readQueueSnapshot(File file, String label) async {
+  if (!await file.exists()) {
+    return const _QueueSnapshotRead(
+      exists: false,
+      items: null,
+      bytes: null,
+      damaged: false,
+    );
+  }
+  final bytes = await file.readAsBytes();
+  String raw;
+  var damaged = false;
+  try {
+    raw = utf8.decode(bytes);
+  } catch (_) {
+    // A crash during a non-atomic write can leave invalid UTF-8 bytes.
+    // Keep the raw copy for inspection instead of failing manager startup.
+    raw = utf8.decode(bytes, allowMalformed: true);
+    damaged = true;
+    LogManager.addLog(LogLevel.error, "下载队列", "$label编码损坏，已保留备份");
+  }
+  List<dynamic>? items;
+  try {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map || decoded['downloading'] is! List) {
+      throw const FormatException('队列结构损坏');
+    }
+    items = decoded['downloading'] as List;
+  } catch (e) {
+    damaged = true;
+    LogManager.addLog(LogLevel.error, "下载队列", "$label无法读取队列：$e");
+  }
+  return _QueueSnapshotRead(
+    exists: true,
+    items: items,
+    bytes: bytes,
+    damaged: damaged,
+  );
+}
+
 Future<int> countDownloadedPages(Directory directory) async {
   final pages = <int>{};
   await for (final file in directory.list(followLinks: false)) {
@@ -173,6 +227,8 @@ class DownloadManager with _DownloadDb implements Listenable {
   ///是否正在下载
   bool isDownloading = false;
   bool _finishing = false;
+  DownloadingItem? _finishingTask;
+  DownloadingItem? _canceledFinishingTask;
 
   ///是否出现了错误
   bool _error = false;
@@ -397,57 +453,64 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   Future<void> _getInfo() async {
     final file = File("$path${pathSep}newDownload.json");
-    if (!await file.exists()) {
-      await _saveInfo();
-      return;
-    }
-    final bytes = await file.readAsBytes();
-    String raw;
-    var damaged = false;
-    try {
-      raw = utf8.decode(bytes);
-    } catch (_) {
-      // A crash during a non-atomic write can leave invalid UTF-8 bytes.
-      // Keep a raw copy for inspection instead of failing manager startup.
-      raw = utf8.decode(bytes, allowMalformed: true);
-      damaged = true;
-      LogManager.addLog(LogLevel.error, "下载队列", "队列文件编码损坏，已保留备份");
-    }
+    final temp = File("${file.path}.tmp");
+    final main = await _readQueueSnapshot(file, "队列文件");
+    final pending = await _readQueueSnapshot(temp, "队列临时文件");
+    // 未完成重命名的快照通常更新，但恢复或迁移可能留下过期临时文件。
+    // 同一时间戳时按写入顺序优先采用已完整落盘的临时快照。
+    final usePending = pending.items != null &&
+        (main.items == null ||
+            (!pending.damaged &&
+                !(await temp.lastModified()).isBefore(await file.lastModified())));
+    final source = usePending ? pending : main;
+    var damaged = main.damaged || (usePending && pending.damaged);
+    var entryDamaged = false;
     final existingIds = <String>{};
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map || decoded['downloading'] is! List) {
-        throw const FormatException('队列结构损坏');
-      }
-      final items = decoded['downloading'] as List;
-      for (final item in items) {
+    if (source.items != null) {
+      for (final item in source.items!) {
         try {
           final task =
               downloadingItemFromMap(item, _onFinish, _onError, _saveInfo);
           if (!existingIds.add(task.id)) {
             damaged = true;
+            entryDamaged = true;
             LogManager.addLog(LogLevel.warning, "下载队列", "跳过重复任务：${task.id}");
             continue;
           }
           downloading.add(task);
         } catch (e) {
           damaged = true;
+          entryDamaged = true;
           LogManager.addLog(LogLevel.warning, "下载队列", "跳过一条损坏的任务：$e");
         }
       }
-    } catch (e) {
-      damaged = true;
-      LogManager.addLog(LogLevel.error, "下载队列", "无法读取队列：$e");
     }
-    if (damaged) {
+    final corruptBytes = main.damaged
+        ? main.bytes
+        : (entryDamaged || (usePending && pending.damaged))
+            ? source.bytes
+            : null;
+    if (corruptBytes != null) {
       final stamp = DateTime.now().microsecondsSinceEpoch;
       var backup = File('${file.path}.$stamp.corrupt');
       var suffix = 0;
       while (await backup.exists()) {
         backup = File('${file.path}.$stamp-${++suffix}.corrupt');
       }
-      await backup.writeAsBytes(bytes, flush: true);
+      await backup.writeAsBytes(corruptBytes, flush: true);
+    }
+    if (usePending && !entryDamaged && !pending.damaged) {
+      // 直接提交已验证的临时文件，避免重写期间再次中断而丢失它。
+      await temp.rename(file.path);
+    } else if (usePending || damaged || !main.exists) {
       await _saveInfo();
+    }
+    if (!usePending && await temp.exists()) {
+      try {
+        await temp.delete();
+      } catch (e) {
+        LogManager.addLog(LogLevel.warning, "下载队列", "无法清理临时队列文件：$e");
+      }
     }
   }
 
@@ -697,13 +760,32 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   /// move comic to first
   void moveToFirst(DownloadingItem item) {
-    if (downloading.first == item) {
+    if (identical(downloading.firstOrNull, item)) {
       return;
     }
     pause();
-    downloading.remove(item);
+    _removeTask(item);
     downloading.addFirst(item);
     start();
+  }
+
+  void _removeTask(DownloadingItem task) {
+    downloading.removeWhere((item) => identical(item, task));
+  }
+
+  void _stopTask(DownloadingItem task) {
+    try {
+      final replaced = downloading
+          .any((item) => !identical(item, task) && item.id == task.id);
+      // Eh 归档任务的 stop 会直接删目录且不经过基类保护，改由 pause 保留新任务文件。
+      if (replaced && task is EhDownloadingItem) {
+        task.pause();
+      } else {
+        task.stop();
+      }
+    } catch (error, stack) {
+      LogManager.addLog(LogLevel.error, '下载取消', '$error\n$stack');
+    }
   }
 
   String generateId(String source, String id) {
@@ -724,17 +806,68 @@ class DownloadManager with _DownloadDb implements Listenable {
   }
 
   ///当一个下载任务完成时, 调用此函数
-  void _onFinish() async {
+  void _onFinish() {
+    unawaited(_finishHead());
+  }
+
+  /// 测试用入口：等待队首任务的入库提交边界完成。
+  @visibleForTesting
+  Future<void> finishHeadForTest() => _finishHead();
+
+  /// 测试用钩子：注入取消入库后的数据库回滚实现或异常。
+  @visibleForTesting
+  Future<void> Function(String id, Map<String, Object?>? previousRecord)?
+      restoreDownloadRecordForTest;
+
+  /// 测试用钩子：拦截取消回滚失败的用户告警通知。
+  @visibleForTesting
+  void Function(String id, Object error)? onCancelRollbackFailureForTest;
+
+  void _notifyCancelRollbackFailure(String id, Object error) {
+    final hook = onCancelRollbackFailureForTest;
+    if (hook != null) {
+      hook(id, error);
+      return;
+    }
+    try {
+      showToast(message: '取消下载时回滚记录失败，请检查已下载列表'.tl);
+    } catch (_) {}
+  }
+
+  Future<void> _finishHead() async {
     if (downloading.isEmpty || _finishing) return;
     _finishing = true;
     final task = downloading.first;
+    _finishingTask = task;
+    var restoreFailed = false;
     late final DownloadedItem downloadedItem;
     try {
       downloadedItem = await task.toDownloadedItem();
       if (!identical(downloading.firstOrNull, task)) return;
       if (!_ensureDownloadDb()) throw StateError('无法打开下载记录，已保留下载进度');
+      final previousRecord = _snapshotDownloadRecord(downloadedItem.id);
       await _addToDb(downloadedItem, task.directory!);
-      if (!identical(downloading.firstOrNull, task)) return;
+      // 提交边界：数据库写入是异步的；若期间任务被取消或移出队首，
+      // 必须回滚本次写入，避免留下指向已删除目录的幽灵记录。
+      if (!identical(downloading.firstOrNull, task)) {
+        try {
+          final restoreHook = restoreDownloadRecordForTest;
+          if (restoreHook != null) {
+            await restoreHook(downloadedItem.id, previousRecord);
+          } else {
+            await _restoreDownloadRecord(downloadedItem.id, previousRecord);
+          }
+        } catch (error, stack) {
+          restoreFailed = true;
+          LogManager.addLog(
+            LogLevel.error,
+            '下载取消回滚',
+            '取消任务 ${downloadedItem.id} 时回滚下载记录失败：$error\n$stack',
+          );
+          _notifyCancelRollbackFailure(downloadedItem.id, error);
+        }
+        return;
+      }
       downloading.removeFirst();
       await _saveInfo();
     } catch (error, stack) {
@@ -743,14 +876,26 @@ class DownloadManager with _DownloadDb implements Listenable {
       return;
     } finally {
       _finishing = false;
+      _finishingTask = null;
+      final canceled = _canceledFinishingTask;
+      _canceledFinishingTask = null;
+      if (identical(canceled, task)) {
+        if (restoreFailed) {
+          // 数据库未能撤销新记录时保留磁盘目录，避免留下指向已删目录的幽灵记录。
+          try {
+            task.pause();
+          } catch (error, stack) {
+            LogManager.addLog(LogLevel.error, '下载取消', '$error\n$stack');
+          }
+          StateController.findOrNull<DownloadPageLogic>()?.refresh();
+        } else {
+          // 清理推迟到提交或回滚完成之后，避免先删文件再写库。
+          _stopTask(task);
+        }
+      }
       // A cancellation or reorder during the database write must not stall the queue.
       if (isDownloading && !identical(downloading.firstOrNull, task)) {
-        if (downloading.isEmpty) {
-          isDownloading = false;
-          notifications.endProgress();
-        } else {
-          downloading.first.start();
-        }
+        _advanceQueue();
       }
       notifyListeners();
     }
@@ -785,9 +930,25 @@ class DownloadManager with _DownloadDb implements Listenable {
   ///开始或继续下载
   void start() {
     _error = false;
-    if (isDownloading || downloading.isEmpty) return;
+    if (downloading.isEmpty) return;
+    if (_finishing) {
+      // 入库提交期间只记录运行意图，由 _finishHead 收尾后统一推进一次。
+      isDownloading = true;
+      return;
+    }
+    if (isDownloading) return;
     isDownloading = true;
-    if (!_finishing) downloading.first.start();
+    _advanceQueue();
+  }
+
+  /// 队首变化后统一推进：空队列结束进度，否则仅在运行态启动新队首。
+  void _advanceQueue() {
+    if (downloading.isEmpty) {
+      isDownloading = false;
+      notifications.endProgress();
+    } else if (isDownloading && !_finishing) {
+      downloading.first.start();
+    }
   }
 
   ///取消指定的下载
@@ -798,14 +959,25 @@ class DownloadManager with _DownloadDb implements Listenable {
     if (wasFirst) {
       _error = false;
     }
+    if (_finishing && identical(task, _finishingTask)) {
+      // 入库提交中（即使 moveToFirst 后已不在队首）：先移出队列并记下取消请求，
+      // 由 _finishHead 在数据库写入完成后回滚记录，再统一停止任务并推进下一项。
+      _canceledFinishingTask = task;
+      _removeTask(task);
+      if (wasFirst && downloading.isEmpty) {
+        isDownloading = false;
+        notifications.endProgress();
+      }
+      _saveInfo();
+      return;
+    }
+    // 先按对象身份移出队列，让 stop 能识别同 id 新任务接替并保留共享目录。
+    _removeTask(task);
     // 无论是否队首，手动取消都必须终止该任务自己的重试与过期回调。
-    task.stop();
-    downloading.remove(task);
-    if (downloading.isEmpty) {
-      isDownloading = false;
-      notifications.endProgress();
-    } else if (wasFirst && isDownloading && !_finishing) {
-      downloading.first.start();
+    _stopTask(task);
+    // 只有队首被移除时才可能为空或需要推进；队尾取消保留当前运行任务。
+    if (wasFirst) {
+      _advanceQueue();
     }
     _saveInfo();
   }
@@ -1333,6 +1505,69 @@ abstract mixin class _DownloadDb {
     });
     _downloadRecords[item.id] = record;
     _cache.remove(item.id);
+  }
+
+  Map<String, Object?>? _snapshotDownloadRecord(String id) {
+    final record = _downloadRecords[id];
+    return record == null ? null : Map<String, Object?>.of(record);
+  }
+
+  /// 仅撤销本次未提交的插入/替换，恢复写入前的记录（不存在则删除）。
+  Future<void> _restoreDownloadRecord(
+      String id, Map<String, Object?>? record) async {
+    if (!_downloadDbAvailable) return;
+    await DatabaseGateway.instance.isolateOp(_downloadDbPath, (db) {
+      if (record == null) {
+        db.execute('delete from download where id = ?', [id]);
+      } else {
+        db.execute('''
+          insert or replace into download
+          values (?,?,?,?,?,?,?)
+        ''', [
+          record['id'],
+          record['title'],
+          record['subtitle'],
+          record['time'],
+          record['directory'],
+          record['size'],
+          record['json'],
+        ]);
+      }
+    });
+    if (record == null) {
+      _downloadRecords.remove(id);
+    } else {
+      _downloadRecords[id] = record;
+    }
+    _cache.remove(id);
+  }
+
+  /// 已提交到下载库的章节下标（从 0 开始），用于取消时保护既有章节目录。
+  Set<int> committedDownloadedEps(String id) {
+    return tryCommittedDownloadedEps(id) ?? const <int>{};
+  }
+
+  bool get downloadDbAvailable => _downloadDbAvailable;
+
+  bool get downloadDbFileExists {
+    final rootPath = path;
+    return rootPath != null && File("$rootPath/download.db").existsSync();
+  }
+
+  bool hasDownloadRecord(String id) =>
+      _downloadDbAvailable && _downloadRecords.containsKey(id);
+
+  /// 已提交章节；记录不存在为空集，数据库不可用或记录解析失败返回 null。
+  Set<int>? tryCommittedDownloadedEps(String id) {
+    if (!_downloadDbAvailable) return null;
+    final record = _downloadRecords[id];
+    if (record == null) return const <int>{};
+    try {
+      final comic = _comicFromRecord(record);
+      return comic?.downloadedEps.toSet();
+    } catch (_) {
+      return null;
+    }
   }
 
   bool isExists(String id) {

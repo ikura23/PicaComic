@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:archive/archive.dart' as archive;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pica_comic/base.dart';
@@ -13,21 +12,7 @@ import 'package:pica_comic/utils/io_tools.dart';
 import 'package:pica_comic/utils/zip_utils.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-Directory _createBuildTemp(String prefix) {
-  final build = Directory('build');
-  if (!build.existsSync()) build.createSync(recursive: true);
-  return build.createTempSync(prefix);
-}
-
-String _buildZip(String path, Map<String, List<int>> files) {
-  final arc = archive.Archive();
-  files.forEach((name, bytes) {
-    arc.addFile(archive.ArchiveFile(name, bytes.length, bytes));
-  });
-  final encoded = archive.ZipEncoder().encode(arc)!;
-  File(path).writeAsBytesSync(encoded);
-  return path;
-}
+import 'support/slim_fixtures_io.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -37,7 +22,7 @@ void main() {
 
   setUpAll(() {
     SharedPreferences.setMockInitialValues({});
-    appDataDir = _createBuildTemp('safety_backup_appdata_');
+    appDataDir = createBuildTemp('safety_backup_appdata_');
     App.dataPath = appDataDir.path;
     App.cachePath = appDataDir.path;
   });
@@ -47,7 +32,7 @@ void main() {
   });
 
   setUp(() {
-    root = _createBuildTemp('safety_backup_case_');
+    root = createBuildTemp('safety_backup_case_');
   });
 
   tearDown(() {
@@ -272,11 +257,11 @@ void main() {
   });
 
   test('便携解压拒绝越界条目且不写出目标目录', () async {
-    final zipPath = _buildZip(p.join(root.path, 'evil.picadata'), {
+    final zipPath = writeTestZip(root, 'evil.picadata', {
       'appdata': utf8.encode('{"backupFormat":1}'),
       '../escape.txt': utf8.encode('escaped'),
       'nested/../../escape2.txt': utf8.encode('escaped2'),
-    });
+    }).path;
     final dest = Directory(p.join(root.path, 'dest'));
     await expectLater(
       extractPortableZipFile(zipPath, dest.path),

@@ -7,15 +7,31 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
+import 'package:pica_comic/foundation/data_migration.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/foundation/log.dart';
 import 'package:pica_comic/foundation/sync_merge.dart';
+import 'package:pica_comic/foundation/webdav_premerge.dart';
 import 'package:pica_comic/utils/io_tools.dart';
 import 'package:pica_comic/utils/translations.dart';
 import 'package:webdav_client/webdav_client.dart';
 
 import '../base.dart';
+
+class _RemoteBackupListing {
+  const _RemoteBackupListing({
+    required this.remoteDir,
+    required this.client,
+    required this.names,
+    required this.candidates,
+  });
+
+  final String remoteDir;
+  final Client client;
+  final List<String> names;
+  final List<WebDavBackupCandidate> candidates;
+}
 
 class Webdav {
   static bool _isOperating = false;
@@ -36,6 +52,56 @@ class Webdav {
 
   static const Duration _autoUploadDelay = Duration(seconds: 6);
   static const int _maxRemoteBackups = 5;
+
+  static List<String>? _parseSyncConfig(String config) {
+    final configs = config.split(';');
+    if (configs.length != 4 || configs.elementAtOrNull(0) == '') {
+      return null;
+    }
+    if (!configs[3].endsWith('/') && !configs[3].endsWith('\\')) {
+      configs[3] += '/';
+    }
+    return configs;
+  }
+
+  static Future<void> _cleanupTempFile(String path) async {
+    final tempFile = io.File(path);
+    if (tempFile.existsSync()) tempFile.deleteSync();
+  }
+
+  static Future<_RemoteBackupListing> _readRemoteBackupListing(
+    String config,
+  ) async {
+    final configs = config.split(';');
+    if (configs.length != 4 || configs[0].trim().isEmpty) {
+      throw Exception('请完整填写 WebDAV 服务器地址、用户名、密码与远端路径。');
+    }
+    var remoteDir = configs[3].trim();
+    if (remoteDir.isEmpty) {
+      remoteDir = '/';
+    }
+    if (!remoteDir.endsWith('/') && !remoteDir.endsWith('\\')) {
+      remoteDir += '/';
+    }
+    final client = newClient(
+      configs[0].trim(),
+      user: configs[1].trim(),
+      password: configs[2],
+      debug: false,
+    );
+    client.setConnectTimeout(10000);
+    final files = await client.readDir(remoteDir);
+    final names = [
+      for (final file in files)
+        if (file.name != null && file.name!.isNotEmpty) file.name!,
+    ];
+    return _RemoteBackupListing(
+      remoteDir: remoteDir,
+      client: client,
+      names: names,
+      candidates: webDavBackupCandidates(names),
+    );
+  }
 
   static void _recordSyncedBaseline() {
     _lastSyncedFavCount = LocalFavoritesManager().totalComics;
@@ -78,10 +144,7 @@ class Webdav {
   /// 后台自动同步入口：带 6 秒防抖与 429 冷却退避，避免频繁写入触发网盘限流。
   static void scheduleAutoUpload() {
     if (suppressAutoUpload || !appdata.autoSyncEnabled) return;
-    final configs = appdata.settings[45].split(';');
-    if (configs.length != 4 || configs.elementAtOrNull(0) == "") {
-      return;
-    }
+    if (_parseSyncConfig(appdata.settings[45]) == null) return;
     final observedConfig = appdata.settings[45];
     _beginTask(
       observedConfig,
@@ -96,6 +159,34 @@ class Webdav {
       if (appdata.settings[45] != scheduledConfig) return;
       unawaited(uploadData());
     });
+  }
+
+  /// 预合并导入结果判定：仅当时间戳保护跳过且候选带合法版本号时，
+  /// 转交旧版本定向合并入口；校验失败、合并失败、缺少版本号或配置切换
+  /// 一律返回 false，由调用方中止上传。
+  @visibleForTesting
+  static Future<bool> resolveWebDavPreUploadImport({
+    required MigrationImportResult result,
+    required WebDavBackupCandidate candidate,
+    required String path,
+    required bool Function() stillCurrent,
+    Future<bool> Function(
+      String path,
+      int expectedVersion,
+      bool Function() stillCurrent,
+    )? mergeOlder,
+  }) async {
+    if (!result.success) return false;
+    if (!result.skippedByTimestamp) return true;
+    final version = candidate.version;
+    if (version == null) return false;
+    if (!stillCurrent()) return false;
+    final merged = await (mergeOlder ?? mergeOlderWebDavBackup)(
+      path,
+      version,
+      stillCurrent,
+    );
+    return merged && stillCurrent();
   }
 
   /// Sync current data to webdav server. Return true if success.
@@ -141,13 +232,8 @@ class Webdav {
         return true;
       }
       final effectiveConfig = config ?? appdata.settings[45];
-      var configs = effectiveConfig.split(';');
-      if (configs.length != 4 || configs.elementAtOrNull(0) == "") {
-        return !isManual;
-      }
-      if (!configs[3].endsWith('/') && !configs[3].endsWith('\\')) {
-        configs[3] += '/';
-      }
+      final configs = _parseSyncConfig(effectiveConfig);
+      if (configs == null) return !isManual;
       final task = _beginTask(
         effectiveConfig,
         savedConfigAtStart: savedConfigAtStart,
@@ -237,7 +323,13 @@ class Webdav {
                 checkTimestamp: checkTimestamp,
                 keepSyncConfig: true,
               );
-              if (!result.success || result.skippedByTimestamp) {
+              final accepted = await resolveWebDavPreUploadImport(
+                result: result,
+                candidate: candidate,
+                path: path,
+                stillCurrent: stillCurrent,
+              );
+              if (!accepted) {
                 LogManager.addLog(
                   LogLevel.warning,
                   "Sync",
@@ -249,10 +341,7 @@ class Webdav {
               }
               return true;
             },
-            cleanupTemp: (path) async {
-              final tempFile = io.File(path);
-              if (tempFile.existsSync()) tempFile.deleteSync();
-            },
+            cleanupTemp: _cleanupTempFile,
             isStillCurrent: stillCurrent,
           );
         } finally {
@@ -381,13 +470,8 @@ class Webdav {
         return false;
       }
       final effectiveConfig = config ?? appdata.settings[45];
-      var configs = effectiveConfig.split(';');
-      if (configs.length != 4 || configs.elementAtOrNull(0) == "") {
-        return !isManual;
-      }
-      if (!configs[3].endsWith('/') && !configs[3].endsWith('\\')) {
-        configs[3] += '/';
-      }
+      final configs = _parseSyncConfig(effectiveConfig);
+      if (configs == null) return !isManual;
       final task = _beginTask(
         effectiveConfig,
         savedConfigAtStart: savedConfigAtStart,
@@ -455,10 +539,7 @@ class Webdav {
               skippedByTimestamp: result.skippedByTimestamp,
             );
           },
-          cleanupTemp: (path) async {
-            final tempFile = io.File(path);
-            if (tempFile.existsSync()) tempFile.deleteSync();
-          },
+          cleanupTemp: _cleanupTempFile,
           isStillCurrent: stillCurrent,
         );
         if (outcome.rateLimited) {
@@ -513,29 +594,8 @@ class Webdav {
   static Future<List<WebDavBackupCandidate>> listRemoteBackupCandidates(
     String config,
   ) async {
-    final configs = config.split(';');
-    if (configs.length != 4 || configs[0].trim().isEmpty) {
-      throw Exception('请完整填写 WebDAV 服务器地址、用户名、密码与远端路径。');
-    }
-    var remoteDir = configs[3].trim();
-    if (remoteDir.isEmpty) {
-      remoteDir = '/';
-    }
-    if (!remoteDir.endsWith('/') && !remoteDir.endsWith('\\')) {
-      remoteDir += '/';
-    }
-    final client = newClient(
-      configs[0].trim(),
-      user: configs[1].trim(),
-      password: configs[2],
-      debug: false,
-    );
-    client.setConnectTimeout(10000);
-    final files = await client.readDir(remoteDir);
-    return webDavBackupCandidates([
-      for (final file in files)
-        if (file.name != null && file.name!.isNotEmpty) file.name!,
-    ]);
+    final listing = await _readRemoteBackupListing(config);
+    return listing.candidates;
   }
 
   /// 仅从 WebDAV 拉取最新备份到本地缓存路径，供欢迎页与设置页做“体检预览后再确认导入”。
@@ -543,29 +603,8 @@ class Webdav {
     String config, {
     String? selectedBackupName,
   }) async {
-    final configs = config.split(';');
-    if (configs.length != 4 || configs[0].trim().isEmpty) {
-      throw Exception('请完整填写 WebDAV 服务器地址、用户名、密码与远端路径。');
-    }
-    var remoteDir = configs[3].trim();
-    if (remoteDir.isEmpty) {
-      remoteDir = '/';
-    }
-    if (!remoteDir.endsWith('/') && !remoteDir.endsWith('\\')) {
-      remoteDir += '/';
-    }
-    final client = newClient(
-      configs[0].trim(),
-      user: configs[1].trim(),
-      password: configs[2],
-      debug: false,
-    );
-    client.setConnectTimeout(10000);
-    final files = await client.readDir(remoteDir);
-    final candidates = webDavBackupCandidates([
-      for (final file in files)
-        if (file.name != null && file.name!.isNotEmpty) file.name!,
-    ]);
+    final listing = await _readRemoteBackupListing(config);
+    final candidates = listing.candidates;
     String? fileName;
     if (selectedBackupName != null) {
       for (final candidate in candidates) {
@@ -582,9 +621,8 @@ class Webdav {
     }
     if (fileName == null) {
       // 兼容仅存在旧版无编号 picadata 的服务器。
-      for (final file in files) {
-        final name = file.name;
-        if (name != null && (name == 'picadata' || name.endsWith('.picadata'))) {
+      for (final name in listing.names) {
+        if (name == 'picadata' || name.endsWith('.picadata')) {
           fileName = name;
           break;
         }
@@ -596,17 +634,14 @@ class Webdav {
     final cachePath = (await getApplicationCacheDirectory()).path;
     final outPath =
         '$cachePath/webdav_migrate_${DateTime.now().millisecondsSinceEpoch}.picadata';
-    await client.read2File('$remoteDir$fileName', outPath);
+    await listing.client.read2File('${listing.remoteDir}$fileName', outPath);
     return outPath;
   }
 
   static void syncData() async {
     if (!appdata.autoSyncEnabled) return;
     final syncConfig = appdata.settings[45];
-    var configs = syncConfig.split(';');
-    if (configs.length != 4 || configs.elementAtOrNull(0) == "") {
-      return;
-    }
+    if (_parseSyncConfig(syncConfig) == null) return;
     final task = _beginTask(
       syncConfig,
       savedConfigAtStart: syncConfig,

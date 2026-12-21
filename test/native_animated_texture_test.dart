@@ -9,47 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/foundation/animated_image_accelerator.dart';
 import 'package:pica_comic/foundation/native_animated_texture.dart';
 
-/// 记录一次桥接调用，便于断言协议参数。
-class _RecordedCall {
-  _RecordedCall(this.method, this.arguments);
-
-  final String method;
-  final Object? arguments;
-
-  Map<String, dynamic> get args => (arguments as Map).cast<String, dynamic>();
-}
-
-/// 安装 mock 方法通道处理器，并返回调用记录列表。
-List<_RecordedCall> _installHandler(
-  Future<Object?> Function(MethodCall call) handler,
-) {
-  final calls = <_RecordedCall>[];
-  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-      .setMockMethodCallHandler(NativeAnimatedTextureBridge.channel, (
-        MethodCall call,
-      ) async {
-        calls.add(_RecordedCall(call.method, call.arguments));
-        return handler(call);
-      });
-  return calls;
-}
-
-/// 默认的原生纹理创建结果。
-Map<String, dynamic> _textureResult({
-  int textureId = 7,
-  int width = 100,
-  int height = 200,
-  int decodeWidth = 200,
-  int decodeHeight = 400,
-}) {
-  return <String, dynamic>{
-    'textureId': textureId,
-    'width': width,
-    'height': height,
-    'decodeWidth': decodeWidth,
-    'decodeHeight': decodeHeight,
-  };
-}
+import 'support/slim_fixtures_native_texture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -65,12 +25,12 @@ void main() {
 
   group('原生纹理桥接协议', () {
     test('isSupported / create / update / dispose / disposeAll 参数与返回值正确', () async {
-      final calls = _installHandler((call) async {
+      final calls = installNativeTextureHandler((call) async {
         switch (call.method) {
           case 'isSupported':
             return true;
           case 'create':
-            return _textureResult();
+            return textureResult();
           default:
             return null;
         }
@@ -144,7 +104,7 @@ void main() {
       NativeAnimatedTextureBridge.resetForTest();
 
       // 场景二：create 返回 null，尺寸字段非法也返回 null。
-      _installHandler((call) async {
+      installNativeTextureHandler((call) async {
         switch (call.method) {
           case 'isSupported':
             return false;
@@ -168,7 +128,7 @@ void main() {
       );
 
       // 场景三：原生侧抛异常时不得向上冒泡。
-      _installHandler((call) async {
+      installNativeTextureHandler((call) async {
         throw MissingPluginException('原生实现缺失');
       });
 
@@ -201,10 +161,10 @@ void main() {
 
   group('NativeAnimatedImageWidget', () {
     testWidgets('挂载后创建纹理、回调尺寸并渲染 Texture', (tester) async {
-      final calls = _installHandler((call) async {
+      final calls = installNativeTextureHandler((call) async {
         switch (call.method) {
           case 'create':
-            return _textureResult(textureId: 42, width: 120, height: 240);
+            return textureResult(textureId: 42, width: 120, height: 240);
           default:
             return null;
         }
@@ -234,10 +194,10 @@ void main() {
     });
 
     testWidgets('倍速与播放状态变化实时同步到原生', (tester) async {
-      final calls = _installHandler((call) async {
+      final calls = installNativeTextureHandler((call) async {
         switch (call.method) {
           case 'create':
-            return _textureResult(textureId: 9);
+            return textureResult(textureId: 9);
           default:
             return null;
         }
@@ -281,7 +241,7 @@ void main() {
       var fallbackCount = 0;
       // 通过可变开关控制 create 的返回值，保证调用记录始终落在同一个列表里。
       Map<String, dynamic>? createResult;
-      final calls = _installHandler((call) async {
+      final calls = installNativeTextureHandler((call) async {
         switch (call.method) {
           case 'create':
             return createResult;
@@ -308,7 +268,7 @@ void main() {
       expect(find.byType(Texture), findsNothing);
 
       // 换一个可成功创建的纹理，验证卸载时必定调用 dispose(textureId)。
-      createResult = _textureResult(textureId: 88);
+      createResult = textureResult(textureId: 88);
       await tester.pumpWidget(
         const MaterialApp(
           home: Center(
@@ -354,9 +314,9 @@ void main() {
       expect(window.value.playingPages, {2, 3, 4});
       expect(window.value.residentPages, {1, 2, 3, 4, 5});
 
-      final calls = _installHandler((call) async {
+      final calls = installNativeTextureHandler((call) async {
         if (call.method == 'create') {
-          return _textureResult(textureId: 55);
+          return textureResult(textureId: 55);
         }
         return null;
       });
@@ -396,9 +356,9 @@ void main() {
       );
       addTearDown(window.dispose);
       var nextId = 70;
-      final calls = _installHandler((call) async {
+      final calls = installNativeTextureHandler((call) async {
         if (call.method == 'create') {
-          return _textureResult(textureId: nextId++);
+          return textureResult(textureId: nextId++);
         }
         return null;
       });
@@ -448,9 +408,9 @@ void main() {
         ),
       );
       addTearDown(window.dispose);
-      final calls = _installHandler((call) async {
+      final calls = installNativeTextureHandler((call) async {
         if (call.method == 'create') {
-          return _textureResult(textureId: 11, width: 120, height: 240);
+          return textureResult(textureId: 11, width: 120, height: 240);
         }
         return null;
       });
@@ -490,9 +450,9 @@ void main() {
         AnimatedViewportWindow.fromVisible(const [1], totalPages: 10),
       );
       addTearDown(window.dispose);
-      final calls = _installHandler((call) async {
+      final calls = installNativeTextureHandler((call) async {
         if (call.method == 'create') {
-          return _textureResult(textureId: 21);
+          return textureResult(textureId: 21);
         }
         return null;
       });
@@ -540,9 +500,9 @@ void main() {
       );
       addTearDown(window.dispose);
       var nextId = 30;
-      final calls = _installHandler((call) async {
+      final calls = installNativeTextureHandler((call) async {
         if (call.method == 'create') {
-          return _textureResult(textureId: nextId++);
+          return textureResult(textureId: nextId++);
         }
         return null;
       });
@@ -586,9 +546,9 @@ void main() {
         AnimatedViewportWindow.fromVisible(const [2, 3, 4], totalPages: 10),
       );
       addTearDown(window.dispose);
-      final calls = _installHandler((call) async {
+      final calls = installNativeTextureHandler((call) async {
         if (call.method == 'create') {
-          return _textureResult(textureId: 40);
+          return textureResult(textureId: 40);
         }
         return null;
       });
@@ -633,9 +593,9 @@ void main() {
         AnimatedViewportWindow.fromVisible(const [2, 3, 4], totalPages: 10),
       );
       addTearDown(window.dispose);
-      final calls = _installHandler((call) async {
+      final calls = installNativeTextureHandler((call) async {
         if (call.method == 'create') {
-          return _textureResult(textureId: 50);
+          return textureResult(textureId: 50);
         }
         return null;
       });
@@ -677,9 +637,9 @@ void main() {
       );
       addTearDown(window.dispose);
       var nextId = 60;
-      final calls = _installHandler((call) async {
+      final calls = installNativeTextureHandler((call) async {
         if (call.method == 'create') {
-          return _textureResult(textureId: nextId++);
+          return textureResult(textureId: nextId++);
         }
         return null;
       });

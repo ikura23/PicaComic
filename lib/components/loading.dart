@@ -80,13 +80,14 @@ class NetworkError extends StatelessWidget {
         displayMessage.contains('网络');
 
     Widget body = Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 340),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
+      child: SingleChildScrollView(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 340),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
               Container(
                 width: 56,
                 height: 56,
@@ -171,7 +172,8 @@ class NetworkError extends StatelessWidget {
                   child: Text("导出日志".tl),
                 ),
               ],
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -233,7 +235,7 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
   int _request = 0;
 
   void retry() {
-    if (isLoading) return;
+    if (!mounted || isLoading) return;
     setState(() {
       isLoading = true;
       error = null;
@@ -262,19 +264,21 @@ abstract class LoadingState<T extends StatefulWidget, S extends Object>
 
   Widget buildError() {
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            error!,
-            maxLines: 3,
-          ),
-          const SizedBox(height: 12),
-          Button.text(
-            onPressed: retry,
-            child: Text("重试".tl),
-          )
-        ],
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              error!,
+              maxLines: 3,
+            ),
+            const SizedBox(height: 12),
+            Button.text(
+              onPressed: retry,
+              child: Text("重试".tl),
+            )
+          ],
+        ),
       ),
     ).paddingHorizontal(16);
   }
@@ -409,18 +413,20 @@ abstract class MultiPageLoadingState<T extends StatefulWidget, S extends Object>
 
   Widget buildError(BuildContext context, String error) {
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(error, maxLines: 3),
-          const SizedBox(height: 12),
-          Button.outlined(
-            onPressed: () {
-              reset();
-            },
-            child: Text("重试".tl),
-          )
-        ],
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(error, maxLines: 3),
+            const SizedBox(height: 12),
+            Button.outlined(
+              onPressed: () {
+                reset();
+              },
+              child: Text("重试".tl),
+            )
+          ],
+        ),
       ),
     ).paddingHorizontal(16);
   }

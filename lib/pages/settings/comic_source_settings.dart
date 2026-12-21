@@ -3022,16 +3022,19 @@ class __EditFilePageState extends State<_EditFilePage> {
   var _original = '';
   bool _saving = false;
   bool _allowPop = false;
+  late final TextEditingController _controller;
 
   @override
   void initState() {
     super.initState();
     current = File(widget.path).readAsStringSync();
     _original = current;
+    _controller = TextEditingController(text: current);
   }
 
   @override
   void dispose() {
+    _controller.dispose();
     widget.onExit();
     super.dispose();
   }
@@ -3139,7 +3142,7 @@ class __EditFilePageState extends State<_EditFilePage> {
                 color: Theme.of(context).colorScheme.outlineVariant),
             Expanded(
               child: TextField(
-                controller: TextEditingController(text: current),
+                controller: _controller,
                 onChanged: (value) => current = value,
                 maxLines: null,
                 expands: true,

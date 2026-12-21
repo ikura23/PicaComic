@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -16,100 +15,10 @@ import 'package:pica_comic/foundation/reader_memory_budget.dart';
 import 'package:pica_comic/foundation/state_controller.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 
-Uint8List _be32(int value) => Uint8List.fromList([
-  (value >> 24) & 0xFF,
-  (value >> 16) & 0xFF,
-  (value >> 8) & 0xFF,
-  value & 0xFF,
-]);
-
-int _crc32(List<int> data) {
-  var crc = 0xFFFFFFFF;
-  for (final byte in data) {
-    crc ^= byte;
-    for (var i = 0; i < 8; i++) {
-      crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320 : crc >> 1;
-    }
-  }
-  return crc ^ 0xFFFFFFFF;
-}
-
-void _addPngChunk(BytesBuilder out, String type, List<int> data) {
-  final typeBytes = type.codeUnits;
-  out
-    ..add(_be32(data.length))
-    ..add(typeBytes)
-    ..add(data)
-    ..add(_be32(_crc32(<int>[...typeBytes, ...data])));
-}
-
-/// 真实合法 8 位灰度 PNG；纯色内容压缩后很小，可按需生成真实尺寸大图。
-Uint8List _solidPng(int width, int height) {
-  final stride = width + 1;
-  final raw = Uint8List(height * stride);
-  for (var y = 0; y < height; y++) {
-    final rowStart = y * stride;
-    raw[rowStart] = 0;
-    raw.fillRange(rowStart + 1, rowStart + stride, 0x80);
-  }
-  final compressed = ZLibCodec(level: 1).encode(raw);
-  final ihdr = BytesBuilder()
-    ..add(_be32(width))
-    ..add(_be32(height))
-    ..add(const <int>[8, 0, 0, 0, 0]);
-  final out = BytesBuilder()
-    ..add(const <int>[137, 80, 78, 71, 13, 10, 26, 10]);
-  _addPngChunk(out, 'IHDR', ihdr.toBytes());
-  _addPngChunk(out, 'IDAT', compressed);
-  _addPngChunk(out, 'IEND', const <int>[]);
-  return out.toBytes();
-}
-
-Future<({int width, int height, int frameCount})> _decodeStaticFile(
-  File file,
-) async {
-  final codec = await decodeReaderFile(
-    file,
-    file.path,
-    (buffer, {getTargetSize}) =>
-        throw StateError('静态分支不应委托外部 decode'),
-  );
-  try {
-    final frame = await codec.getNextFrame();
-    try {
-      return (
-        width: frame.image.width,
-        height: frame.image.height,
-        frameCount: codec.frameCount,
-      );
-    } finally {
-      frame.image.dispose();
-    }
-  } finally {
-    codec.dispose();
-  }
-}
+import 'support/slim_fixtures_reader.dart';
+import 'support/slim_fixtures_static_image.dart';
 
 class _FakeReadingData extends Fake implements ReadingData {}
-
-class _Gallery extends Fake implements ReadingData {
-  _Gallery(this.pages);
-
-  final List<ImageProvider> pages;
-
-  @override
-  ComicType get type => ComicType.other;
-
-  @override
-  String get sourceKey => 'local-folder';
-
-  @override
-  bool get hasEp => false;
-
-  @override
-  ImageProvider createImageProvider(int ep, int page, String url) =>
-      pages[page];
-}
 
 class _CountingPngProvider extends ImageProvider<_CountingPngProvider> {
   _CountingPngProvider(this.id, this.bytes);
@@ -160,13 +69,13 @@ Future<void> _pumpUntil(
   bool Function() condition, {
   int maxTries = 200,
 }) async {
-  for (var i = 0; i < maxTries && !condition(); i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pump(const Duration(milliseconds: 16));
-  }
-  expect(condition(), isTrue, reason: '等待真实图片解码/预取完成超时');
+  await pumpUntilCondition(
+    tester,
+    condition,
+    maxTries: maxTries,
+    stepMilliseconds: 16,
+    reason: '等待真实图片解码/预取完成超时',
+  );
 }
 
 void main() {
@@ -190,8 +99,8 @@ void main() {
       });
       final result = await tester.runAsync(() async {
         final file = File('${tempDir.path}/long.png');
-        await file.writeAsBytes(_solidPng(300, 14000), flush: true);
-        return _decodeStaticFile(file);
+        await file.writeAsBytes(solidPng(300, 14000), flush: true);
+        return decodeStaticFile(file);
       });
       expect(result, isNotNull);
       final long = result!;
@@ -218,8 +127,8 @@ void main() {
       });
       final result = await tester.runAsync(() async {
         final file = File('${tempDir.path}/huge.png');
-        await file.writeAsBytes(_solidPng(1000, 18000), flush: true);
-        return _decodeStaticFile(file);
+        await file.writeAsBytes(solidPng(1000, 18000), flush: true);
+        return decodeStaticFile(file);
       });
       expect(result, isNotNull);
       final huge = result!;
@@ -250,13 +159,13 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       addTearDown(tester.view.resetPhysicalSize);
 
-      final png = _solidPng(1200, 600);
+      final png = solidPng(1200, 600);
       final providers = [
         _CountingPngProvider('p0', png),
         _CountingPngProvider('p1', png),
         _CountingPngProvider('p2', png),
       ];
-      final reader = ComicReadingPage(_Gallery(providers), 1, 1);
+      final reader = ComicReadingPage(ReaderGalleryFixture(providers), 1, 1);
       final logic = StateController.find<ComicReadingPageLogic>()
         ..urls = ['p0', 'p1', 'p2'];
       addTearDown(logic.disposeResources);
@@ -317,10 +226,10 @@ void main() {
         if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
       });
       final file = File('${tempDir.path}/cached.png')
-        ..writeAsBytesSync(_solidPng(16, 16));
+        ..writeAsBytesSync(solidPng(16, 16));
       StreamImageProvider.recordResolvedFilePath('b5-key', file.path);
 
-      final reader = ComicReadingPage(_Gallery(const []), 1, 1);
+      final reader = ComicReadingPage(ReaderGalleryFixture(const []), 1, 1);
       final logic = StateController.find<ComicReadingPageLogic>();
       addTearDown(logic.disposeResources);
       addTearDown(logic.dispose);
@@ -406,7 +315,7 @@ void main() {
         logic.dispose();
       });
 
-      final png = _solidPng(64, 64);
+      final png = solidPng(64, 64);
       await tester.pumpWidget(
         MaterialApp(home: Image(image: MemoryImage(png))),
       );

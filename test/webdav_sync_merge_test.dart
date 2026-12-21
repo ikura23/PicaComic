@@ -1,83 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/base.dart' show Appdata;
 import 'package:pica_comic/foundation/sync_merge.dart';
-import 'package:sqlite3/sqlite3.dart';
 
-Database _createFavoriteDb() {
-  final db = sqlite3.openInMemory();
-  db.execute('''
-    CREATE TABLE folder_sync (
-      folder_name TEXT PRIMARY KEY,
-      time TEXT,
-      key TEXT,
-      sync_data TEXT
-    );
-  ''');
-  db.execute('''
-    CREATE TABLE folder_order (
-      folder_name TEXT PRIMARY KEY,
-      order_value INT
-    );
-  ''');
-  ensureFavoriteTombstoneTables(db);
-  return db;
-}
-
-void _addFavoriteFolder(Database db, String folder, [int order = 0]) {
-  db.execute('''
-    CREATE TABLE IF NOT EXISTS "$folder" (
-      target TEXT,
-      name TEXT,
-      author TEXT,
-      type INT,
-      tags TEXT,
-      cover_path TEXT,
-      time TEXT,
-      display_order INT,
-      PRIMARY KEY (target, type)
-    );
-  ''');
-  db.execute(
-    'INSERT OR REPLACE INTO folder_order (folder_name, order_value) VALUES (?, ?);',
-    [folder, order],
-  );
-}
-
-void _insertFav(
-  Database db,
-  String folder, {
-  required String target,
-  required String name,
-  int type = 0,
-  required String time,
-}) {
-  _addFavoriteFolder(db, folder);
-  db.execute('''
-    INSERT OR REPLACE INTO "$folder"
-      (target, name, author, type, tags, cover_path, time, display_order)
-    VALUES (?, ?, 'author', ?, 'tag1', 'https://example.com/c.jpg', ?, 0);
-  ''', [target, name, type, time]);
-}
-
-Database _createHistoryDb() {
-  final db = sqlite3.openInMemory();
-  db.execute('''
-    CREATE TABLE history (
-      target TEXT PRIMARY KEY,
-      title TEXT,
-      subtitle TEXT,
-      cover TEXT,
-      time INT,
-      type INT,
-      ep INT,
-      page INT,
-      readEpisode TEXT,
-      max_page INT
-    );
-  ''');
-  ensureHistoryTombstoneTable(db);
-  return db;
-}
+import 'support/slim_fixtures_sync_db.dart' as sync_fixture;
 
 void main() {
   test('限流期间保存的进度保留到等待结束，正常时合并连续修改', () {
@@ -123,18 +48,18 @@ void main() {
   });
   group('WebDAV 增量合并同步测试', () {
     test('双端离线各新增收藏，合并后双方均保留且不覆盖', () {
-      final local = _createFavoriteDb();
-      final remote = _createFavoriteDb();
+      final local = sync_fixture.createFavoriteDb();
+      final remote = sync_fixture.createFavoriteDb();
       addTearDown(() {
         local.dispose();
         remote.dispose();
       });
 
-      _insertFav(local, '默认',
+      sync_fixture.insertFav(local, '默认',
           target: 'comic_a', name: 'A', time: '2026-12-01 10:00:00');
-      _insertFav(remote, '默认',
+      sync_fixture.insertFav(remote, '默认',
           target: 'comic_b', name: 'B', time: '2026-12-01 11:00:00');
-      _insertFav(remote, '韩漫',
+      sync_fixture.insertFav(remote, '韩漫',
           target: 'comic_c', name: 'C', time: '2026-12-01 12:00:00');
 
       final stats = mergeLocalFavoritesDatabase(local, remote);
@@ -153,15 +78,15 @@ void main() {
     });
 
     test('A 端删除收藏写入墓碑后，B 端旧备份同步不会让已删收藏复活', () {
-      final local = _createFavoriteDb();
-      final remote = _createFavoriteDb();
+      final local = sync_fixture.createFavoriteDb();
+      final remote = sync_fixture.createFavoriteDb();
       addTearDown(() {
         local.dispose();
         remote.dispose();
       });
 
       // 本地已于 12:00 删除 comic_old
-      _addFavoriteFolder(local, '默认');
+      sync_fixture.addFavoriteFolder(local, '默认');
       final delTs = DateTime.parse('2026-12-01T12:00:00').millisecondsSinceEpoch;
       local.execute(
         'INSERT INTO favorite_tombstones (folder, target, type, deleted_at) VALUES (?, ?, ?, ?);',
@@ -169,9 +94,9 @@ void main() {
       );
 
       // 远端旧备份里仍有 10:00 收藏的 comic_old，以及 13:00 重新收藏的 comic_readded
-      _insertFav(remote, '默认',
+      sync_fixture.insertFav(remote, '默认',
           target: 'comic_old', name: 'Old', time: '2026-12-01 10:00:00');
-      _insertFav(remote, '默认',
+      sync_fixture.insertFav(remote, '默认',
           target: 'comic_readded', name: 'Readded', time: '2026-12-01 13:00:00');
       local.execute(
         'INSERT INTO favorite_tombstones (folder, target, type, deleted_at) VALUES (?, ?, ?, ?);',
@@ -188,8 +113,8 @@ void main() {
     });
 
     test('已删文件夹墓碑生效，不复活旧端已删除的空壳文件夹', () {
-      final local = _createFavoriteDb();
-      final remote = _createFavoriteDb();
+      final local = sync_fixture.createFavoriteDb();
+      final remote = sync_fixture.createFavoriteDb();
       addTearDown(() {
         local.dispose();
         remote.dispose();
@@ -200,7 +125,7 @@ void main() {
         'INSERT INTO folder_tombstones (folder, deleted_at) VALUES (?, ?);',
         ['废弃夹', delTs],
       );
-      _insertFav(remote, '废弃夹',
+      sync_fixture.insertFav(remote, '废弃夹',
           target: 'c1', name: 'C1', time: '2026-12-01 10:00:00');
 
       mergeLocalFavoritesDatabase(local, remote);
@@ -212,8 +137,8 @@ void main() {
     });
 
     test('双端阅读同本漫画不同章节时，合并 readEpisode 为并集且取较新进度', () {
-      final local = _createHistoryDb();
-      final remote = _createHistoryDb();
+      final local = sync_fixture.createHistoryDb();
+      final remote = sync_fixture.createHistoryDb();
       addTearDown(() {
         local.dispose();
         remote.dispose();
@@ -240,8 +165,8 @@ void main() {
     });
 
     test('历史记录删除墓碑生效，远端旧记录不会复活已删历史', () {
-      final local = _createHistoryDb();
-      final remote = _createHistoryDb();
+      final local = sync_fixture.createHistoryDb();
+      final remote = sync_fixture.createHistoryDb();
       addTearDown(() {
         local.dispose();
         remote.dispose();

@@ -8,6 +8,8 @@ import 'package:pica_comic/network/picacg_network/methods.dart';
 import 'package:pica_comic/pages/picacg/comments_page.dart';
 import 'package:pica_comic/utils/translations.dart';
 
+import 'dialog_text_controller.dart';
+
 /// 哔咔留言板的固定ID, 与picacg-qt中CommentWidget的default一致
 const String kLeaveMsgId = "5822a6e3ad7ede654696e482";
 
@@ -154,6 +156,12 @@ class PicacgLeaveMsgPageLogic extends StateController {
     isLoading = true;
     update();
     loadPage(page);
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
   }
 }
 
@@ -360,11 +368,9 @@ class PicacgLeaveMsgPage extends StatelessWidget {
                 onTap: () async {
                   final page = await showDialog<int>(
                     context: context,
-                    builder: (context) {
-                      final controller = TextEditingController(
-                        text: logic.page.toString(),
-                      );
-                      return ContentDialog(
+                    builder: (context) => DialogTextController(
+                      initialText: logic.page.toString(),
+                      builder: (context, controller) => ContentDialog(
                         title: "输入页码".tl,
                         content: TextField(
                           controller: controller,
@@ -390,8 +396,8 @@ class PicacgLeaveMsgPage extends StatelessWidget {
                             child: Text("确认".tl),
                           ),
                         ],
-                      );
-                    },
+                      ),
+                    ),
                   );
                   if (page != null) {
                     logic.jumpTo(page);

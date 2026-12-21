@@ -48,9 +48,8 @@ class DisplayRefreshController {
   /// [channel] 与 [isAndroidOverride] 仅用于单元测试注入 mock。
   DisplayRefreshController({
     MethodChannel? channel,
-    bool? isAndroidOverride,
-  })  : _channel = channel ?? const MethodChannel(displayRefreshChannelName),
-        _isAndroidOverride = isAndroidOverride;
+    this._isAndroidOverride,
+  }) : _channel = channel ?? const MethodChannel(displayRefreshChannelName);
 
   final MethodChannel _channel;
   final bool? _isAndroidOverride;

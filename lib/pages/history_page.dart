@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -16,6 +15,7 @@ import '../base.dart';
 import '../foundation/app.dart';
 import 'package:pica_comic/utils/translations.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/components/page_number_dialog.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 
 /// 按当前关键词过滤历史记录；空关键词保留全部记录及原始顺序。
@@ -95,6 +95,7 @@ class _HistoryPageState extends State<HistoryPage> {
   int _currentPage = 1;
   bool _searchDirty = true;
   bool _searchIndexStarted = false;
+  int _searchIndexBuildsInFlight = 0;
 
   ModalRoute? _route;
 
@@ -117,6 +118,7 @@ class _HistoryPageState extends State<HistoryPage> {
 
   Future<void> _buildSearchIndex() async {
     final snapshot = List<History>.of(comics);
+    _searchIndexBuildsInFlight++;
     try {
       await _searchIndex.buildForHistories(snapshot);
     } catch (_) {
@@ -124,6 +126,8 @@ class _HistoryPageState extends State<HistoryPage> {
         _searchIndexStarted = false;
       }
       return;
+    } finally {
+      _searchIndexBuildsInFlight--;
     }
     if (!mounted) {
       return;
@@ -199,20 +203,6 @@ class _HistoryPageState extends State<HistoryPage> {
 
   Widget? buildTitle() {
     if (searchMode) {
-      if (App.isFluent) {
-        return fluent.TextBox(
-          controller: _searchController,
-          autofocus: true,
-          placeholder: "搜书名 / 作者 / 标签（空格多词·模糊匹配）",
-          onChanged: (s) {
-            setState(() {
-              keyword = s;
-              _searchDirty = true;
-              _currentPage = 1;
-            });
-          },
-        );
-      }
       if (searchInit) {
         searchInit = false;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -235,6 +225,7 @@ class _HistoryPageState extends State<HistoryPage> {
           border: InputBorder.none,
           isDense: true,
           hintText: "搜书名 / 作者 / 标签（支持模糊与空格多词）",
+          hintMaxLines: 1,
           hintStyle: TextStyle(
             fontSize: 13.5,
             color: Theme.of(context)
@@ -247,35 +238,24 @@ class _HistoryPageState extends State<HistoryPage> {
                   icon: const Icon(Icons.close, size: 18),
                   visualDensity: VisualDensity.compact,
                   tooltip: "清空",
-                  onPressed: () {
-                    _searchController.clear();
-                    setState(() {
-                      keyword = "";
-                      _searchDirty = true;
-                      _currentPage = 1;
-                    });
-                  },
+                  onPressed: _clearSearch,
                 )
               : null,
         ),
-        onChanged: (s) {
-          setState(() {
-            keyword = s;
-            _searchDirty = true;
-            _currentPage = 1;
-          });
-        },
+        onChanged: _onSearchChanged,
       );
       return Container(
-        height: 40,
+        constraints: const BoxConstraints(minHeight: 40),
         padding: const EdgeInsets.symmetric(horizontal: 12),
         decoration: BoxDecoration(
           color: frostedWhiteBg,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(color: frostedBorder, width: 1),
         ),
-        alignment: Alignment.center,
-        child: searchField,
+        child: Center(
+          heightFactor: 1,
+          child: searchField,
+        ),
       );
     } else {
       return null;
@@ -334,6 +314,36 @@ class _HistoryPageState extends State<HistoryPage> {
     results.addAll(queryHistoryMatches(comics, _searchIndex, keyword));
   }
 
+  void _onSearchChanged(String value) {
+    setState(() {
+      keyword = value;
+      _searchDirty = true;
+      _currentPage = 1;
+    });
+    _scrollToTopAfterLayout();
+  }
+
+  void _clearSearch() {
+    _searchController.clear();
+    setState(() {
+      keyword = "";
+      _searchDirty = true;
+      _currentPage = 1;
+    });
+    _scrollToTopAfterLayout();
+  }
+
+  void _scrollToTopAfterLayout() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) {
+        return;
+      }
+      if (_scrollController.offset != 0) {
+        _scrollController.jumpTo(0);
+      }
+    });
+  }
+
   void _toggleSearch() {
     setState(() {
       searchMode = !searchMode;
@@ -345,6 +355,7 @@ class _HistoryPageState extends State<HistoryPage> {
         _searchController.clear();
       }
     });
+    _scrollToTopAfterLayout();
     if (searchMode) {
       _ensureSearchIndex();
     }
@@ -361,7 +372,9 @@ class _HistoryPageState extends State<HistoryPage> {
       _searchDirty = true;
       comics.removeWhere((element) => element.target == history.target);
     });
-    _ensureSearchIndex(force: true);
+    if (_searchIndexBuildsInFlight > 0) {
+      _ensureSearchIndex(force: true);
+    }
     StateController.findOrNull(tag: "me_page_history")?.update();
   }
 
@@ -449,18 +462,20 @@ class _HistoryPageState extends State<HistoryPage> {
       return fluent.ScaffoldPage(
         header: fluent.PageHeader(
           title: searchMode
-              ? SizedBox(
-                  width: 300,
+              ? ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 300),
                   child: fluent.TextBox(
+                    controller: _searchController,
+                    focusNode: _searchFocusNode,
                     autofocus: true,
                     placeholder: "搜索".tl,
-                    onChanged: (s) {
-                      setState(() {
-                        keyword = s;
-                        _searchDirty = true;
-                        _currentPage = 1;
-                      });
-                    },
+                    onChanged: _onSearchChanged,
+                    suffix: keyword.isNotEmpty
+                        ? fluent.IconButton(
+                            icon: const Icon(Icons.close, size: 16),
+                            onPressed: _clearSearch,
+                          )
+                        : null,
                   ),
                 )
               : null,
@@ -545,7 +560,7 @@ class _HistoryPageState extends State<HistoryPage> {
                 ),
               ),
               Tooltip(
-                message: "搜索".tl,
+                message: searchMode ? "取消搜索".tl : "搜索".tl,
                 child: enableLiquidGlassUi
                     ? GlassIconActionButton(
                         icon: Icons.search,
@@ -615,12 +630,15 @@ class _HistoryPageState extends State<HistoryPage> {
   }) {
     return Row(
       children: [
-        FilledButton(
-          onPressed: currentPage > 1
-              ? () => _changePage(currentPage - 1, maxPage)
-              : null,
-          child: Text("后退".tl),
-        ).fixWidth(84),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 84),
+          child: FilledButton(
+            onPressed: currentPage > 1
+                ? () => _changePage(currentPage - 1, maxPage)
+                : null,
+            child: Text("后退".tl),
+          ),
+        ),
         Expanded(
           child: Center(
             child: Material(
@@ -629,42 +647,12 @@ class _HistoryPageState extends State<HistoryPage> {
               child: InkWell(
                 borderRadius: BorderRadius.circular(8),
                 onTap: () async {
-                  final page = await showDialog<int>(
-                    context: context,
-                    builder: (context) {
-                      final controller = TextEditingController(
-                        text: currentPage.toString(),
-                      );
-                      return ContentDialog(
-                        title: "输入页码".tl,
-                        content: TextField(
-                          controller: controller,
-                          keyboardType: TextInputType.number,
-                          decoration: InputDecoration(
-                            labelText: "页码".tl,
-                            hintText: "1-$maxPage",
-                          ),
-                          inputFormatters: <TextInputFormatter>[
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
-                        ).paddingHorizontal(16),
-                        actions: [
-                          Button.filled(
-                            onPressed: () {
-                              final p = int.tryParse(controller.text);
-                              if (p != null && p >= 1 && p <= maxPage) {
-                                Navigator.pop(context, p);
-                              } else {
-                                showToast(message: "页码无效".tl);
-                              }
-                            },
-                            child: Text("确认".tl),
-                          ),
-                        ],
-                      );
-                    },
+                  final page = await showPageNumberDialog(
+                    context,
+                    maxPage,
+                    initialPage: currentPage,
                   );
-                  if (page != null) {
+                  if (page != null && mounted) {
                     _changePage(page, maxPage);
                   }
                 },
@@ -677,12 +665,15 @@ class _HistoryPageState extends State<HistoryPage> {
             ),
           ),
         ),
-        FilledButton(
-          onPressed: currentPage < maxPage
-              ? () => _changePage(currentPage + 1, maxPage)
-              : null,
-          child: Text("前进".tl),
-        ).fixWidth(84),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 84),
+          child: FilledButton(
+            onPressed: currentPage < maxPage
+                ? () => _changePage(currentPage + 1, maxPage)
+                : null,
+            child: Text("前进".tl),
+          ),
+        ),
       ],
     ).paddingVertical(8).paddingHorizontal(16);
   }
@@ -736,40 +727,7 @@ class _HistoryPageState extends State<HistoryPage> {
             key: Key(history.target),
             history: history,
             onTap: () => toComicPageWithHistory(context, history),
-            onLongTap: () {
-              if (App.isFluent) {
-                fluent.showDialog(
-                  context: context,
-                  builder: (context) => fluent.ContentDialog(
-                    title: Text("删除".tl),
-                    content: Text("要删除这条历史记录吗".tl),
-                    actions: [
-                      fluent.Button(
-                        onPressed: () => App.globalBack(),
-                        child: Text("取消".tl),
-                      ),
-                      fluent.FilledButton(
-                        onPressed: () {
-                          _removeHistory(history);
-                          App.globalBack();
-                        },
-                        child: Text("删除".tl),
-                      ),
-                    ],
-                  ),
-                );
-                return;
-              }
-              showConfirmDialog(
-                context: context,
-                title: "删除".tl,
-                content: "要删除这条历史记录吗".tl,
-                btnColor: context.colorScheme.error,
-                onConfirm: () {
-                  _removeHistory(history);
-                },
-              );
-            },
+            onLongTap: () => _confirmRemoveHistory(context, history),
           );
         }
         final cover = history.cover != ""
@@ -786,38 +744,7 @@ class _HistoryPageState extends State<HistoryPage> {
         return NormalComicTile(
           key: Key(history.target),
           sourceKey: history.type.comicSource?.key,
-          onLongTap: () {
-            if (App.isFluent) {
-              fluent.showDialog(
-                context: context,
-                builder: (context) => fluent.ContentDialog(
-                  title: Text("删除".tl),
-                  content: Text("要删除这条历史记录吗".tl),
-                  actions: [
-                    fluent.Button(
-                        onPressed: () => App.globalBack(),
-                        child: Text("取消".tl)),
-                    fluent.FilledButton(
-                        onPressed: () {
-                          _removeHistory(history);
-                          App.globalBack();
-                        },
-                        child: Text("删除".tl)),
-                  ],
-                ),
-              );
-              return;
-            }
-            showConfirmDialog(
-              context: context,
-              title: "删除".tl,
-              content: "要删除这条历史记录吗".tl,
-              btnColor: context.colorScheme.error,
-              onConfirm: () {
-                _removeHistory(history);
-              },
-            );
-          },
+          onLongTap: () => _confirmRemoveHistory(context, history),
           description_: timeToString(history.time),
           coverPath: comic.path,
           name: comic.title,
@@ -838,6 +765,41 @@ class _HistoryPageState extends State<HistoryPage> {
         );
       }),
       gridDelegate: SliverGridDelegateWithComics(),
+    );
+  }
+
+  void _confirmRemoveHistory(BuildContext context, History history) {
+    if (App.isFluent) {
+      fluent.showDialog(
+        context: context,
+        builder: (context) => fluent.ContentDialog(
+          title: Text("删除".tl),
+          content: Text("要删除这条历史记录吗".tl),
+          actions: [
+            fluent.Button(
+              onPressed: () => App.globalBack(),
+              child: Text("取消".tl),
+            ),
+            fluent.FilledButton(
+              onPressed: () {
+                _removeHistory(history);
+                App.globalBack();
+              },
+              child: Text("删除".tl),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
+    showConfirmDialog(
+      context: context,
+      title: "删除".tl,
+      content: "要删除这条历史记录吗".tl,
+      btnColor: context.colorScheme.error,
+      onConfirm: () {
+        _removeHistory(history);
+      },
     );
   }
 }

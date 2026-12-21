@@ -7,6 +7,8 @@ import 'package:pica_comic/foundation/native_animated_texture.dart';
 import 'package:pica_comic/foundation/reader_memory_budget.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 
+import 'support/slim_fixtures_native_texture.dart';
+
 class _FakeReadingData extends Fake implements ReadingData {}
 
 class _ReaderLifecycleHost extends StatefulWidget {
@@ -47,16 +49,6 @@ class _ReaderLifecycleHostState extends State<_ReaderLifecycleHost> {
   }
 }
 
-Map<String, dynamic> _texturePayload(int textureId) {
-  return <String, dynamic>{
-    'textureId': textureId,
-    'width': 60,
-    'height': 60,
-    'decodeWidth': 120,
-    'decodeHeight': 120,
-  };
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -88,7 +80,13 @@ void main() {
           case 'create':
             final id = nextId++;
             open.add(id);
-            return _texturePayload(id);
+            return textureResult(
+              textureId: id,
+              width: 60,
+              height: 60,
+              decodeWidth: 120,
+              decodeHeight: 120,
+            );
           case 'update':
             updateCount++;
             return null;

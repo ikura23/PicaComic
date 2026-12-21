@@ -312,6 +312,7 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
   @override
   void dispose() {
     _route?.animation?.removeStatusListener(_handleStatusChange);
+    controller.dispose();
     super.dispose();
   }
 

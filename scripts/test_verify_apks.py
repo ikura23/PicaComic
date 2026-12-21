@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import warnings
 import zipfile
 from pathlib import Path
 
@@ -14,13 +15,21 @@ REQUIRED_LIBS = ("libapp.so", "libflutter.so", "libpica_animated_decoder.so")
 MACHINE = {"arm64-v8a": 183, "x86_64": 62}
 
 
-def elf_header(machine=183, ei_class=2, ei_data=1, magic=b"\x7fELF"):
-    ident = magic + bytes([ei_class, ei_data, 1]) + b"\x00" * 9
+def elf_header(
+    machine=183,
+    ei_class=2,
+    ei_data=1,
+    magic=b"\x7fELF",
+    ei_version=1,
+    e_type=3,
+    e_version=1,
+):
+    ident = magic + bytes([ei_class, ei_data, ei_version]) + b"\x00" * 9
     assert len(ident) == 16
     body = (
-        (3).to_bytes(2, "little")
+        e_type.to_bytes(2, "little")
         + machine.to_bytes(2, "little")
-        + (1).to_bytes(4, "little")
+        + e_version.to_bytes(4, "little")
         + b"\x00" * 40
     )
     data = ident + body
@@ -234,6 +243,75 @@ class VerifyApksTest(unittest.TestCase):
             header_override={"arm64-v8a": elf_header(183)[:12]},
         )
         self.assertFails("too small")
+
+    def test_truncated_elf64_header_fails(self):
+        names = write_valid_dist(self.dist)
+        make_apk(
+            self.dist / names["arm64-v8a"],
+            ["arm64-v8a"],
+            header_override={"arm64-v8a": elf_header(183)[:20]},
+        )
+        self.assertFails("too small")
+
+    def test_elf_header_short_of_64_bytes_fails(self):
+        names = write_valid_dist(self.dist)
+        make_apk(
+            self.dist / names["x86_64"],
+            ["x86_64"],
+            header_override={"x86_64": elf_header(62)[:63]},
+        )
+        self.assertFails("too small")
+
+    def test_bad_elf_identification_version_fails(self):
+        names = write_valid_dist(self.dist)
+        make_apk(
+            self.dist / names["arm64-v8a"],
+            ["arm64-v8a"],
+            header_override={"arm64-v8a": elf_header(183, ei_version=0)},
+        )
+        self.assertFails("ei_version")
+
+    def test_bad_elf_e_version_fails(self):
+        names = write_valid_dist(self.dist)
+        make_apk(
+            self.dist / names["x86_64"],
+            ["x86_64"],
+            header_override={"x86_64": elf_header(62, e_version=2)},
+        )
+        self.assertFails("e_version")
+
+    def test_non_shared_elf_object_fails(self):
+        names = write_valid_dist(self.dist)
+        make_apk(
+            self.dist / names["universal"],
+            ["arm64-v8a", "x86_64"],
+            header_override={"arm64-v8a": elf_header(183, e_type=1)},
+        )
+        self.assertFails("shared object")
+
+    def test_duplicate_zip_entry_fails(self):
+        names = write_valid_dist(self.dist)
+        apk = self.dist / names["arm64-v8a"]
+        header = elf_header(183)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(apk, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for lib in REQUIRED_LIBS:
+                    zf.writestr("lib/arm64-v8a/" + lib, header)
+                zf.writestr("lib/arm64-v8a/" + REQUIRED_LIBS[0], header)
+        self.assertFails("duplicate zip entry")
+
+    def test_duplicate_apk_kind_fails(self):
+        names = write_valid_dist(self.dist)
+        (self.dist / names["universal"]).unlink()
+        make_apk(self.dist / ("PicaComic-%s-arm64-v8a.apk" % "2.0.0"), ["arm64-v8a"])
+        self.assertFails("duplicate apk kind")
+
+    def test_apk_directory_entry_fails(self):
+        names = write_valid_dist(self.dist)
+        (self.dist / names["universal"]).unlink()
+        (self.dist / names["universal"]).mkdir()
+        self.assertFails("not a regular file")
 
     def test_truncated_zip_fails(self):
         names = write_valid_dist(self.dist)

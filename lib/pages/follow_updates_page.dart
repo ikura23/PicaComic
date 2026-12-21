@@ -494,12 +494,14 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
       loadingController.close();
     }
 
-    setState(() {
-      appdata.appSettings.followUpdatesFolder = folder;
-      updatedComics = [];
-      allComics = LocalFavoritesManager().getComicsWithUpdatesInfo(folder);
-      sortComics();
-    });
+    appdata.appSettings.followUpdatesFolder = folder;
+    if (mounted) {
+      setState(() {
+        updatedComics = [];
+        allComics = LocalFavoritesManager().getComicsWithUpdatesInfo(folder);
+        sortComics();
+      });
+    }
     appdata.writeData();
   }
 
@@ -539,6 +541,7 @@ class _FollowUpdatesPageState extends AutomaticGlobalState<FollowUpdatesPage> {
   }
 
   void updateComics() {
+    if (!mounted) return;
     if (folder == null) {
       setState(() {
         allComics = [];

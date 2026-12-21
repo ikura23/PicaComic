@@ -438,8 +438,8 @@ class AcceleratedMultiFrameImageStreamCompleter extends ImageStreamCompleter {
     AnimatedLoopMode? loopMode,
     String? debugLabel,
     Stream<ImageChunkEvent>? chunkEvents,
-    InformationCollector? informationCollector,
-  }) : _informationCollector = informationCollector {
+    this._informationCollector,
+  }) {
     this.debugLabel = debugLabel;
     _loopOverride = loopMode;
     _clock = AnimatedPlaybackClock();

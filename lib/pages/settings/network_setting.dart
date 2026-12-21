@@ -468,8 +468,9 @@ class _EditRuleViewState extends State<EditRuleView> {
 
   @override
   void dispose() {
-    super.dispose();
     file.writeAsStringSync(controller.text, mode: FileMode.writeOnly);
+    controller.dispose();
+    super.dispose();
   }
 
   @override

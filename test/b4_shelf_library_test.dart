@@ -87,7 +87,7 @@ void main() {
 
   group('B04 书库搜索索引与刷新协调', () {
     test('搜索文本涵盖标题/作者/标签/来源/章节且多关键词 AND 命中', () {
-      final meta = const LocalComicMetadata(
+      const meta = LocalComicMetadata(
         title: '源标题',
         author: '作者甲',
         tags: ['全彩', '汉化'],

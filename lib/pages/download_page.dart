@@ -21,7 +21,6 @@ import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/downloaded_comic_comments_page.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
-import 'package:pica_comic/utils/extensions.dart';
 import 'package:pica_comic/utils/io_extensions.dart';
 import 'package:pica_comic/utils/io_tools.dart';
 import 'package:pica_comic/foundation/ui_mode.dart';
@@ -41,6 +40,7 @@ import 'package:pica_comic/network/picacg_network/picacg_download_model.dart';
 import 'package:pica_comic/utils/show_delayed_dialog.dart';
 import 'package:pica_comic/utils/translations.dart';
 import 'package:pica_comic/components/components.dart';
+import 'package:pica_comic/components/page_number_dialog.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 
 enum DownloadSortType {
@@ -52,6 +52,8 @@ enum DownloadSortType {
   final int value;
   const DownloadSortType(this.value);
 }
+
+enum _SearchDebounceMode { normal, tag, category }
 
 extension ReadComic on DownloadedItem {
   void read({int? ep}) async {
@@ -198,6 +200,14 @@ class DownloadSelectionDeleteResult {
   final String? error;
 }
 
+/// 统一持久化下载页排序设置：保持 settings[26] 的「排序位 + 升降序位」格式不变。
+void saveDownloadSortSetting({int? order, bool? ascending}) {
+  final current = DownloadLibrarySort.parse(appdata.settings[26]);
+  appdata.settings[26] =
+      current.copyWith(order: order, ascending: ascending).settingValue;
+  appdata.updateSettings();
+}
+
 class DownloadPageLogic extends StateController {
   DownloadSearchController? searchController;
 
@@ -208,12 +218,12 @@ class DownloadPageLogic extends StateController {
 
   @override
   void dispose() {
+    _disposed = true;
     _cancelSearchTimers();
     searchFocusNode?.dispose();
     searchFocusNode = null;
     searchController?.dispose();
     searchController = null;
-    _disposed = true;
     onListChanged = null;
     super.dispose();
   }
@@ -316,14 +326,8 @@ class DownloadPageLogic extends StateController {
   /// 下载类型筛选
   DownloadType? downloadTypeFilter;
 
-  /// 普通搜索防抖计时器
-  Timer? _searchDebounceTimer;
-
-  /// 标签搜索防抖计时器
-  Timer? _tagDebounceTimer;
-
-  /// 分类搜索防抖计时器
-  Timer? _categoryDebounceTimer;
+  /// 普通 / 标签 / 分类各自的防抖计时器，保留原行为：切换模式不丢弃其他模式待生效输入。
+  final Map<_SearchDebounceMode, Timer> _searchDebounceTimers = {};
 
   /// 防抖延迟时间（毫秒）
   final int _debounceDelay = 300;
@@ -367,23 +371,29 @@ class DownloadPageLogic extends StateController {
   }
 
   void _cancelSearchTimers() {
-    _searchDebounceTimer?.cancel();
-    _searchDebounceTimer = null;
-    _tagDebounceTimer?.cancel();
-    _tagDebounceTimer = null;
-    _categoryDebounceTimer?.cancel();
-    _categoryDebounceTimer = null;
+    for (final timer in _searchDebounceTimers.values) {
+      timer.cancel();
+    }
+    _searchDebounceTimers.clear();
+  }
+
+  /// 统一的搜索防抖入口：按模式去重，同模式只保留最后一次输入。
+  void _debounceSearch(_SearchDebounceMode mode, void Function() action) {
+    _searchDebounceTimers.remove(mode)?.cancel();
+    if (_disposed) return;
+    late final Timer timer;
+    timer = Timer(Duration(milliseconds: _debounceDelay), () {
+      if (_disposed) return;
+      if (!identical(_searchDebounceTimers[mode], timer)) return;
+      _searchDebounceTimers.remove(mode);
+      action();
+    });
+    _searchDebounceTimers[mode] = timer;
   }
 
   /// 普通搜索防抖方法
   void debounceUpdateKeyword(String value) {
-    // 如果已有计时器，先取消
-    _searchDebounceTimer?.cancel();
-    if (_disposed) return;
-
-    // 创建新的计时器
-    _searchDebounceTimer = Timer(Duration(milliseconds: _debounceDelay), () {
-      if (_disposed) return;
+    _debounceSearch(_SearchDebounceMode.normal, () {
       keyword = value;
       find();
     });
@@ -391,13 +401,7 @@ class DownloadPageLogic extends StateController {
 
   /// 标签搜索防抖方法
   void debounceUpdateTagKeyword(String value) {
-    // 如果已有计时器，先取消
-    _tagDebounceTimer?.cancel();
-    if (_disposed) return;
-
-    // 创建新的计时器
-    _tagDebounceTimer = Timer(Duration(milliseconds: _debounceDelay), () {
-      if (_disposed) return;
+    _debounceSearch(_SearchDebounceMode.tag, () {
       tagKeyword = value;
       searchByTag();
     });
@@ -405,16 +409,129 @@ class DownloadPageLogic extends StateController {
 
   /// 分类搜索防抖方法
   void debounceUpdateCategoryKeyword(String value) {
-    // 如果已有计时器，先取消
-    _categoryDebounceTimer?.cancel();
-    if (_disposed) return;
-
-    // 创建新的计时器
-    _categoryDebounceTimer = Timer(Duration(milliseconds: _debounceDelay), () {
-      if (_disposed) return;
+    _debounceSearch(_SearchDebounceMode.category, () {
       categoryKeyword = value;
       searchByCategory();
     });
+  }
+
+  /// 搜索框输入：IME 组词期间不触发搜索，按当前模式走对应防抖入口。
+  void handleSearchChanged(String value) {
+    if (searchController?.isComposing ?? false) return;
+    if (searchMode) {
+      debounceUpdateKeyword(value);
+    } else if (tagSearchMode) {
+      debounceUpdateTagKeyword(value);
+    } else {
+      debounceUpdateCategoryKeyword(value);
+    }
+  }
+
+  /// 搜索框提交：立即按当前模式生效，不等待防抖。
+  void handleSearchSubmitted(String value) {
+    if (searchMode) {
+      keyword = value;
+      find();
+    } else if (tagSearchMode) {
+      tagKeyword = value;
+      searchByTag();
+    } else {
+      categoryKeyword = value;
+      searchByCategory();
+    }
+  }
+
+  /// 清空搜索框并立即刷新当前模式结果，不退出搜索模式。
+  void clearActiveSearch() {
+    if (_disposed) return;
+    _cancelSearchTimers();
+    searchController?.clear();
+    handleSearchSubmitted('');
+  }
+
+  void _syncSearchText(String value) {
+    searchController?.text = value;
+    searchController?.selection = TextSelection.fromPosition(
+      TextPosition(offset: value.length),
+    );
+  }
+
+  /// 进入普通搜索：从分类 / 标签切换或主界面打开，保留关键词并请求焦点。
+  void enterNormalSearch() {
+    if (_disposed) return;
+    categorySearchMode = false;
+    tagSearchMode = false;
+    searchMode = true;
+    searchInit = true;
+    _syncSearchText(keyword);
+    find();
+    update();
+  }
+
+  /// 退出普通搜索：取消防抖、清空关键词与输入框，保留当前页。
+  void exitNormalSearch() {
+    if (_disposed) return;
+    _cancelSearchTimers();
+    searchMode = false;
+    searchInit = false;
+    searchController?.clear();
+    keyword = '';
+    applyFilters();
+    update();
+  }
+
+  /// 普通搜索按钮：分类 / 标签 / 普通搜索间切换，已处于普通搜索则退出。
+  void toggleNormalSearch() {
+    if (categorySearchMode || tagSearchMode) {
+      enterNormalSearch();
+    } else if (searchMode) {
+      exitNormalSearch();
+    } else {
+      enterNormalSearch();
+    }
+  }
+
+  /// 标签搜索按钮：进入时同步标签关键词，退出时保留原关键词与当前页。
+  void toggleTagSearch() {
+    if (_disposed) return;
+    if (!tagSearchMode) {
+      tagSearchMode = true;
+      searchMode = false;
+      categorySearchMode = false;
+      searchInit = true;
+      _syncSearchText(tagKeyword);
+      searchByTag();
+    } else {
+      _cancelSearchTimers();
+      tagSearchMode = false;
+      searchMode = false;
+      clearSelection();
+      searchController?.text = '';
+      applyFilters();
+      update();
+    }
+  }
+
+  /// 分类搜索按钮：进入时同步分类关键词，退出时保留原关键词与当前页。
+  void toggleCategorySearch() {
+    if (_disposed) return;
+    if (!categorySearchMode) {
+      categorySearchMode = true;
+      searchMode = false;
+      tagSearchMode = false;
+      searchInit = true;
+      _syncSearchText(categoryKeyword);
+      searchByCategory();
+    } else {
+      _cancelSearchTimers();
+      categorySearchMode = false;
+      searchMode = false;
+      tagSearchMode = false;
+      clearSelection();
+      searchController?.text = '';
+      applyFilters();
+      update();
+    }
   }
 
   void find() {
@@ -908,6 +1025,98 @@ class _DownloadPageState extends State<DownloadPage> {
 
   final ScrollController _scrollController = ScrollController();
 
+  Future<void> _goToPage(DownloadPageLogic logic, int page) async {
+    if (logic.isDisposed) return;
+    logic.currentPage = page;
+    await getComics(logic);
+    if (logic.isDisposed) return;
+    logic.update();
+  }
+
+  Widget _buildMaterialPagination(
+    BuildContext context,
+    DownloadPageLogic logic,
+  ) {
+    return Row(
+      children: [
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 84),
+          child: FilledButton(
+            onPressed: logic.currentPage > 1
+                ? () => unawaited(_goToPage(logic, logic.currentPage - 1))
+                : null,
+            child: Text("后退".tl),
+          ),
+        ),
+        Expanded(
+          child: Center(
+            child: Material(
+              color: Theme.of(context).colorScheme.surfaceContainer,
+              borderRadius: BorderRadius.circular(8),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(8),
+                onTap: () async {
+                  final page = await showPageNumberDialog(
+                    context,
+                    logic.maxPage,
+                    initialPage: logic.currentPage,
+                  );
+                  if (page != null && mounted && !logic.isDisposed) {
+                    await _goToPage(logic, page);
+                  }
+                },
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  child: Text(
+                      "${"页面".tl} ${logic.currentPage} / ${logic.maxPage}"),
+                ),
+              ),
+            ),
+          ),
+        ),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 84),
+          child: FilledButton(
+            onPressed: logic.currentPage < logic.maxPage
+                ? () => unawaited(_goToPage(logic, logic.currentPage + 1))
+                : null,
+            child: Text("前进".tl),
+          ),
+        ),
+      ],
+    ).paddingVertical(8).paddingHorizontal(16);
+  }
+
+  Widget _buildFluentPagination(
+    DownloadPageLogic logic, {
+    required double verticalPadding,
+  }) {
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: verticalPadding),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          fluent.Button(
+            onPressed: logic.currentPage > 1
+                ? () => unawaited(_goToPage(logic, logic.currentPage - 1))
+                : null,
+            child: Text("后退".tl),
+          ),
+          const SizedBox(width: 16),
+          Text("${"页面".tl}: ${logic.currentPage}/${logic.maxPage}"),
+          const SizedBox(width: 16),
+          fluent.Button(
+            onPressed: logic.currentPage < logic.maxPage
+                ? () => unawaited(_goToPage(logic, logic.currentPage + 1))
+                : null,
+            child: Text("前进".tl),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   void dispose() {
     _route?.animation?.removeStatusListener(_handleStatusChange);
@@ -1020,204 +1229,12 @@ class _DownloadPageState extends State<DownloadPage> {
                   ),
                   if (logic.isPaginationMode)
                     SliverToBoxAdapter(
-                      child: Row(
-                        children: [
-                          FilledButton(
-                            onPressed: logic.currentPage > 1
-                                ? () {
-                                    logic.currentPage--;
-                                    getComics(logic).then((_) {
-                                      logic.resetSelected(logic.comics.length);
-                                      logic.update();
-                                    });
-                                  }
-                                : null,
-                            child: Text("后退".tl),
-                          ).fixWidth(84),
-                          Expanded(
-                            child: Center(
-                              child: Material(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .surfaceContainer,
-                                borderRadius: BorderRadius.circular(8),
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(8),
-                                  onTap: () async {
-                                    int? page = await showDialog<int>(
-                                      context: context,
-                                      builder: (context) {
-                                        TextEditingController controller =
-                                            TextEditingController(
-                                                text: logic.currentPage
-                                                    .toString());
-                                        return ContentDialog(
-                                          title: "输入页码".tl,
-                                          content: TextField(
-                                            controller: controller,
-                                            keyboardType: TextInputType.number,
-                                            decoration: InputDecoration(
-                                              labelText: "页码".tl,
-                                              hintText: "1-${logic.maxPage}",
-                                            ),
-                                            inputFormatters: <TextInputFormatter>[
-                                              FilteringTextInputFormatter
-                                                  .digitsOnly
-                                            ],
-                                          ).paddingHorizontal(16),
-                                          actions: [
-                                            Button.filled(
-                                              onPressed: () {
-                                                int? p = int.tryParse(
-                                                    controller.text);
-                                                if (p != null &&
-                                                    p >= 1 &&
-                                                    p <= logic.maxPage) {
-                                                  Navigator.pop(context, p);
-                                                } else {
-                                                  showToast(message: "页码无效".tl);
-                                                }
-                                              },
-                                              child: Text("确认".tl),
-                                            ),
-                                          ],
-                                        );
-                                      },
-                                    );
-                                    if (page != null) {
-                                      logic.currentPage = page;
-                                      getComics(logic).then((_) {
-                                        logic
-                                            .resetSelected(logic.comics.length);
-                                        logic.update();
-                                      });
-                                    }
-                                  },
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 16, vertical: 6),
-                                    child: Text(
-                                        "${"页面".tl} ${logic.currentPage} / ${logic.maxPage}"),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          FilledButton(
-                            onPressed: logic.currentPage < logic.maxPage
-                                ? () {
-                                    logic.currentPage++;
-                                    getComics(logic).then((_) {
-                                      logic.resetSelected(logic.comics.length);
-                                      logic.update();
-                                    });
-                                  }
-                                : null,
-                            child: Text("前进".tl),
-                          ).fixWidth(84),
-                        ],
-                      ).paddingVertical(8).paddingHorizontal(16),
+                      child: _buildMaterialPagination(context, logic),
                     ),
                   buildComicsSliver(context, logic),
                   if (logic.isPaginationMode)
                     SliverToBoxAdapter(
-                      child: Row(
-                        children: [
-                          FilledButton(
-                            onPressed: logic.currentPage > 1
-                                ? () {
-                                    logic.currentPage--;
-                                    getComics(logic).then((_) {
-                                      logic.resetSelected(logic.comics.length);
-                                      logic.update();
-                                    });
-                                  }
-                                : null,
-                            child: Text("后退".tl),
-                          ).fixWidth(84),
-                          Expanded(
-                            child: Center(
-                              child: Material(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .surfaceContainer,
-                                borderRadius: BorderRadius.circular(8),
-                                child: InkWell(
-                                  borderRadius: BorderRadius.circular(8),
-                                  onTap: () async {
-                                    int? page = await showDialog<int>(
-                                      context: context,
-                                      builder: (context) {
-                                        TextEditingController controller =
-                                            TextEditingController(
-                                                text: logic.currentPage
-                                                    .toString());
-                                        return ContentDialog(
-                                          title: "输入页码".tl,
-                                          content: TextField(
-                                            controller: controller,
-                                            keyboardType: TextInputType.number,
-                                            decoration: InputDecoration(
-                                              labelText: "页码".tl,
-                                              hintText: "1-${logic.maxPage}",
-                                            ),
-                                            inputFormatters: <TextInputFormatter>[
-                                              FilteringTextInputFormatter
-                                                  .digitsOnly
-                                            ],
-                                          ).paddingHorizontal(16),
-                                          actions: [
-                                            Button.filled(
-                                              onPressed: () {
-                                                int? p = int.tryParse(
-                                                    controller.text);
-                                                if (p != null &&
-                                                    p >= 1 &&
-                                                    p <= logic.maxPage) {
-                                                  Navigator.pop(context, p);
-                                                } else {
-                                                  showToast(message: "页码无效".tl);
-                                                }
-                                              },
-                                              child: Text("确认".tl),
-                                            ),
-                                          ],
-                                        );
-                                      },
-                                    );
-                                    if (page != null) {
-                                      logic.currentPage = page;
-                                      getComics(logic).then((_) {
-                                        logic
-                                            .resetSelected(logic.comics.length);
-                                        logic.update();
-                                      });
-                                    }
-                                  },
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 16, vertical: 6),
-                                    child: Text(
-                                        "${"页面".tl} ${logic.currentPage} / ${logic.maxPage}"),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          FilledButton(
-                            onPressed: logic.currentPage < logic.maxPage
-                                ? () {
-                                    logic.currentPage++;
-                                    getComics(logic).then((_) {
-                                      logic.resetSelected(logic.comics.length);
-                                      logic.update();
-                                    });
-                                  }
-                                : null,
-                            child: Text("前进".tl),
-                          ).fixWidth(84),
-                        ],
-                      ).paddingVertical(8).paddingHorizontal(16),
+                      child: _buildMaterialPagination(context, logic),
                     ),
                 ],
                 ),
@@ -1229,6 +1246,8 @@ class _DownloadPageState extends State<DownloadPage> {
 
   Widget _buildFluentBody(BuildContext context, DownloadPageLogic logic) {
     return CustomScrollView(
+      key: const PageStorageKey('download_page_scroll'),
+      controller: _scrollController,
       slivers: [
         SliverToBoxAdapter(
           child: _buildPathHealthBanner(context, logic),
@@ -1241,80 +1260,12 @@ class _DownloadPageState extends State<DownloadPage> {
         ),
         if (logic.isPaginationMode)
           SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  fluent.Button(
-                    onPressed: logic.currentPage > 1
-                        ? () {
-                            logic.currentPage--;
-                            getComics(logic).then((_) {
-                              logic.resetSelected(logic.comics.length);
-                              logic.update();
-                            });
-                          }
-                        : null,
-                    child: Text("后退".tl),
-                  ),
-                  const SizedBox(width: 16),
-                  Text("${"页面".tl}: ${logic.currentPage}/${logic.maxPage}"),
-                  const SizedBox(width: 16),
-                  fluent.Button(
-                    onPressed: logic.currentPage < logic.maxPage
-                        ? () {
-                            logic.currentPage++;
-                            getComics(logic).then((_) {
-                              logic.resetSelected(logic.comics.length);
-                              logic.update();
-                            });
-                          }
-                        : null,
-                    child: Text("前进".tl),
-                  ),
-                ],
-              ),
-            ),
+            child: _buildFluentPagination(logic, verticalPadding: 8),
           ),
         buildComicsSliver(context, logic),
         if (logic.isPaginationMode)
           SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  fluent.Button(
-                    onPressed: logic.currentPage > 1
-                        ? () {
-                            logic.currentPage--;
-                            getComics(logic).then((_) {
-                              logic.resetSelected(logic.comics.length);
-                              logic.update();
-                            });
-                          }
-                        : null,
-                    child: Text("后退".tl),
-                  ),
-                  const SizedBox(width: 16),
-                  Text("${"页面".tl}: ${logic.currentPage}/${logic.maxPage}"),
-                  const SizedBox(width: 16),
-                  fluent.Button(
-                    onPressed: logic.currentPage < logic.maxPage
-                        ? () {
-                            logic.currentPage++;
-                            getComics(logic).then((_) {
-                              logic.resetSelected(logic.comics.length);
-                              logic.update();
-                            });
-                          }
-                        : null,
-                    child: Text("前进".tl),
-                  ),
-                ],
-              ),
-            ),
+            child: _buildFluentPagination(logic, verticalPadding: 16),
           ),
         SliverPadding(
           padding:
@@ -1341,14 +1292,8 @@ class _DownloadPageState extends State<DownloadPage> {
             icon: const Icon(fluent.FluentIcons.delete),
             label: Text("删除".tl),
             onPressed: () {
-              if (logic.selectedNum == 0) return;
-              final snapshot = logic.captureSelectionSnapshot();
-              if (snapshot.isEmpty) {
-                logic.clearSelection();
-                logic.update();
-                showToast(message: "列表已更新，请重新选择".tl);
-                return;
-              }
+              final snapshot = _captureSelectionSnapshotForDelete(logic);
+              if (snapshot == null) return;
               fluent.showDialog(
                 context: context,
                 builder: (dialogContext) {
@@ -1362,23 +1307,7 @@ class _DownloadPageState extends State<DownloadPage> {
                       fluent.FilledButton(
                           onPressed: () async {
                             App.globalBack();
-                            final result = await logic
-                                .deleteSelectionSnapshot(snapshot);
-                            if (logic.isDisposed) return;
-                            logic.update();
-                            StateController.findOrNull(tag: "me_page_downloads")
-                                ?.update();
-                            if (!mounted) return;
-                            if (result.aborted) {
-                              showToast(
-                                message: "列表已更新，已取消删除，请重新选择".tl,
-                              );
-                            } else if (result.error != null) {
-                              showToast(
-                                message:
-                                    "${"部分项目删除失败".tl}: ${result.error}",
-                              );
-                            }
+                            await _deleteSelectionSnapshot(logic, snapshot);
                           },
                           child: Text("确认".tl)),
                     ],
@@ -1414,103 +1343,17 @@ class _DownloadPageState extends State<DownloadPage> {
           label: Text(logic.categorySearchMode
               ? "分类搜索".tl
               : (logic.tagSearchMode ? "标签搜索".tl : "搜索".tl)),
-          onPressed: () {
-            if (logic.categorySearchMode) {
-              logic.categorySearchMode = false;
-              logic.searchMode = true;
-              logic.tagSearchMode = false;
-              logic.searchInit = true;
-              logic.searchController?.text = logic.keyword;
-              logic.searchController?.selection = TextSelection.fromPosition(
-                TextPosition(offset: logic.keyword.length),
-              );
-              logic.find();
-              logic.update();
-            } else if (logic.tagSearchMode) {
-              logic.tagSearchMode = false;
-              logic.searchMode = true;
-              logic.searchInit = true;
-              logic.searchController?.text = logic.keyword;
-              logic.searchController?.selection = TextSelection.fromPosition(
-                TextPosition(offset: logic.keyword.length),
-              );
-              logic.find();
-              logic.update();
-            } else if (logic.searchMode) {
-              logic._cancelSearchTimers();
-              logic.searchMode = false;
-              logic.searchInit = false;
-              logic.searchController?.clear();
-              logic.keyword = '';
-              logic.keyword_ = '';
-              logic.applyFilters();
-              logic.update();
-            } else {
-              logic.searchMode = true;
-              logic.searchInit = true;
-              logic.searchController?.text = logic.keyword;
-              logic.searchController?.selection = TextSelection.fromPosition(
-                TextPosition(offset: logic.keyword.length),
-              );
-              logic.find();
-              logic.update();
-            }
-          },
+          onPressed: logic.toggleNormalSearch,
         ),
         fluent.CommandBarButton(
           icon: const Icon(fluent.FluentIcons.tag),
           label: Text("标签搜索".tl),
-          onPressed: () {
-            if (!logic.tagSearchMode) {
-              logic.tagSearchMode = true;
-              logic.searchMode = false;
-              logic.categorySearchMode = false;
-              logic.searchInit = true;
-              logic.searchController?.text = logic.tagKeyword;
-              logic.searchController?.selection = TextSelection.fromPosition(
-                TextPosition(offset: logic.tagKeyword.length),
-              );
-              logic.searchByTag();
-            } else {
-              logic._cancelSearchTimers();
-              logic.tagSearchMode = false;
-              logic.searchMode = false;
-              logic.tagKeyword = '';
-              logic._lastTagKeyword = '';
-              logic.clearSelection();
-              logic.searchController?.text = '';
-              logic.applyFilters();
-              logic.update();
-            }
-          },
+          onPressed: logic.toggleTagSearch,
         ),
         fluent.CommandBarButton(
           icon: const Icon(Icons.category_outlined),
           label: Text("分类搜索".tl),
-          onPressed: () {
-            if (!logic.categorySearchMode) {
-              logic.categorySearchMode = true;
-              logic.searchMode = false;
-              logic.tagSearchMode = false;
-              logic.searchInit = true;
-              logic.searchController?.text = logic.categoryKeyword;
-              logic.searchController?.selection = TextSelection.fromPosition(
-                TextPosition(offset: logic.categoryKeyword.length),
-              );
-              logic.searchByCategory();
-            } else {
-              logic._cancelSearchTimers();
-              logic.categorySearchMode = false;
-              logic.searchMode = false;
-              logic.tagSearchMode = false;
-              logic.categoryKeyword = '';
-              logic._lastCategoryKeyword = '';
-              logic.clearSelection();
-              logic.searchController?.text = '';
-              logic.applyFilters();
-              logic.update();
-            }
-          },
+          onPressed: logic.toggleCategorySearch,
         ),
         fluent.CommandBarButton(
           icon: const Icon(fluent.FluentIcons.sort),
@@ -1545,13 +1388,7 @@ class _DownloadPageState extends State<DownloadPage> {
                                 .toList(),
                             onChanged: (i) {
                               if (i != null) {
-                                final current =
-                                    DownloadLibrarySort.parse(
-                                            appdata.settings[26])
-                                        .settingValue;
-                                appdata.settings[26] =
-                                    current.setValueAt(i.toString(), 0);
-                                appdata.updateSettings();
+                                saveDownloadSortSetting(order: i);
                                 changed = true;
                                 Navigator.pop(context);
                               }
@@ -1566,15 +1403,7 @@ class _DownloadPageState extends State<DownloadPage> {
                             .ascending,
                         content: Text("倒序".tl),
                         onChanged: (b) {
-                          final current = DownloadLibrarySort.parse(
-                                  appdata.settings[26])
-                              .settingValue;
-                          if (b) {
-                            appdata.settings[26] = current.setValueAt("1", 1);
-                          } else {
-                            appdata.settings[26] = current.setValueAt("0", 1);
-                          }
-                          appdata.updateSettings();
+                          saveDownloadSortSetting(ascending: b);
                           changed = true;
                           Navigator.pop(context);
                         },
@@ -2413,32 +2242,15 @@ class _DownloadPageState extends State<DownloadPage> {
         logic.selecting = true;
         logic.update();
       } else {
-        if (logic.selectedNum == 0) return;
-        final snapshot = logic.captureSelectionSnapshot();
-        if (snapshot.isEmpty) {
-          logic.clearSelection();
-          logic.update();
-          showToast(message: "列表已更新，请重新选择".tl);
-          return;
-        }
+        final snapshot = _captureSelectionSnapshotForDelete(logic);
+        if (snapshot == null) return;
         showConfirmDialog(
           context: context,
           title: "删除".tl,
           content: "要删除已选择的项目吗? 此操作无法撤销".tl,
           btnColor: context.colorScheme.error,
           onConfirm: () async {
-            final result = await logic.deleteSelectionSnapshot(snapshot);
-            if (logic.isDisposed) return;
-            logic.update();
-            StateController.findOrNull(tag: "me_page_downloads")?.update();
-            if (!mounted) return;
-            if (result.aborted) {
-              showToast(message: "列表已更新，已取消删除，请重新选择".tl);
-            } else if (result.error != null) {
-              showToast(
-                message: "${"部分项目删除失败".tl}: ${result.error}",
-              );
-            }
+            await _deleteSelectionSnapshot(logic, snapshot);
           },
         );
       }
@@ -2457,22 +2269,41 @@ class _DownloadPageState extends State<DownloadPage> {
     );
   }
 
+  List<UnifiedLibraryEntry>? _captureSelectionSnapshotForDelete(
+    DownloadPageLogic logic,
+  ) {
+    if (logic.selectedNum == 0) return null;
+    final snapshot = logic.captureSelectionSnapshot();
+    if (snapshot.isEmpty) {
+      logic.clearSelection();
+      logic.update();
+      showToast(message: "列表已更新，请重新选择".tl);
+      return null;
+    }
+    return snapshot;
+  }
+
+  Future<void> _deleteSelectionSnapshot(
+    DownloadPageLogic logic,
+    List<UnifiedLibraryEntry> snapshot,
+  ) async {
+    final result = await logic.deleteSelectionSnapshot(snapshot);
+    if (logic.isDisposed) return;
+    logic.update();
+    StateController.findOrNull(tag: "me_page_downloads")?.update();
+    if (!mounted) return;
+    if (result.aborted) {
+      showToast(message: "列表已更新，已取消删除，请重新选择".tl);
+    } else if (result.error != null) {
+      showToast(message: "${"部分项目删除失败".tl}: ${result.error}");
+    }
+  }
+
   Widget buildTitle(BuildContext context, DownloadPageLogic logic) {
     if ((logic.searchMode || logic.tagSearchMode || logic.categorySearchMode) &&
         !logic.selecting) {
       // 使用一个持久化的focusNode，避免每次build都创建新的
       // 控制器已经在State初始化时创建
-
-      // 同步控制器文本内容
-      final currentText = logic.searchMode
-          ? logic.keyword
-          : (logic.tagSearchMode ? logic.tagKeyword : logic.categoryKeyword);
-      if (logic.searchController?.text != currentText) {
-        logic.searchController?.text = currentText;
-        logic.searchController?.selection = TextSelection.fromPosition(
-          TextPosition(offset: currentText.length),
-        );
-      }
 
       logic.searchFocusNode ??= FocusNode();
       // 只在初始进入搜索模式时请求焦点
@@ -2481,73 +2312,60 @@ class _DownloadPageState extends State<DownloadPage> {
         logic.searchInit = false;
       }
 
+      final controller = logic.searchController!;
       if (App.isFluent) {
-        return fluent.TextBox(
-          focusNode: logic.searchFocusNode,
-          placeholder: logic.searchMode
-              ? "搜索漫画名".tl
-              : (logic.tagSearchMode ? "搜索标签".tl : "搜索分类".tl),
-          controller: logic.searchController,
-          inputFormatters: [LowercaseEnglishInputFormatter()],
-          onChanged: (s) {
-            if (!logic.searchController!.isComposing) {
-              if (logic.searchMode) {
-                logic.debounceUpdateKeyword(s);
-              } else if (logic.tagSearchMode) {
-                logic.debounceUpdateTagKeyword(s);
-              } else {
-                logic.debounceUpdateCategoryKeyword(s);
-              }
-            }
-          },
-          onSubmitted: (s) {
-            if (logic.searchMode) {
-              logic.keyword = s;
-              logic.find();
-            } else if (logic.tagSearchMode) {
-              logic.tagKeyword = s;
-              logic.searchByTag();
-            } else {
-              logic.categoryKeyword = s;
-              logic.searchByCategory();
-            }
+        return ValueListenableBuilder<TextEditingValue>(
+          valueListenable: controller,
+          builder: (context, value, _) {
+            return fluent.TextBox(
+              focusNode: logic.searchFocusNode,
+              placeholder: logic.searchMode
+                  ? "搜索漫画名".tl
+                  : (logic.tagSearchMode ? "搜索标签".tl : "搜索分类".tl),
+              controller: controller,
+              inputFormatters: [LowercaseEnglishInputFormatter()],
+              onChanged: logic.handleSearchChanged,
+              onSubmitted: logic.handleSearchSubmitted,
+              suffix: value.text.isEmpty
+                  ? null
+                  : fluent.Tooltip(
+                      message: "清空".tl,
+                      child: fluent.IconButton(
+                        icon: const Icon(Icons.close, size: 16),
+                        onPressed: logic.clearActiveSearch,
+                      ),
+                    ),
+            );
           },
         );
       }
 
-      final searchField = TextField(
-        focusNode: logic.searchFocusNode,
-        decoration: InputDecoration(
-          border: InputBorder.none,
-          hintText: logic.searchMode
-              ? "搜索漫画名".tl
-              : (logic.tagSearchMode ? "搜索标签".tl : "搜索分类".tl),
-        ),
-        controller: logic.searchController,
-        inputFormatters: [LowercaseEnglishInputFormatter()],
-        onChanged: (s) {
-          // 只有当输入完成（非 composing 状态）时才更新关键词
-          if (!logic.searchController!.isComposing) {
-            if (logic.searchMode) {
-              logic.debounceUpdateKeyword(s);
-            } else if (logic.tagSearchMode) {
-              logic.debounceUpdateTagKeyword(s);
-            } else {
-              logic.debounceUpdateCategoryKeyword(s);
-            }
-          }
-        },
-        onSubmitted: (s) {
-          if (logic.searchMode) {
-            logic.keyword = s;
-            logic.find();
-          } else if (logic.tagSearchMode) {
-            logic.tagKeyword = s;
-            logic.searchByTag();
-          } else {
-            logic.categoryKeyword = s;
-            logic.searchByCategory();
-          }
+      final searchField = ValueListenableBuilder<TextEditingValue>(
+        valueListenable: controller,
+        builder: (context, value, _) {
+          return TextField(
+            focusNode: logic.searchFocusNode,
+            decoration: InputDecoration(
+              border: InputBorder.none,
+              isDense: true,
+              hintText: logic.searchMode
+                  ? "搜索漫画名".tl
+                  : (logic.tagSearchMode ? "搜索标签".tl : "搜索分类".tl),
+              hintMaxLines: 1,
+              suffixIcon: value.text.isEmpty
+                  ? null
+                  : IconButton(
+                      icon: const Icon(Icons.close, size: 18),
+                      visualDensity: VisualDensity.compact,
+                      tooltip: "清空".tl,
+                      onPressed: logic.clearActiveSearch,
+                    ),
+            ),
+            controller: controller,
+            inputFormatters: [LowercaseEnglishInputFormatter()],
+            onChanged: logic.handleSearchChanged,
+            onSubmitted: logic.handleSearchSubmitted,
+          );
         },
       );
       if (enableLiquidGlassUi) {
@@ -2587,6 +2405,7 @@ class _DownloadPageState extends State<DownloadPage> {
                     logic.clearSelection();
                     logic.update();
                   },
+                  tooltip: "关闭".tl,
                   icon: const Icon(Icons.close))
           : enableLiquidGlassUi
               ? GlassIconActionButton(
@@ -2596,9 +2415,30 @@ class _DownloadPageState extends State<DownloadPage> {
                 )
               : IconButton(
                   onPressed: () => Navigator.pop(context),
+                  tooltip: "返回".tl,
                   icon: const Icon(Icons.arrow_back)),
       title: buildTitle(context, logic),
-      actions: buildActions(context, logic),
+      actions: [
+        _wrapAppbarActions(context, buildActions(context, logic)),
+      ],
+    );
+  }
+
+  /// 窄屏时让顶部操作区可横向滚动，全部菜单保持可用且不挤压标题/溢出。
+  Widget _wrapAppbarActions(BuildContext context, List<Widget> actions) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final maxActionsWidth =
+        (screenWidth - 152).clamp(48.0, 360.0).toDouble();
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxActionsWidth),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        reverse: true,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: actions,
+        ),
+      ),
     );
   }
 
@@ -2682,12 +2522,7 @@ class _DownloadPageState extends State<DownloadPage> {
                                       appdata.settings[26])
                                   .ascending,
                               onChanged: (b) {
-                                final current = DownloadLibrarySort.parse(
-                                        appdata.settings[26])
-                                    .settingValue;
-                                appdata.settings[26] = current.setValueAt(
-                                    b ? "1" : "0", 1);
-                                appdata.updateSettings();
+                                saveDownloadSortSetting(ascending: b);
                                 changed = true;
                               },
                             ),
@@ -2697,12 +2532,7 @@ class _DownloadPageState extends State<DownloadPage> {
                       actions: [
                         FilledButton(
                           onPressed: () {
-                            final current = DownloadLibrarySort.parse(
-                                    appdata.settings[26])
-                                .settingValue;
-                            appdata.settings[26] = current
-                                .setValueAt(sortType.index.toString(), 0);
-                            appdata.updateSettings();
+                            saveDownloadSortSetting(order: sortType.index);
                             changed = true;
                             Navigator.pop(context);
                           },
@@ -2840,74 +2670,13 @@ class _DownloadPageState extends State<DownloadPage> {
         buildActionIcon(
             tooltip: "标签搜索".tl,
             icon: Icons.tag_rounded,
-            onTap: () {
-              if (!logic.tagSearchMode) {
-                // 切换到标签搜索模式
-                logic.tagSearchMode = true;
-                logic.searchMode = false;
-                logic.categorySearchMode = false;
-                logic.searchInit = true;
-                // 同步标签关键词到搜索控制器
-                logic.searchController?.text = logic.tagKeyword;
-                logic.searchController?.selection = TextSelection.fromPosition(
-                  TextPosition(offset: logic.tagKeyword.length),
-                );
-                // 执行标签搜索
-                logic.searchByTag();
-              } else {
-                // 退出标签搜索模式
-                logic._cancelSearchTimers();
-                logic.tagSearchMode = false;
-                logic.searchMode = false;
-                logic.tagKeyword = '';
-                logic._lastTagKeyword = '';
-                // 保留当前页面，不重置为第一页
-                // logic.currentPage = 1;
-                logic.clearSelection();
-                logic.searchController?.text = '';
-                logic.applyFilters();
-                // 退出搜索模式时保留当前页面，不调用会重置分页的refresh()
-                // 只更新UI而不重置分页信息
-                logic.update();
-              }
-            }),
+            onTap: logic.toggleTagSearch),
       );
       actions.add(
         buildActionIcon(
             tooltip: "分类搜索".tl,
             icon: Icons.category,
-            onTap: () {
-              if (!logic.categorySearchMode) {
-                // 切换到分类搜索模式
-                logic.categorySearchMode = true;
-                logic.searchMode = false;
-                logic.tagSearchMode = false;
-                logic.searchInit = true;
-                // 同步分类关键词到搜索控制器
-                logic.searchController?.text = logic.categoryKeyword;
-                logic.searchController?.selection = TextSelection.fromPosition(
-                  TextPosition(offset: logic.categoryKeyword.length),
-                );
-                // 执行分类搜索
-                logic.searchByCategory();
-              } else {
-                // 退出分类搜索模式
-                logic._cancelSearchTimers();
-                logic.categorySearchMode = false;
-                logic.searchMode = false;
-                logic.tagSearchMode = false;
-                logic.categoryKeyword = '';
-                logic._lastCategoryKeyword = '';
-                // 保留当前页面，不重置为第一页
-                // logic.currentPage = 1;
-                logic.clearSelection();
-                logic.searchController?.text = '';
-                logic.applyFilters();
-                // 退出搜索模式时保留当前页面，不调用会重置分页的refresh()
-                // 只更新UI而不重置分页信息
-                logic.update();
-              }
-            }),
+            onTap: logic.toggleCategorySearch),
       );
       // 始终显示搜索按钮，根据模式执行不同的搜索逻辑
       actions.add(
@@ -2916,66 +2685,7 @@ class _DownloadPageState extends State<DownloadPage> {
                 ? "分类搜索".tl
                 : (logic.tagSearchMode ? "标签搜索".tl : "搜索".tl),
             icon: Icons.search,
-            onTap: () {
-              if (logic.categorySearchMode) {
-                // 从分类搜索模式切换到普通搜索模式
-                logic.categorySearchMode = false;
-                logic.searchMode = true;
-                logic.tagSearchMode = false;
-                logic.searchInit = true;
-                // 同步普通关键词到搜索控制器
-                logic.searchController?.text = logic.keyword;
-                logic.searchController?.selection = TextSelection.fromPosition(
-                  TextPosition(offset: logic.keyword.length),
-                );
-                // 执行普通搜索
-                logic.find();
-                // 确保UI更新
-                logic.update();
-              } else if (logic.tagSearchMode) {
-                // 从标签搜索模式切换到普通搜索模式
-                logic.tagSearchMode = false;
-                logic.searchMode = true;
-                logic.searchInit = true;
-                // 同步普通关键词到搜索控制器
-                logic.searchController?.text = logic.keyword;
-                logic.searchController?.selection = TextSelection.fromPosition(
-                  TextPosition(offset: logic.keyword.length),
-                );
-                // 执行普通搜索
-                logic.find();
-                // 确保UI更新
-                logic.update();
-              } else if (logic.searchMode) {
-                // 普通搜索模式下退出搜索
-                logic._cancelSearchTimers();
-                logic.searchMode = false;
-                logic.searchInit = false;
-                // 清空搜索控制器
-                logic.searchController?.clear();
-                // 重置搜索关键词
-                logic.keyword = '';
-                logic.applyFilters();
-                // 退出搜索模式时保留当前页面，不调用会重置分页的refresh()
-                // 只更新UI而不重置分页信息
-                logic.update();
-              } else {
-                // 主界面下进入普通搜索模式
-                logic.searchMode = true;
-                logic.searchInit = true;
-                // 同步普通关键词到搜索控制器
-                logic.searchController?.text = logic.keyword;
-                logic.searchController?.selection = TextSelection.fromPosition(
-                  TextPosition(offset: logic.keyword.length),
-                );
-                // 执行普通搜索
-                logic.find();
-                // 确保UI更新
-                logic.update();
-              }
-              // 所有分支中已包含UI更新，无需重复调用
-              // logic.update();
-            }),
+            onTap: logic.toggleNormalSearch),
       );
     }
 
@@ -3453,6 +3163,7 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView>
       content: "要删除这个章节吗".tl,
       onConfirm: () async {
         var message = await DownloadManager().deleteEpisode(comic, i);
+        if (!mounted) return;
         if (message == null) {
           setState(() {
             downloadedEps = comic.downloadedEps;

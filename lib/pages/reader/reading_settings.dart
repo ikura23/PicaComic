@@ -76,21 +76,15 @@ class _ReadingSettingsState extends State<ReadingSettings> {
   }
 
   String _activeProviderSubtitle() {
-    var active = LlmProviderStore.active;
-    if (active == null) return 'Not configured'.tl;
-    var label = active.name.isNotEmpty
-        ? active.name
-        : active.isPublicFree
-            ? 'Google Translate (no key)'.tl
-            : active.url.isNotEmpty
-                ? active.url
-                : 'Unnamed provider'.tl;
-    var count = LlmProviderStore.providers.length;
-    if (count > 1) {
-      label +=
-          ' (${'@count configured'.tlParams({'count': count.toString()})})';
-    }
-    return label;
+    return activeLlmProviderSubtitle(
+      active: LlmProviderStore.active,
+      providerCount: LlmProviderStore.providers.length,
+      notConfiguredLabel: 'Not configured'.tl,
+      publicFreeLabel: 'Google Translate (no key)'.tl,
+      unnamedLabel: 'Unnamed provider'.tl,
+      countSuffix: (count) =>
+          ' (${'@count configured'.tlParams({'count': count.toString()})})',
+    );
   }
 
   Future<void> _openTranslationSettings(ComicReadingPageLogic logic) async {
@@ -118,40 +112,6 @@ class _ReadingSettingsState extends State<ReadingSettings> {
     }
     logic.update();
     if (mounted) setState(() {});
-  }
-
-  Widget _imageEnhanceSlider(
-    String title,
-    int settingsIndex,
-    double max,
-    double fallback,
-    ComicReadingPageLogic logic,
-  ) {
-    final value = (double.tryParse(appdata.settings[settingsIndex]) ?? fallback)
-        .clamp(0.0, max)
-        .toDouble();
-    return ListTile(
-      title: Text(title),
-      subtitle: Slider(
-        min: 0,
-        max: max,
-        divisions: (max * 10).round(),
-        value: value,
-        onChanged: (value) {
-          // 拖动中只更新 UI 内存状态，松手落盘，避免高频写盘。
-          appdata.settings[settingsIndex] = value.toStringAsFixed(1);
-          _updateImageEnhance(logic);
-        },
-        onChangeEnd: (value) {
-          appdata.settings[settingsIndex] = value.toStringAsFixed(1);
-          _updateImageEnhance(logic, persist: true);
-        },
-      ),
-      trailing: SizedBox(
-        width: 36,
-        child: Text(value.toStringAsFixed(1)),
-      ),
-    );
   }
 
   ImageInfo? _snapshotCurrentPageImage(ComicReadingPageLogic logic) {
@@ -521,54 +481,29 @@ class _ReadingSettingsState extends State<ReadingSettings> {
             "1") ...[
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              padding: imageEnhancePreviewPadding,
               child: ImageEnhancePreview(
                 pageImage: () => _snapshotCurrentPageImage(logic),
-                settingsVersion: Object.hash(
-                  appdata.settings[ImageEnhanceShader.strengthSettingIndex],
-                  appdata.settings[ImageEnhanceShader.claritySettingIndex],
-                  appdata.settings[ImageEnhanceShader.contrastSettingIndex],
-                  appdata.settings[ImageEnhanceShader.vibranceSettingIndex],
-                ),
+                settingsVersion: imageEnhancePreviewVersion(appdata.settings),
               ),
             ),
           ),
-          SliverToBoxAdapter(
-            child: _imageEnhanceSlider(
-              "锐化强度".tl,
-              ImageEnhanceShader.strengthSettingIndex,
-              ImageEnhanceShader.maxStrength,
-              0.5,
-              logic,
+          for (final spec in imageEnhanceSliderSpecs)
+            SliverToBoxAdapter(
+              child: ImageEnhanceSliderTile(
+                title: spec.titleKey.tl,
+                settingsIndex: spec.settingsIndex,
+                max: spec.max,
+                fallback: spec.fallback,
+                onChanged: (_) {
+                  // 拖动中只更新 UI 内存状态，松手落盘，避免高频写盘。
+                  _updateImageEnhance(logic);
+                },
+                onChangeEnd: (_) {
+                  _updateImageEnhance(logic, persist: true);
+                },
+              ),
             ),
-          ),
-          SliverToBoxAdapter(
-            child: _imageEnhanceSlider(
-              "清晰度".tl,
-              ImageEnhanceShader.claritySettingIndex,
-              1.0,
-              0.0,
-              logic,
-            ),
-          ),
-          SliverToBoxAdapter(
-            child: _imageEnhanceSlider(
-              "对比度".tl,
-              ImageEnhanceShader.contrastSettingIndex,
-              1.0,
-              0.0,
-              logic,
-            ),
-          ),
-          SliverToBoxAdapter(
-            child: _imageEnhanceSlider(
-              "色彩鲜艳度".tl,
-              ImageEnhanceShader.vibranceSettingIndex,
-              1.0,
-              0.0,
-              logic,
-            ),
-          ),
         ],
 
         SliverToBoxAdapter(

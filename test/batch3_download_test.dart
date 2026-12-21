@@ -10,36 +10,7 @@ import 'package:pica_comic/utils/io_tools.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/sqlite3.dart';
 
-class _FakeDownloadedItem extends DownloadedItem {
-  _FakeDownloadedItem(this.type);
-
-  @override
-  final DownloadType type;
-
-  @override
-  String get id => 'fake';
-
-  @override
-  String get name => 'fake';
-
-  @override
-  List<String> get eps => const [];
-
-  @override
-  List<int> get downloadedEps => const [];
-
-  @override
-  String get subTitle => '';
-
-  @override
-  double? comicSize;
-
-  @override
-  List<String> get tags => const [];
-
-  @override
-  Map<String, dynamic> toJson() => {};
-}
+import 'support/slim_fixtures_download.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -242,7 +213,7 @@ void main() {
   });
 
   test('DownloadType.favorite 已下载条目转收藏时安全跳过', () {
-    final item = _FakeDownloadedItem(DownloadType.favorite);
+    final item = FakeDownloadedItem(type: DownloadType.favorite);
     expect(downloadedItemToFavorite(item), isNull);
   });
 }

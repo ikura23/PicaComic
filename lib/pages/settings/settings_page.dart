@@ -62,6 +62,7 @@ import 'package:pica_comic/pages/settings/file_manager_page.dart';
 import 'package:pica_comic/pages/translated_comics_page.dart';
 import 'user_comments_page.dart';
 import 'pikacg_leavemsg_page.dart';
+import 'dialog_text_controller.dart';
 import 'package:fluent_ui/fluent_ui.dart' as fluent;
 import 'package:uuid/uuid.dart';
 import 'package:pica_comic/foundation/image_translation/llm_translator.dart';
@@ -118,9 +119,6 @@ String get _platformName {
   if (Platform.isWindows) {
     return "Windows版";
   }
-  //if (PlatformUtils.isOhos) {
-  //  return "Ohos版";
-  // }
   return "unknown";
 }
 
@@ -158,17 +156,6 @@ Widget? get _platformIcon {
   if (Platform.isWindows) {
     return const _WindowsPlatformIcon(size: 24);
   }
-  /*
-      if (PlatformUtils.isOhos) {
-        return const SizedBox(
-          width: 24,
-          height: 20,
-          child: CustomPaint(
-            painter: _OhosPlatformPainter(),
-          ),
-        );
-      }
-      */
   return null;
 }
 
@@ -620,348 +607,6 @@ class _WindowsPlatformPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-/*
-class _OhosPlatformPainter extends CustomPainter {
-  const _OhosPlatformPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    const double designWidth = 298.90;
-    const double designHeight = 246.83;
-
-    final double scaleX = size.width / designWidth;
-    final double scaleY = size.height / designHeight;
-    final double scale = scaleX < scaleY ? scaleX : scaleY;
-
-    final double dx = (size.width - designWidth * scale) / 2;
-    final double dy = (size.height - designHeight * scale) / 2;
-
-    canvas.translate(dx, dy);
-    canvas.scale(scale, scale);
-
-    final path = Path();
-    path.moveTo(243.86, 136.82);
-    path.lineTo(218.86, 136.82);
-    path.cubicTo(218.34, 136.82, 217.91, 137.22, 217.86, 137.73);
-    path.lineTo(217.86, 138.04);
-    path.cubicTo(217.36, 141.28, 216.69, 144.49, 215.86, 147.65);
-    path.lineTo(215.10, 150.41);
-    path.lineTo(214.76, 151.59);
-    path.lineTo(214.39, 152.77);
-    path.lineTo(213.66, 154.96);
-    path.lineTo(213.23, 156.20);
-    path.lineTo(212.36, 158.48);
-    path.lineTo(211.95, 159.54);
-    path.lineTo(210.57, 162.80);
-    path.lineTo(210.15, 163.69);
-    path.lineTo(208.95, 166.24);
-    path.cubicTo(204.99, 174.16, 199.97, 181.49, 194.02, 188.04);
-    path.lineTo(191.55, 190.67);
-    path.lineTo(188.71, 193.48);
-    path.lineTo(188.26, 193.89);
-    path.lineTo(185.65, 196.31);
-    path.lineTo(184.58, 197.22);
-    path.lineTo(182.44, 198.97);
-    path.lineTo(181.20, 199.97);
-    path.lineTo(179.08, 201.56);
-    path.lineTo(177.80, 202.48);
-    path.lineTo(175.50, 204.03);
-    path.lineTo(174.32, 204.81);
-    path.lineTo(171.26, 206.69);
-    path.lineTo(170.76, 206.99);
-    path.lineTo(167.10, 208.99);
-    path.lineTo(165.98, 209.55);
-    path.lineTo(163.33, 210.85);
-    path.lineTo(161.92, 211.49);
-    path.lineTo(159.44, 212.56);
-    path.lineTo(157.95, 213.17);
-    path.lineTo(155.40, 214.17);
-    path.lineTo(153.95, 214.70);
-    path.lineTo(150.95, 215.70);
-    path.lineTo(149.87, 216.05);
-    path.lineTo(145.75, 217.17);
-    path.lineTo(144.84, 217.38);
-    path.lineTo(141.55, 218.11);
-    path.lineTo(140.06, 218.38);
-    path.lineTo(137.27, 218.86);
-    path.lineTo(135.63, 219.10);
-    path.lineTo(132.86, 219.44);
-    path.lineTo(131.22, 219.61);
-    path.lineTo(128.22, 219.83);
-    path.lineTo(126.80, 219.91);
-    path.lineTo(122.35, 220.02);
-    path.cubicTo(69.02, 220.02, 25.79, 176.79, 25.79, 123.46);
-    path.cubicTo(25.79, 70.13, 69.02, 26.90, 122.35, 26.90);
-    path.lineTo(126.81, 27.01);
-    path.lineTo(128.23, 27.09);
-    path.lineTo(131.23, 27.31);
-    path.lineTo(132.86, 27.48);
-    path.lineTo(135.63, 27.81);
-    path.lineTo(137.27, 28.05);
-    path.lineTo(140.06, 28.53);
-    path.lineTo(141.56, 28.81);
-    path.lineTo(144.85, 29.54);
-    path.lineTo(145.76, 29.75);
-    path.lineTo(149.87, 30.87);
-    path.lineTo(150.95, 31.21);
-    path.lineTo(153.95, 32.21);
-    path.lineTo(155.39, 32.74);
-    path.lineTo(157.95, 33.74);
-    path.lineTo(159.44, 34.35);
-    path.lineTo(161.91, 35.42);
-    path.lineTo(163.33, 36.06);
-    path.lineTo(165.98, 37.36);
-    path.lineTo(167.10, 37.92);
-    path.lineTo(170.76, 39.92);
-    path.lineTo(171.25, 40.22);
-    path.lineTo(174.32, 42.10);
-    path.lineTo(175.50, 42.87);
-    path.lineTo(177.79, 44.43);
-    path.lineTo(179.07, 45.35);
-    path.lineTo(181.02, 46.61);
-    path.lineTo(181.94, 47.34);
-    path.lineTo(185.35, 50.15);
-    path.cubicTo(186.48, 51.13, 187.59, 52.13, 188.67, 53.15);
-    path.lineTo(190.90, 55.35);
-    path.cubicTo(191.09, 55.54, 191.35, 55.65, 191.62, 55.64);
-    path.lineTo(223.62, 55.64);
-    path.cubicTo(224.02, 55.68, 224.39, 55.47, 224.58, 55.13);
-    path.cubicTo(224.77, 54.78, 224.74, 54.36, 224.50, 54.04);
-    path.cubicTo(221.74, 49.97, 218.73, 46.06, 215.50, 42.34);
-    path.lineTo(212.42, 39.00);
-    path.lineTo(211.47, 38.00);
-    path.lineTo(210.47, 36.94);
-    path.lineTo(210.12, 36.60);
-    path.lineTo(209.66, 36.12);
-    path.cubicTo(208.26, 34.73, 206.83, 33.36, 205.37, 32.04);
-    path.lineTo(205.25, 31.94);
-    path.lineTo(205.17, 31.85);
-    path.lineTo(204.58, 31.35);
-    path.lineTo(200.90, 28.16);
-    path.lineTo(200.11, 27.54);
-    path.lineTo(199.57, 27.08);
-    path.lineTo(198.42, 26.21);
-    path.lineTo(196.28, 24.53);
-    path.lineTo(194.62, 23.31);
-    path.lineTo(193.62, 22.56);
-    path.lineTo(193.57, 22.56);
-    path.lineTo(192.67, 21.96);
-    path.lineTo(191.34, 21.02);
-    path.lineTo(188.68, 19.31);
-    path.lineTo(187.47, 18.50);
-    path.lineTo(187.42, 18.50);
-    path.lineTo(186.96, 18.24);
-    path.lineTo(186.35, 17.84);
-    path.cubicTo(184.66, 16.84, 182.93, 15.84, 181.18, 14.84);
-    path.lineTo(181.09, 14.84);
-    path.lineTo(181.02, 14.79);
-    path.cubicTo(179.92, 14.21, 178.82, 13.63, 177.72, 13.07);
-    path.lineTo(176.41, 12.44);
-    path.lineTo(175.86, 12.15);
-    path.lineTo(175.37, 11.93);
-    path.lineTo(174.37, 11.45);
-    path.cubicTo(173.24, 10.92, 172.11, 10.45, 170.96, 9.92);
-    path.lineTo(170.61, 9.77);
-    path.lineTo(170.40, 9.68);
-    path.lineTo(169.90, 9.49);
-    path.lineTo(167.49, 8.49);
-    path.lineTo(165.39, 7.70);
-    path.lineTo(164.80, 7.47);
-    path.lineTo(164.50, 7.37);
-    path.lineTo(163.97, 7.17);
-    path.cubicTo(162.79, 6.75, 161.59, 6.34, 160.40, 5.95);
-    path.lineTo(159.52, 5.68);
-    path.lineTo(159.07, 5.53);
-    path.lineTo(158.44, 5.35);
-    path.lineTo(156.79, 4.84);
-    path.lineTo(153.35, 3.90);
-    path.lineTo(153.15, 3.90);
-    path.cubicTo(151.92, 3.59, 150.68, 3.29, 149.44, 3.01);
-    path.lineTo(147.91, 2.69);
-    path.lineTo(147.27, 2.55);
-    path.lineTo(146.76, 2.45);
-    path.lineTo(145.69, 2.23);
-    path.cubicTo(144.43, 1.99, 143.17, 1.78, 141.90, 1.57);
-    path.lineTo(141.45, 1.51);
-    path.lineTo(141.19, 1.46);
-    path.lineTo(140.60, 1.39);
-    path.lineTo(138.02, 0.91);
-    path.lineTo(135.60, 0.64);
-    path.lineTo(134.97, 0.56);
-    path.lineTo(134.68, 0.56);
-    path.lineTo(134.15, 0.51);
-    path.cubicTo(132.86, 0.38, 131.56, 0.28, 130.25, 0.20);
-    path.lineTo(129.25, 0.15);
-    path.lineTo(128.02, 0.15);
-    path.lineTo(126.31, 0.07);
-    path.cubicTo(124.99, 0.07, 123.68, 0.00, 122.31, 0.00);
-    path.cubicTo(54.59, 0.61, 0.00, 55.69, 0.00, 123.42);
-    path.cubicTo(0.00, 191.15, 54.59, 246.22, 122.31, 246.83);
-    path.cubicTo(123.64, 246.83, 124.96, 246.83, 126.31, 246.76);
-    path.lineTo(127.71, 246.76);
-    path.lineTo(128.55, 246.71);
-    path.lineTo(130.24, 246.63);
-    path.lineTo(132.15, 246.47);
-    path.lineTo(133.02, 246.31);
-    path.lineTo(133.47, 246.26);
-    path.lineTo(134.15, 246.21);
-    path.cubicTo(135.44, 246.09, 136.73, 245.95, 138.01, 245.78);
-    path.lineTo(138.25, 245.78);
-    path.lineTo(138.73, 245.71);
-    path.lineTo(141.84, 245.27);
-    path.lineTo(142.84, 245.10);
-    path.lineTo(143.44, 245.00);
-    path.lineTo(144.21, 244.85);
-    path.lineTo(145.65, 244.60);
-    path.lineTo(147.73, 244.17);
-    path.lineTo(148.55, 244.01);
-    path.lineTo(148.90, 243.93);
-    path.lineTo(149.41, 243.83);
-    path.cubicTo(150.65, 243.56, 151.89, 243.26, 153.11, 242.94);
-    path.lineTo(153.38, 242.87);
-    path.lineTo(153.57, 242.87);
-    path.lineTo(154.23, 242.68);
-    path.lineTo(156.77, 241.99);
-    path.lineTo(157.87, 241.65);
-    path.lineTo(158.51, 241.47);
-    path.lineTo(159.20, 241.24);
-    path.lineTo(160.39, 240.88);
-    path.lineTo(162.65, 240.11);
-    path.lineTo(163.37, 239.87);
-    path.lineTo(163.61, 239.78);
-    path.lineTo(163.96, 239.66);
-    path.cubicTo(165.14, 239.24, 166.31, 238.80, 167.48, 238.35);
-    path.lineTo(167.86, 238.19);
-    path.lineTo(168.13, 238.08);
-    path.lineTo(168.85, 237.78);
-    path.lineTo(170.94, 236.92);
-    path.lineTo(172.13, 236.39);
-    path.lineTo(172.80, 236.10);
-    path.lineTo(173.38, 235.83);
-    path.lineTo(174.38, 235.39);
-    path.lineTo(176.84, 234.20);
-    path.lineTo(177.39, 233.94);
-    path.lineTo(177.54, 233.87);
-    path.lineTo(177.74, 233.77);
-    path.cubicTo(178.85, 233.21, 179.95, 232.64, 181.04, 232.05);
-    path.lineTo(181.35, 231.87);
-    path.lineTo(181.85, 231.60);
-    path.cubicTo(183.32, 230.80, 184.77, 229.95, 186.21, 229.09);
-    path.lineTo(186.99, 228.59);
-    path.lineTo(187.43, 228.33);
-    path.cubicTo(187.45, 228.34, 187.47, 228.34, 187.48, 228.33);
-    path.lineTo(188.28, 227.81);
-    path.lineTo(190.42, 226.31);
-    path.lineTo(192.81, 224.66);
-    path.lineTo(193.57, 224.15);
-    path.lineTo(193.63, 224.15);
-    path.lineTo(193.95, 223.91);
-    path.lineTo(194.54, 223.50);
-    path.cubicTo(195.90, 222.50, 197.23, 221.50, 198.54, 220.50);
-    path.lineTo(199.13, 220.02);
-    path.lineTo(199.48, 219.76);
-    path.lineTo(199.53, 219.76);
-    path.lineTo(200.24, 219.16);
-    path.lineTo(202.41, 217.38);
-    path.lineTo(204.41, 215.62);
-    path.lineTo(205.12, 215.01);
-    path.lineTo(205.48, 214.66);
-    path.lineTo(206.13, 214.09);
-    path.cubicTo(207.35, 212.97, 208.55, 211.81, 209.72, 210.62);
-    path.lineTo(210.15, 210.18);
-    path.lineTo(210.40, 209.93);
-    path.lineTo(210.45, 209.93);
-    path.lineTo(211.04, 209.28);
-    path.lineTo(213.18, 207.05);
-    path.lineTo(214.78, 205.25);
-    path.lineTo(215.42, 204.56);
-    path.lineTo(215.42, 204.51);
-    path.lineTo(215.78, 204.07);
-    path.lineTo(216.46, 203.31);
-    path.cubicTo(217.53, 202.04, 218.59, 200.75, 219.62, 199.43);
-    path.lineTo(219.89, 199.06);
-    path.lineTo(220.06, 198.85);
-    path.lineTo(220.52, 198.21);
-    path.lineTo(222.52, 195.48);
-    path.lineTo(223.76, 193.67);
-    path.lineTo(224.33, 192.89);
-    path.lineTo(224.81, 192.16);
-    path.lineTo(225.36, 191.35);
-    path.cubicTo(230.93, 182.90, 235.43, 173.79, 238.76, 164.23);
-    path.lineTo(238.86, 163.95);
-    path.lineTo(238.86, 163.88);
-    path.lineTo(239.34, 162.37);
-    path.lineTo(240.34, 159.37);
-    path.lineTo(240.45, 158.99);
-    path.lineTo(240.56, 158.64);
-    path.lineTo(241.01, 156.95);
-    path.lineTo(241.72, 154.42);
-    path.lineTo(241.84, 153.90);
-    path.lineTo(242.01, 153.31);
-    path.lineTo(242.73, 150.07);
-    path.lineTo(242.89, 149.38);
-    path.lineTo(243.22, 147.87);
-    path.cubicTo(243.59, 146.05, 243.92, 144.21, 244.22, 142.36);
-    path.lineTo(244.75, 138.23);
-    path.cubicTo(244.89, 137.93, 244.86, 137.57, 244.69, 137.29);
-    path.cubicTo(244.51, 137.01, 244.20, 136.83, 243.86, 136.82);
-    path.moveTo(162.28, 106.47);
-    path.lineTo(163.37, 109.47);
-    path.lineTo(191.16, 109.47);
-    path.lineTo(191.11, 109.20);
-    path.cubicTo(189.27, 100.23, 185.69, 91.70, 180.56, 84.10);
-    path.lineTo(179.41, 82.50);
-    path.lineTo(136.79, 82.50);
-    path.lineTo(137.27, 82.66);
-    path.cubicTo(148.54, 86.81, 157.59, 95.42, 162.28, 106.47);
-    path.moveTo(180.56, 162.56);
-    path.cubicTo(185.69, 154.97, 189.28, 146.45, 191.11, 137.47);
-    path.lineTo(191.19, 136.93);
-    path.lineTo(163.46, 136.93);
-    path.lineTo(162.27, 140.18);
-    path.cubicTo(157.87, 150.57, 149.60, 158.83, 139.22, 163.23);
-    path.lineTo(137.53, 163.90);
-    path.lineTo(179.60, 163.90);
-    path.close();
-    path.moveTo(272.02, 108.04);
-    path.lineTo(272.17, 110.04);
-    path.lineTo(298.90, 110.04);
-    path.lineTo(298.90, 109.82);
-    path.cubicTo(298.34, 102.41, 297.31, 95.04, 295.82, 87.76);
-    path.lineTo(294.73, 83.07);
-    path.lineTo(267.30, 83.07);
-    path.lineTo(268.09, 85.84);
-    path.cubicTo(269.96, 93.13, 271.27, 100.56, 272.02, 108.04);
-    path.moveTo(272.17, 136.78);
-    path.lineTo(272.02, 138.78);
-    path.cubicTo(271.25, 146.28, 269.92, 153.71, 268.02, 161.00);
-    path.lineTo(267.25, 163.71);
-    path.lineTo(294.70, 163.71);
-    path.lineTo(295.77, 159.09);
-    path.cubicTo(297.27, 151.81, 298.30, 144.44, 298.85, 137.03);
-    path.lineTo(298.85, 136.74);
-    path.close();
-    path.moveTo(239.02, 82.91);
-    path.lineTo(238.86, 82.49);
-    path.lineTo(209.86, 82.49);
-    path.lineTo(210.46, 83.74);
-    path.cubicTo(214.00, 91.63, 216.45, 99.97, 217.76, 108.51);
-    path.lineTo(217.91, 109.74);
-    path.lineTo(245.02, 109.74);
-    path.lineTo(244.34, 104.43);
-    path.cubicTo(243.22, 97.11, 241.44, 89.91, 239.02, 82.91);
-
-    final paint = Paint()
-      ..style = PaintingStyle.fill
-      ..color = const Color(0xFF000000)
-      ..isAntiAlias = true;
-    canvas.drawPath(path, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-*/
 
 const categories = <String>[
   "外观与交互",
@@ -1069,7 +714,22 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
   bool get enableTwoViews => !UiMode.m1(context);
 
   bool get enableLiquidGlassSettingsUi =>
-      appdata.settings.length > 103 && appdata.settings[103] == "1";
+      GlobalSettingAccessors.liquidGlassNav.read(appdata.settings) == "1";
+
+  /// 字体家族设置（旧索引 95，缺失时按空串补齐）。
+  String get _fontFamily {
+    while (appdata.settings.length <= 95) {
+      appdata.settings.add("");
+    }
+    return appdata.settings[95];
+  }
+
+  set _fontFamily(String value) {
+    while (appdata.settings.length <= 95) {
+      appdata.settings.add("");
+    }
+    appdata.settings[95] = value;
+  }
 
   final _categoryDescriptions = <String>[
     "主题、字体、语言与界面",
@@ -1093,6 +753,8 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
   String _searchQuery = '';
 
   double offset = 0;
+
+  bool _liquidGlassConflictFixScheduled = false;
 
   late final HorizontalDragGestureRecognizer gestureRecognizer;
 
@@ -1118,17 +780,22 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
         if (details.velocity.pixelsPerSecond.dx.abs() > 1 &&
             details.velocity.pixelsPerSecond.dx >= 0) {
           setState(() {
-            Future.delayed(const Duration(milliseconds: 300), () => offset = 0);
+            Future.delayed(const Duration(milliseconds: 300), () {
+              if (mounted) offset = 0;
+            });
             currentPage = -1;
           });
         } else if (offset > MediaQuery.of(context).size.width / 2) {
           setState(() {
-            Future.delayed(const Duration(milliseconds: 300), () => offset = 0);
+            Future.delayed(const Duration(milliseconds: 300), () {
+              if (mounted) offset = 0;
+            });
             currentPage = -1;
           });
         } else {
           int i = 10;
           while (offset != 0) {
+            if (!mounted) return;
             setState(() {
               offset -= i;
               i *= 10;
@@ -1143,6 +810,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
       ..onCancel = () async {
         int i = 10;
         while (offset != 0) {
+          if (!mounted) return;
           setState(() {
             offset -= i;
             i *= 10;
@@ -1156,13 +824,40 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
     super.initState();
   }
 
+  /// Fluent UI 与液态玻璃互斥；旧配置同时开启时在构建后只修正一次，
+  /// 保留原有持久化与刷新行为，避免同一帧重复调度重建。
+  bool _scheduleDisableLiquidGlassIfConflict() {
+    final fluentEnabled = appdata.appSettings.fluentUiEnabled;
+    if (!(fluentEnabled && appdata.appSettings.liquidGlassEnabled)) {
+      return false;
+    }
+    if (!_liquidGlassConflictFixScheduled) {
+      _liquidGlassConflictFixScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _liquidGlassConflictFixScheduled = false;
+        if (!mounted) return;
+        if (!(appdata.appSettings.fluentUiEnabled &&
+            appdata.appSettings.liquidGlassEnabled)) {
+          return;
+        }
+        setState(() {
+          appdata.appSettings.liquidGlassEnabled = false;
+        });
+        appdata.updateSettings();
+        MyApp.updater?.call();
+      });
+    }
+    return true;
+  }
+
   @override
   dispose() {
     _searchController.dispose();
-    super.dispose();
+    _route?.unregisterPopEntry(this);
+    canPop.dispose();
     gestureRecognizer.dispose();
     App.temporaryDisablePopGesture = false;
-    _route?.unregisterPopEntry(this);
+    super.dispose();
   }
 
   @override
@@ -1277,108 +972,167 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
     }
   }
 
+  Future<void> _clearCache() async {
+    var loadingDialog = showLoadingDialog(
+      context,
+      barrierDismissible: false,
+      allowCancel: false,
+    );
+    await CacheManager().clear();
+    loadingDialog.close();
+    if (!mounted || !context.mounted) return;
+    context.showMessage(message: "Cache cleared".tl);
+    setState(() {});
+  }
+
+  void _copyDownloadPath() {
+    Clipboard.setData(ClipboardData(text: DownloadManager().path ?? ""));
+    context.showMessage(message: "路径已复制到剪贴板".tl);
+  }
+
+  void _openClearUserData() => clearUserData(context);
+
+  void _openExportData() => exportDataSetting(context);
+
+  void _openImportData() => importDataSetting(context);
+
+  void _openSyncData() => syncDataSettings(context);
+
+  Widget _buildStorageActionRow({
+    required String title,
+    Widget? subtitle,
+    required String actionTitle,
+    required VoidCallback onAction,
+  }) {
+    if (App.isFluent) {
+      return fluent.ListTile(
+        title: Text(title),
+        subtitle: subtitle,
+        onPressed: onAction,
+        trailing: fluent.Button(
+          onPressed: onAction,
+          child: Text(actionTitle),
+        ),
+      );
+    }
+    return ListTile(
+      title: Text(title),
+      subtitle: subtitle,
+      onTap: onAction,
+      trailing: TextButton(
+        onPressed: onAction,
+        child: Text(actionTitle),
+      ),
+    );
+  }
+
+  Widget _buildClearCacheRow() {
+    if (App.isFluent) {
+      return fluent.ListTile(
+        title: Text("清除缓存".tl),
+        onPressed: _clearCache,
+        trailing: fluent.Button(
+          onPressed: _clearCache,
+          child: Text("清除".tl),
+        ),
+      );
+    }
+    return ListTile(
+      title: Text("清除缓存".tl),
+      trailing: ElevatedButton(
+        onPressed: _clearCache,
+        child: Text("清除".tl),
+      ),
+    );
+  }
+
+  Widget _buildDataHeaderRow() {
+    if (App.isFluent) {
+      return fluent.ListTile(
+        title: Text("数据".tl),
+        leading: const Icon(Icons.storage),
+      );
+    }
+    return ListTile(
+      title: Text("数据".tl),
+      leading: const Icon(Icons.storage),
+    );
+  }
+
+  Widget _buildDownloadPathRow() {
+    if (App.isFluent) {
+      return fluent.ListTile(
+        title: Text("本地漫画的存储路径".tl),
+        subtitle: Text(DownloadManager().path ?? "", softWrap: false),
+        trailing: fluent.IconButton(
+          icon: const Icon(Icons.copy),
+          onPressed: _copyDownloadPath,
+        ),
+      );
+    }
+    return ListTile(
+      title: Text("本地漫画的存储路径".tl),
+      subtitle: Text(DownloadManager().path ?? "", softWrap: false),
+      trailing: IconButton(
+        icon: const Icon(Icons.copy),
+        onPressed: _copyDownloadPath,
+      ),
+    );
+  }
+
+  Widget _buildCacheSizeRow() {
+    final subtitle =
+        Text(bytesToReadableString(CacheManager().currentSize));
+    if (App.isFluent) {
+      return fluent.ListTile(
+        title: Text("缓存大小".tl),
+        subtitle: subtitle,
+      );
+    }
+    return ListTile(
+      title: Text("缓存大小".tl),
+      subtitle: subtitle,
+    );
+  }
+
   Widget buildFluentAppSettings(BuildContext context) {
     return Column(
       children: [
-        fluent.ListTile(
-          title: Text("数据".tl),
-          leading: const Icon(Icons.storage),
-        ),
-        fluent.ListTile(
-          title: Text("本地漫画的存储路径".tl),
-          subtitle: Text(DownloadManager().path ?? "", softWrap: false),
-          trailing: fluent.IconButton(
-            icon: const Icon(Icons.copy),
-            onPressed: () {
-              Clipboard.setData(
-                  ClipboardData(text: DownloadManager().path ?? ""));
-              context.showMessage(message: "路径已复制到剪贴板".tl);
-            },
-          ),
-        ),
+        _buildDataHeaderRow(),
+        _buildDownloadPathRow(),
         if (App.isDesktop || App.isAndroid)
-          fluent.ListTile(
-            title: Text("设置下载目录".tl),
-            onPressed: () => setDownloadFolder(),
-            trailing: fluent.Button(
-              onPressed: () => setDownloadFolder(),
-              child: Text('设置'.tl),
-            ),
+          _buildStorageActionRow(
+            title: "设置下载目录".tl,
+            actionTitle: "设置".tl,
+            onAction: setDownloadFolder,
           ),
-        fluent.ListTile(
-          title: Text("缓存大小".tl),
-          subtitle: Text(bytesToReadableString(CacheManager().currentSize)),
+        _buildCacheSizeRow(),
+        _buildClearCacheRow(),
+        _buildStorageActionRow(
+          title: "缓存限制".tl,
+          subtitle: Text(bytesLengthToReadableSize(CacheManager().limitSize)),
+          actionTitle: "设置".tl,
+          onAction: setCacheLimit,
         ),
-        fluent.ListTile(
-          title: Text("清除缓存".tl),
-          onPressed: () async {
-            var loadingDialog = showLoadingDialog(
-              context,
-              barrierDismissible: false,
-              allowCancel: false,
-            );
-            await CacheManager().clear();
-            loadingDialog.close();
-            if (!mounted || !context.mounted) return;
-            context.showMessage(message: "Cache cleared".tl);
-            setState(() {});
-          },
-          trailing: fluent.Button(
-            onPressed: () async {
-              var loadingDialog = showLoadingDialog(
-                context,
-                barrierDismissible: false,
-                allowCancel: false,
-              );
-              await CacheManager().clear();
-              loadingDialog.close();
-              if (!mounted || !context.mounted) return;
-              context.showMessage(message: "Cache cleared".tl);
-              setState(() {});
-            },
-            child: Text("清除".tl),
-          ),
+        _buildStorageActionRow(
+          title: "删除所有数据".tl,
+          actionTitle: "删除".tl,
+          onAction: _openClearUserData,
         ),
-        fluent.ListTile(
-            title: Text("缓存限制".tl),
-            subtitle:
-                Text(bytesLengthToReadableSize(CacheManager().limitSize)),
-            onPressed: setCacheLimit,
-            trailing: fluent.Button(
-              onPressed: setCacheLimit,
-              child: Text('设置'.tl),
-            )),
-        fluent.ListTile(
-          title: Text("删除所有数据".tl),
-          onPressed: () => clearUserData(context),
-          trailing: fluent.Button(
-            onPressed: () => clearUserData(context),
-            child: Text('删除'.tl),
-          ),
+        _buildStorageActionRow(
+          title: "导出用户数据".tl,
+          actionTitle: "导出".tl,
+          onAction: _openExportData,
         ),
-        fluent.ListTile(
-          title: Text("导出用户数据".tl),
-          onPressed: () => exportDataSetting(context),
-          trailing: fluent.Button(
-            onPressed: () => exportDataSetting(context),
-            child: Text('导出'.tl),
-          ),
+        _buildStorageActionRow(
+          title: "导入用户数据".tl,
+          actionTitle: "导入".tl,
+          onAction: _openImportData,
         ),
-        fluent.ListTile(
-          title: Text("导入用户数据".tl),
-          onPressed: () => importDataSetting(context),
-          trailing: fluent.Button(
-            onPressed: () => importDataSetting(context),
-            child: Text('导入'.tl),
-          ),
-        ),
-        fluent.ListTile(
-          title: Text("数据同步".tl),
-          onPressed: () => syncDataSettings(context),
-          trailing: fluent.Button(
-            onPressed: () => syncDataSettings(context),
-            child: Text('同步'.tl),
-          ),
+        _buildStorageActionRow(
+          title: "数据同步".tl,
+          actionTitle: "同步".tl,
+          onAction: _openSyncData,
         ),
         fluent.ListTile(
           title: Text("用户".tl),
@@ -1387,7 +1141,8 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
         fluent.ListTile(
           title: Text("语言".tl),
           trailing: fluent.ComboBox<int>(
-            value: ["", "cn", "tw", "en"].indexOf(appdata.settings[50]),
+            value: ["", "cn", "tw", "en"]
+                .indexOf(appdata.appSettings.languageCode),
             items: const [
               fluent.ComboBoxItem(value: 0, child: Text("System")),
               fluent.ComboBoxItem(value: 1, child: Text("中文(简体)")),
@@ -1396,7 +1151,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             ],
             onChanged: (value) {
               if (value == null) return;
-              appdata.settings[50] = ["", "cn", "tw", "en"][value];
+              appdata.appSettings.languageCode = ["", "cn", "tw", "en"][value];
               appdata.updateSettings();
               MyApp.updater?.call();
             },
@@ -1407,10 +1162,10 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           title: Text("需要身份验证".tl),
           subtitle: Text("如果系统中未设置任何认证方法请勿开启".tl),
           trailing: fluent.ToggleSwitch(
-            checked: appdata.settings[13] == "1",
+            checked: appdata.appSettings.biometricAuthEnabled,
             onChanged: (b) {
               setState(() {
-                appdata.settings[13] = b ? "1" : "0";
+                appdata.appSettings.biometricAuthEnabled = b;
               });
               appdata.updateSettings();
             },
@@ -2182,7 +1937,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           leading: const Icon(Icons.color_lens),
           title: Text("主题选择".tl),
           trailing: fluent.ComboBox<int>(
-            value: int.parse(appdata.settings[27]),
+            value: appdata.appSettings.theme,
             items: const [
               fluent.ComboBoxItem(value: 0, child: Text("dynamic")),
               fluent.ComboBoxItem(value: 1, child: Text("red")),
@@ -2200,7 +1955,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             ],
             onChanged: (i) {
               if (i == null) return;
-              appdata.settings[27] = i.toString();
+              appdata.appSettings.theme = i;
               appdata.updateSettings();
               MyApp.updater?.call();
             },
@@ -2212,10 +1967,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           title: Text("字体".tl),
           trailing: fluent.ComboBox<int>(
             value: (() {
-              while (appdata.settings.length <= 95) {
-                appdata.settings.add("");
-              }
-              var font = appdata.settings[95];
+              var font = _fontFamily;
               if (font.isEmpty) return 0;
               var index = FontManager().availableFonts.indexOf(font);
               return index == -1 ? 0 : index + 1;
@@ -2231,14 +1983,8 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             ],
             onChanged: (i) {
               if (i == null) return;
-              while (appdata.settings.length <= 95) {
-                appdata.settings.add("");
-              }
-              if (i == 0) {
-                appdata.settings[95] = "";
-              } else {
-                appdata.settings[95] = FontManager().availableFonts[i - 1];
-              }
+              _fontFamily =
+                  i == 0 ? "" : FontManager().availableFonts[i - 1];
               appdata.updateSettings();
               MyApp.updater?.call();
             },
@@ -2261,7 +2007,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           leading: const Icon(Icons.dark_mode),
           title: Text("深色模式".tl),
           trailing: fluent.ComboBox<int>(
-            value: int.parse(appdata.settings[32]),
+            value: appdata.appSettings.darkMode,
             items: [
               fluent.ComboBoxItem(value: 0, child: Text("跟随系统".tl)),
               fluent.ComboBoxItem(value: 1, child: Text("禁用".tl)),
@@ -2269,44 +2015,29 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             ],
             onChanged: (i) {
               if (i == null) return;
-              appdata.settings[32] = i.toString();
+              appdata.appSettings.darkMode = i;
               appdata.updateSettings();
               MyApp.updater?.call();
             },
             placeholder: const Text("Select"),
           ),
         ),
-        if (appdata.settings[32] == "0" || appdata.settings[32] == "2")
+        if (appdata.appSettings.darkMode == 0 ||
+            appdata.appSettings.darkMode == 2)
           fluent.ListTile(
             leading: const Icon(Icons.window),
             title: const Text("Fluent UI"),
             subtitle: Text("实验性功能,注目前这ui比较多bug，而且对手机不太友好".tl),
-            trailing: fluent.ToggleSwitch(
-              checked: (() {
-                while (appdata.settings.length <= 103) {
-                  appdata.settings.add("0");
-                }
-                final fluentEnabled = appdata.settings[91] == "1";
-                if (fluentEnabled && appdata.settings[103] == "1") {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    if (!mounted) return;
-                    setState(() {
-                      appdata.settings[103] = "0";
-                    });
-                    appdata.updateSettings();
-                    MyApp.updater?.call();
-                  });
-                }
-                return fluentEnabled;
-              })(),
-              onChanged: (b) {
+          trailing: fluent.ToggleSwitch(
+            checked: (() {
+              _scheduleDisableLiquidGlassIfConflict();
+              return appdata.appSettings.fluentUiEnabled;
+            })(),
+            onChanged: (b) {
                 setState(() {
-                  while (appdata.settings.length <= 103) {
-                    appdata.settings.add("0");
-                  }
-                  appdata.settings[91] = b ? "1" : "0";
+                  appdata.appSettings.fluentUiEnabled = b;
                   if (b) {
-                    appdata.settings[103] = "0";
+                    appdata.appSettings.liquidGlassEnabled = false;
                   }
                 });
                 appdata.updateSettings();
@@ -2334,34 +2065,14 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           subtitle: Text("实验性功能,可能存在性能或点击区域问题".tl),
           trailing: AdaptiveSwitch(
             value: (() {
-              while (appdata.settings.length <= 103) {
-                appdata.settings.add("0");
-              }
-              final fluentEnabled =
-                  appdata.settings.length > 91 && appdata.settings[91] == "1";
-              if (fluentEnabled && appdata.settings[103] == "1") {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (!mounted) return;
-                  setState(() {
-                    appdata.settings[103] = "0";
-                  });
-                  appdata.updateSettings();
-                  MyApp.updater?.call();
-                });
-                return false;
-              }
-              return appdata.settings[103] == "1";
+              if (_scheduleDisableLiquidGlassIfConflict()) return false;
+              return appdata.appSettings.liquidGlassEnabled;
             })(),
             onChanged: (b) {
               setState(() {
-                while (appdata.settings.length <= 103) {
-                  appdata.settings.add("0");
-                }
-                appdata.settings[103] = b ? "1" : "0";
-                if (b &&
-                    appdata.settings.length > 91 &&
-                    appdata.settings[91] == "1") {
-                  appdata.settings[91] = "0";
+                appdata.appSettings.liquidGlassEnabled = b;
+                if (b && appdata.appSettings.fluentUiEnabled) {
+                  appdata.appSettings.fluentUiEnabled = false;
                 }
               });
               appdata.updateSettings();
@@ -2392,15 +2103,10 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
           title: Text("下载时保存章节评论".tl),
           subtitle: Text("断网时也可查看已保存的章节评论".tl),
           trailing: AdaptiveSwitch(
-            value: appdata.settings.length > 102
-                ? appdata.settings[102] == "1"
-                : false,
+            value: appdata.appSettings.saveChapterCommentsOnDownload,
             onChanged: (b) {
               setState(() {
-                while (appdata.settings.length <= 102) {
-                  appdata.settings.add("0");
-                }
-                appdata.settings[102] = b ? "1" : "0";
+                appdata.appSettings.saveChapterCommentsOnDownload = b;
               });
               appdata.updateSettings();
             },
@@ -2446,7 +2152,9 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
   Widget _themeModes() {
     final colors = context.colorScheme;
     const modes = {0: '跟随系统', 1: '浅色', 2: '深色'};
-    final selected = int.tryParse(appdata.settings[32]) ?? 0;
+    final selected =
+        int.tryParse(GlobalSettingAccessors.darkMode.read(appdata.settings)) ??
+            0;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2482,7 +2190,8 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
                       ),
                       onPressed: () {
                         setState(() {
-                          appdata.settings[32] = mode.key.toString();
+                          GlobalSettingAccessors.darkMode
+                              .write(appdata.settings, mode.key.toString());
                         });
                         appdata.updateSettings();
                         MyApp.updater?.call();
@@ -2525,7 +2234,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             leading: const Icon(Icons.color_lens),
             title: Text("主题选择".tl),
             trailing: components.Select(
-              initialValue: int.parse(appdata.settings[27]),
+              initialValue: appdata.appSettings.theme,
               values: const [
                 "dynamic",
                 "red",
@@ -2542,7 +2251,7 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
                 "orange",
               ],
               onChange: (i) {
-                appdata.settings[27] = i.toString();
+                appdata.appSettings.theme = i;
                 appdata.updateSettings();
                 MyApp.updater?.call();
               },
@@ -2554,24 +2263,15 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             title: Text("字体".tl),
             trailing: components.Select(
               initialValue: (() {
-                while (appdata.settings.length <= 95) {
-                  appdata.settings.add("");
-                }
-                var font = appdata.settings[95];
+                var font = _fontFamily;
                 if (font.isEmpty) return 0;
                 var index = FontManager().availableFonts.indexOf(font);
                 return index == -1 ? 0 : index + 1;
               })(),
               values: ["Default"] + FontManager().availableFonts,
               onChange: (i) {
-                while (appdata.settings.length <= 95) {
-                  appdata.settings.add("");
-                }
-                if (i == 0) {
-                  appdata.settings[95] = "";
-                } else {
-                  appdata.settings[95] = FontManager().availableFonts[i - 1];
-                }
+                _fontFamily =
+                    i == 0 ? "" : FontManager().availableFonts[i - 1];
                 appdata.updateSettings();
                 MyApp.updater?.call();
               },
@@ -2600,7 +2300,8 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
             child: _themeModes(),
           ),
-          if (appdata.settings[32] == "0" || appdata.settings[32] == "2")
+          if (appdata.appSettings.darkMode == 0 ||
+              appdata.appSettings.darkMode == 2)
             ListTile(
               leading: const Icon(Icons.remove_red_eye),
               title: Text("纯黑色模式".tl),
@@ -2620,12 +2321,14 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             title: Text("语言".tl),
             trailing: components.Select(
               initialValue: (() {
-                final idx = ["", "cn", "tw", "en"].indexOf(appdata.settings[50]);
+                final idx = ["", "cn", "tw", "en"]
+                    .indexOf(appdata.appSettings.languageCode);
                 return idx < 0 ? 0 : idx;
               })(),
               values: const ["System", "中文(简体)", "中文(繁體)", "English"],
               onChange: (value) {
-                appdata.settings[50] = ["", "cn", "tw", "en"][value];
+                appdata.appSettings.languageCode =
+                    ["", "cn", "tw", "en"][value];
                 appdata.updateSettings();
                 MyApp.updater?.call();
               },
@@ -2656,10 +2359,11 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
               ),
               trailing: components.Select(
                 initialValue:
-                    normalizeRefreshRateMode(appdata.settings[38]) ==
-                            DisplayRefreshMode.lock60
-                        ? 1
-                        : 0,
+                    normalizeRefreshRateMode(
+                            appdata.appSettings.refreshRateMode) ==
+                        DisplayRefreshMode.lock60
+                    ? 1
+                    : 0,
                 values: [
                   "自动高刷（默认）".tl,
                   "锁 60Hz 省电".tl,
@@ -2669,10 +2373,8 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
                       ? DisplayRefreshMode.lock60
                       : DisplayRefreshMode.auto;
                   setState(() {
-                    while (appdata.settings.length <= 38) {
-                      appdata.settings.add("");
-                    }
-                    appdata.settings[38] = serializeRefreshRateMode(nextMode);
+                    appdata.appSettings.refreshRateMode =
+                        serializeRefreshRateMode(nextMode);
                   });
                   appdata.updateSettings();
                   try {
@@ -2699,20 +2401,12 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
                 title: const Text("Fluent UI"),
                 subtitle: Text("实验性功能,注目前这ui比较多bug，而且对手机不太友好".tl),
                 trailing: AdaptiveSwitch(
-                  value: appdata.settings.length > 91
-                      ? appdata.settings[91] == "1"
-                      : false,
+                  value: appdata.appSettings.fluentUiEnabled,
                   onChanged: (b) {
                     setState(() {
-                      while (appdata.settings.length <= 91) {
-                        appdata.settings.add("0");
-                      }
-                      appdata.settings[91] = b ? "1" : "0";
+                      appdata.appSettings.fluentUiEnabled = b;
                       if (b) {
-                        while (appdata.settings.length <= 103) {
-                          appdata.settings.add("0");
-                        }
-                        appdata.settings[103] = "0";
+                        appdata.appSettings.liquidGlassEnabled = false;
                       }
                     });
                     appdata.updateSettings();
@@ -2726,34 +2420,14 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
                 subtitle: Text("实验性功能,可能存在性能或点击区域问题".tl),
                 trailing: AdaptiveSwitch(
                   value: (() {
-                    while (appdata.settings.length <= 103) {
-                      appdata.settings.add("0");
-                    }
-                    final fluentEnabled = appdata.settings.length > 91 &&
-                        appdata.settings[91] == "1";
-                    if (fluentEnabled && appdata.settings[103] == "1") {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (!mounted) return;
-                        setState(() {
-                          appdata.settings[103] = "0";
-                        });
-                        appdata.updateSettings();
-                        MyApp.updater?.call();
-                      });
-                      return false;
-                    }
-                    return appdata.settings[103] == "1";
+                    if (_scheduleDisableLiquidGlassIfConflict()) return false;
+                    return appdata.appSettings.liquidGlassEnabled;
                   })(),
                   onChanged: (b) {
                     setState(() {
-                      while (appdata.settings.length <= 103) {
-                        appdata.settings.add("0");
-                      }
-                      appdata.settings[103] = b ? "1" : "0";
-                      if (b &&
-                          appdata.settings.length > 91 &&
-                          appdata.settings[91] == "1") {
-                        appdata.settings[91] = "0";
+                      appdata.appSettings.liquidGlassEnabled = b;
+                      if (b && appdata.appSettings.fluentUiEnabled) {
+                        appdata.appSettings.fluentUiEnabled = false;
                       }
                     });
                     appdata.updateSettings();
@@ -2769,54 +2443,18 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
   Widget buildAppSettings(BuildContext context) {
     return Column(
       children: [
-        ListTile(
-          title: Text("数据".tl),
-          leading: const Icon(Icons.storage),
-        ),
-        ListTile(
-          title: Text("本地漫画的存储路径".tl),
-          subtitle: Text(DownloadManager().path ?? "", softWrap: false),
-          trailing: IconButton(
-            icon: const Icon(Icons.copy),
-            onPressed: () {
-              Clipboard.setData(
-                  ClipboardData(text: DownloadManager().path ?? ""));
-              context.showMessage(message: "路径已复制到剪贴板".tl);
-            },
-          ),
-        ),
+        _buildDataHeaderRow(),
+        _buildDownloadPathRow(),
 
         if (App.isDesktop || App.isAndroid)
-          ListTile(
-            // leading: const Icon(Icons.folder),
-            title: Text("设置下载目录".tl),
-            onTap: () => setDownloadFolder(),
-            trailing: TextButton(
-              onPressed: () => setDownloadFolder(),
-              child: Text('设置'.tl),
-            ),
+          _buildStorageActionRow(
+            title: "设置下载目录".tl,
+            actionTitle: "设置".tl,
+            onAction: setDownloadFolder,
           ),
         const DownloadThreadsSetting(),
-        ListTile(
-          title: Text("缓存大小".tl),
-          subtitle: Text(bytesToReadableString(CacheManager().currentSize)),
-        ),
-        _CallbackSetting(
-          title: "清除缓存".tl,
-          actionTitle: "清除".tl,
-          callback: () async {
-            var loadingDialog = showLoadingDialog(
-              context,
-              barrierDismissible: false,
-              allowCancel: false,
-            );
-            await CacheManager().clear();
-            loadingDialog.close();
-            if (!mounted || !context.mounted) return;
-            context.showMessage(message: "Cache cleared".tl);
-            setState(() {});
-          },
-        ),
+        _buildCacheSizeRow(),
+        _buildClearCacheRow(),
         if (App.isMobile || App.isDesktop)
           ListTile(
             leading: const Icon(Icons.folder_open),
@@ -2825,16 +2463,12 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
             onTap: () => context.to(() => const FileManagerPage()),
             trailing: const Icon(Icons.arrow_right),
           ),
-        ListTile(
-            title: Text("缓存限制".tl),
-            subtitle:
-                Text(bytesLengthToReadableSize(CacheManager().limitSize)),
-            onTap: setCacheLimit,
-            //trailing: const Icon(Icons.arrow_right),
-            trailing: TextButton(
-              onPressed: setCacheLimit,
-              child: Text('设置'.tl),
-            )),
+        _buildStorageActionRow(
+          title: "缓存限制".tl,
+          subtitle: Text(bytesLengthToReadableSize(CacheManager().limitSize)),
+          actionTitle: "设置".tl,
+          onAction: setCacheLimit,
+        ),
 
         // ListTile(
         //   leading: const Icon(Icons.sd_storage_outlined),
@@ -2842,43 +2476,26 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
         //   onTap: setCacheLimit,
         //   trailing: const Icon(Icons.arrow_right),
         // ),
-        ListTile(
-          //leading: const Icon(Icons.delete_forever),
-          title: Text("删除所有数据".tl),
-          // trailing: const Icon(Icons.arrow_right),
-          onTap: () => clearUserData(context),
-          trailing: TextButton(
-            onPressed: () => clearUserData(context),
-            child: Text('删除'.tl),
-          ),
+        _buildStorageActionRow(
+          title: "删除所有数据".tl,
+          actionTitle: "删除".tl,
+          onAction: _openClearUserData,
         ),
 
-        ListTile(
-          // leading: const Icon(Icons.sim_card_download),
-          title: Text("导出用户数据".tl),
-          onTap: () => exportDataSetting(context),
-          trailing: TextButton(
-            onPressed: () => exportDataSetting(context),
-            child: Text('导出'.tl),
-          ),
+        _buildStorageActionRow(
+          title: "导出用户数据".tl,
+          actionTitle: "导出".tl,
+          onAction: _openExportData,
         ),
-        ListTile(
-          // leading: const Icon(Icons.data_object),
-          title: Text("导入用户数据".tl),
-          onTap: () => importDataSetting(context),
-          trailing: TextButton(
-            onPressed: () => importDataSetting(context),
-            child: Text('导入'.tl),
-          ),
+        _buildStorageActionRow(
+          title: "导入用户数据".tl,
+          actionTitle: "导入".tl,
+          onAction: _openImportData,
         ),
-        ListTile(
-          // leading: const Icon(Icons.sync),
-          title: Text("数据同步".tl),
-          onTap: () => syncDataSettings(context),
-          trailing: TextButton(
-            onPressed: () => syncDataSettings(context),
-            child: Text('同步'.tl),
-          ),
+        _buildStorageActionRow(
+          title: "数据同步".tl,
+          actionTitle: "同步".tl,
+          onAction: _openSyncData,
         ),
         Padding(
             padding:
@@ -2900,10 +2517,10 @@ class _SettingsPageState extends State<SettingsPage> implements PopEntry {
         SwitchListTile(
           title: Text("需要身份验证".tl),
           subtitle: Text("如果系统中未设置任何认证方法请勿开启".tl),
-          value: appdata.settings[13] == "1",
+          value: appdata.appSettings.biometricAuthEnabled,
           onChanged: (b) {
             setState(() {
-              appdata.settings[13] = b ? "1" : "0";
+              appdata.appSettings.biometricAuthEnabled = b;
             });
             appdata.updateSettings();
           },

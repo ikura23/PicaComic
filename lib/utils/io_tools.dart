@@ -44,6 +44,43 @@ Future<double> getFolderSize(Directory path) async {
   return total;
 }
 
+Future<void> _saveWithMobileDialog(String sourceFilePath) async {
+  await FlutterFileDialog.saveFile(
+    params: SaveFileDialogParams(sourceFilePath: sourceFilePath),
+  );
+}
+
+Future<void> _deleteFileIfExists(String? path) async {
+  if (path == null) return;
+  final file = File(path);
+  if (await file.exists()) await file.delete();
+}
+
+/// 跨平台保存已有文件：OHOS/移动端走系统导出，桌面走另存为对话框。
+Future<void> _saveLocalFileToUser({
+  required String sourcePath,
+  required String fileName,
+  String? mimeType,
+  List<XTypeGroup>? acceptedTypeGroups,
+}) async {
+  if (PlatformUtils.isOhos) {
+    await FilePicker.platform.saveFile(
+      fileName: fileName,
+      type: FileType.any,
+      bytes: await File(sourcePath).readAsBytes(),
+    );
+  } else if (App.isMobile) {
+    await _saveWithMobileDialog(sourcePath);
+  } else {
+    final result = await getSaveLocation(
+      suggestedName: fileName,
+      acceptedTypeGroups: acceptedTypeGroups ?? const <XTypeGroup>[],
+    );
+    if (result == null) return;
+    await XFile(sourcePath, mimeType: mimeType).saveTo(result.path);
+  }
+}
+
 Future<bool> exportComic(String id, String name,
     [List<String>? epNames,
     String extension = 'zip',
@@ -66,32 +103,14 @@ Future<bool> exportComic(String id, String name,
 
     final fileNameWithExt = '$name.$extension';
     final localOutPath = '${data.path}$pathSep$fileNameWithExt';
-    if (PlatformUtils.isOhos) {
-      await FilePicker.platform.saveFile(
-        fileName: fileNameWithExt,
-        type: FileType.any,
-        bytes: await File(localOutPath).readAsBytes(),
-      );
-    } else if (App.isMobile) {
-      var params = SaveFileDialogParams(sourceFilePath: localOutPath);
-      await FlutterFileDialog.saveFile(params: params);
-    } else {
-      final FileSaveLocation? result =
-          await getSaveLocation(suggestedName: fileNameWithExt);
-
-      if (result != null) {
-        final String mimeType = extension == 'cbz'
-            ? 'application/vnd.comicbook+zip'
-            : 'application/zip';
-        final XFile textFile = XFile(localOutPath, mimeType: mimeType);
-        await textFile.saveTo(result.path);
-      }
-    }
-
-    var file = File(localOutPath);
-    if (file.existsSync()) {
-      file.delete();
-    }
+    await _saveLocalFileToUser(
+      sourcePath: localOutPath,
+      fileName: fileNameWithExt,
+      mimeType: extension == 'cbz'
+          ? 'application/vnd.comicbook+zip'
+          : 'application/zip',
+    );
+    await _deleteFileIfExists(localOutPath);
     return true;
   } catch (e) {
     return false;
@@ -125,31 +144,13 @@ Future<bool> exportComics(List<DownloadedItem> comics) async {
       ));
     }
     await Isolate.run(() => runningExportComics(exportDatas));
-    if (PlatformUtils.isOhos) {
-      await FilePicker.platform.saveFile(
-        fileName: 'comics.zip',
-        type: FileType.any,
-        bytes: await File('${downloadManager.path}/comics.zip').readAsBytes(),
-      );
-    } else if (App.isMobile) {
-      var params = SaveFileDialogParams(
-          sourceFilePath: '${downloadManager.path}/comics.zip');
-      await FlutterFileDialog.saveFile(params: params);
-    } else {
-      final FileSaveLocation? result =
-          await getSaveLocation(suggestedName: 'comics.zip');
-
-      if (result != null) {
-        const String mimeType = 'application/zip';
-        final XFile textFile =
-            XFile('${downloadManager.path}/comics.zip', mimeType: mimeType);
-        await textFile.saveTo(result.path);
-      }
-    }
-    var file = File('${downloadManager.path}/comics.zip');
-    if (file.existsSync()) {
-      file.delete();
-    }
+    final localOutPath = '${downloadManager.path}/comics.zip';
+    await _saveLocalFileToUser(
+      sourcePath: localOutPath,
+      fileName: 'comics.zip',
+      mimeType: 'application/zip',
+    );
+    await _deleteFileIfExists(localOutPath);
     return true;
   } catch (e) {
     return false;
@@ -158,32 +159,15 @@ Future<bool> exportComics(List<DownloadedItem> comics) async {
 
 Future<bool> exportPdf(String pdfPath) async {
   try {
-    if (PlatformUtils.isOhos) {
-      await FilePicker.platform.saveFile(
-        fileName: File(pdfPath).name,
-        type: FileType.any,
-        bytes: await File(pdfPath).readAsBytes(),
-      );
-    } else if (App.isMobile) {
-      var params = SaveFileDialogParams(sourceFilePath: pdfPath);
-      await FlutterFileDialog.saveFile(params: params);
-    } else {
-      final FileSaveLocation? result = await getSaveLocation(
-        suggestedName: File(pdfPath).name,
-        acceptedTypeGroups: [
-          const XTypeGroup(label: 'pdf', extensions: ['pdf']),
-        ],
-      );
-
-      if (result != null) {
-        const String mimeType = 'application/pdf';
-        final XFile textFile = XFile(pdfPath, mimeType: mimeType);
-        await textFile.saveTo(result.path);
-      }
-    }
-    if (File(pdfPath).existsSync()) {
-      File(pdfPath).delete();
-    }
+    await _saveLocalFileToUser(
+      sourcePath: pdfPath,
+      fileName: File(pdfPath).name,
+      mimeType: 'application/pdf',
+      acceptedTypeGroups: const [
+        XTypeGroup(label: 'pdf', extensions: ['pdf']),
+      ],
+    );
+    await _deleteFileIfExists(pdfPath);
     return true;
   } catch (e) {
     return false;
@@ -255,7 +239,7 @@ Future<bool> _exportComics(List<ExportComicData> datas,
     final name = single ? '${first.name}.${first.extension}' : 'comics.zip';
     stage = await Directory(first.path).createTemp('.comic-export-');
     final output = File(p.join(stage.path, 'archive.zip'));
-    final zip = createZipWriter(output.path);
+    final zip = createPortableZipWriter(output.path);
     try {
       if (single && first.comicInfoXml?.isNotEmpty == true) {
         final xml = File(p.join(stage.path, 'ComicInfo.xml'));
@@ -700,8 +684,7 @@ Future<bool> runExportData(bool includeDownload) async {
       await File(outPath).copy(targetFile.path);
       await File(outPath).delete();
     } else if (App.isMobile) {
-      var params = SaveFileDialogParams(sourceFilePath: outPath);
-      await FlutterFileDialog.saveFile(params: params);
+      await _saveWithMobileDialog(outPath);
       File(outPath).delete();
     }
 
@@ -713,30 +696,55 @@ Future<bool> runExportData(bool includeDownload) async {
   return true;
 }
 
+Future<FilePickerResult?> _pickAnyFileWithData() {
+  return FilePicker.platform.pickFiles(
+    type: FileType.any,
+    allowMultiple: false,
+    withData: true,
+  );
+}
+
+String _persistPickedBytes(Uint8List bytes, String supportPath) {
+  final temp = File('$supportPath${pathSep}picked_'
+      '${DateTime.now().millisecondsSinceEpoch}.picadata');
+  temp.writeAsBytesSync(bytes);
+  return temp.path;
+}
+
+String? _pickedPathOrPersistedBytes(
+    FilePickerResult? result, String supportPath) {
+  if (result == null || result.files.isEmpty) return null;
+  final picked = result.files.first;
+  final pickedPath = picked.path;
+  if (pickedPath != null && pickedPath.isNotEmpty) return pickedPath;
+  final bytes = picked.bytes;
+  if (bytes != null && bytes.isNotEmpty) {
+    return _persistPickedBytes(bytes, supportPath);
+  }
+  return null;
+}
+
+String? _readPickedText(FilePickerResult? result) {
+  if (result == null || result.files.isEmpty) return null;
+  final picked = result.files.first;
+  final pickedPath = picked.path;
+  if (pickedPath != null && pickedPath.isNotEmpty) {
+    return File(pickedPath).readAsStringSync();
+  }
+  final bytes = picked.bytes;
+  if (bytes != null && bytes.isNotEmpty) {
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+  return null;
+}
+
 /// 跨平台选择备份文件（Android/iOS 避免自定义后缀 MIME 过滤导致 .picadata 变灰选不中）。
 Future<String?> pickBackupFilePath() async {
   final supportPath = (await getApplicationSupportDirectory()).path;
   if (PlatformUtils.isOhos) {
     try {
-      final result = await FilePicker.platform.pickFiles(
-        type: FileType.any,
-        allowMultiple: false,
-        withData: true,
-      );
-      if (result != null && result.files.isNotEmpty) {
-        final picked = result.files.first;
-        var pickedPath = picked.path;
-        if ((pickedPath == null || pickedPath.isEmpty) &&
-            picked.bytes != null &&
-            picked.bytes!.isNotEmpty) {
-          final temp = File(
-            '$supportPath${pathSep}picked_${DateTime.now().millisecondsSinceEpoch}.picadata',
-          );
-          temp.writeAsBytesSync(picked.bytes!);
-          pickedPath = temp.path;
-        }
-        return pickedPath;
-      }
+      return _pickedPathOrPersistedBytes(
+          await _pickAnyFileWithData(), supportPath);
     } catch (e, s) {
       LogManager.addLog(
           LogLevel.error, "pickBackupFilePath", "OHOS picker failed: $e\n$s");
@@ -758,24 +766,8 @@ Future<String?> pickBackupFilePath() async {
     }
     // 兜底使用无后缀限制的 FilePicker，避免任何机型因为 .picadata MIME 未注册而变灰
     try {
-      final result = await FilePicker.platform.pickFiles(
-        type: FileType.any,
-        allowMultiple: false,
-        withData: true,
-      );
-      if (result != null && result.files.isNotEmpty) {
-        final picked = result.files.first;
-        if (picked.path != null && picked.path!.isNotEmpty) {
-          return picked.path;
-        }
-        if (picked.bytes != null && picked.bytes!.isNotEmpty) {
-          final temp = File(
-            '$supportPath${pathSep}picked_${DateTime.now().millisecondsSinceEpoch}.picadata',
-          );
-          temp.writeAsBytesSync(picked.bytes!);
-          return temp.path;
-        }
-      }
+      return _pickedPathOrPersistedBytes(
+          await _pickAnyFileWithData(), supportPath);
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "pickBackupFilePath",
           "Fallback FilePicker failed: $e\n$s");
@@ -1040,7 +1032,10 @@ Future<MigrationImportResult> _importBackupFile(
     }
 
     await ComicSource.reload(resetBuiltInData: true);
-    SingleInstanceCookieJar.instance?.init();
+    final cookieJar = SingleInstanceCookieJar.instance;
+    if (cookieJar != null) {
+      await cookieJar.init();
+    }
     await DownloadManager().init();
     await LocalFavoritesManager().readData();
     LocalFavoritesManager().updateUI();
@@ -1079,34 +1074,59 @@ Future<MigrationImportResult> _importBackupFile(
   } catch (e, s) {
     appdata.settings[46] = currentVersion.toString();
     Log.error("importData", "$e\n$s");
-    manager.dispose();
-    try {
-      await downloadImport.rollback();
-    } catch (error, stack) {
+    final recoveryTasks = <RecoveryTask>[
+      RecoveryTask('manager.dispose', () {
+        manager.dispose();
+      }),
+      RecoveryTask('downloadRollback', () => downloadImport.rollback()),
+      RecoveryTask(
+        'settingsFlush',
+        () => appdata.flushPendingSettingsWrite(),
+      ),
+      if (snapshot != null) ...[
+        RecoveryTask('snapshotRestore', () => snapshot!.restore()),
+        if (appdataRollback != null)
+          RecoveryTask(
+            'appdataRollback',
+            () => appdataRollback!.restore(appdata),
+          ),
+        RecoveryTask('appdataRead', () => appdata.readData()),
+        RecoveryTask(
+          'historyCache',
+          () => HistoryManager().updateCache(),
+        ),
+      ],
+      RecoveryTask(
+        'comicSourceReload',
+        () => ComicSource.reload(resetBuiltInData: true),
+      ),
+      RecoveryTask(
+        'cookieJarInit',
+        () async {
+          final cookieJar = SingleInstanceCookieJar.instance;
+          if (cookieJar != null) {
+            await cookieJar.init();
+          }
+        },
+      ),
+      RecoveryTask('downloadManagerInit', () => DownloadManager().init()),
+    ];
+    final recoverySucceeded = await runRecoveryTasksIsolated(
+      recoveryTasks,
+      onError: (step, error, stack) {
+        Log.error('importData.$step', '$error\n$stack');
+      },
+    );
+    if (!recoverySucceeded) {
       rollbackFailed = true;
-      Log.error('importData.downloadRollback', '$error\n$stack');
     }
-    try {
-      await appdata.flushPendingSettingsWrite();
-      if (snapshot != null) {
-        snapshot.restore();
-        if (appdataRollback != null) {
-          await appdataRollback.restore(appdata);
-        }
-        await appdata.readData();
-        await HistoryManager().updateCache();
-      }
-    } catch (restoreErr, restoreStack) {
-      rollbackFailed = true;
-      Log.error("importData.rollback", "$restoreErr\n$restoreStack");
-    }
-    await ComicSource.reload(resetBuiltInData: true);
-    SingleInstanceCookieJar.instance?.init();
-    await DownloadManager().init();
     return MigrationImportResult(
       success: false,
       errorMessage: rollbackFailed
-          ? '导入失败，自动还原未完成。请保留回滚快照并暂停同步。'
+          ? buildRollbackFailureMessage(
+              snapshotPath: snapshot?.retainedPath,
+              downloadRecoveryPath: downloadImport.recoveryPath,
+            )
           : '导入失败，请检查备份文件与剩余空间。',
       inspection: inspection,
       quarantinedFiles: quarantinedFiles,
@@ -1114,9 +1134,11 @@ Future<MigrationImportResult> _importBackupFile(
   } finally {
     if (!rollbackFailed) {
       snapshot?.dispose();
+    }
+    if (downloadImport.recoveryPath == null) {
       try {
         await downloadImport.dispose();
-      } on FileSystemException catch (error) {
+      } catch (error) {
         Log.warning('importData', '旧下载临时文件清理失败：$error');
       }
     }
@@ -1182,55 +1204,36 @@ void saveLog(String log) async {
   var path = (await getTemporaryDirectory()).path;
   var file = File("$path${pathSep}logs.txt");
   file.writeAsStringSync(log);
-  if (PlatformUtils.isOhos) {
-    await FilePicker.platform.saveFile(
-      fileName: "logs.txt",
-      type: FileType.any,
-      bytes: await file.readAsBytes(),
-    );
-  } else if (App.isMobile) {
-    var params =
-        SaveFileDialogParams(sourceFilePath: "$path${pathSep}logs.txt");
-    await FlutterFileDialog.saveFile(params: params);
-  } else {
-    final String? directoryPath = await getDirectoryPath();
-    if (directoryPath != null) {
-      await file.copy("$directoryPath${pathSep}logs.txt");
-    }
+  if (PlatformUtils.isOhos || App.isMobile) {
+    await _saveLocalFileToUser(sourcePath: file.path, fileName: 'logs.txt');
+    return;
+  }
+  final String? directoryPath = await getDirectoryPath();
+  if (directoryPath != null) {
+    await file.copy("$directoryPath$pathSep${file.name}");
   }
 }
 
 Future<void> exportStringDataAsFile(String data, String fileName) async {
   if (PlatformUtils.isOhos) {
-    final Uint8List fileData =
-        Uint8List.fromList(const Utf8Encoder().convert(data));
     await FilePicker.platform.saveFile(
       fileName: fileName,
       type: FileType.any,
-      bytes: fileData,
+      bytes: Uint8List.fromList(utf8.encode(data)),
     );
   } else if (App.isMobile) {
     var cachePath = (await getApplicationCacheDirectory()).path;
     var file = File("$cachePath$pathSep$fileName");
-    if (!file.existsSync()) {
-      file.createSync();
-    }
     file.writeAsStringSync(data);
-    var params = SaveFileDialogParams(sourceFilePath: file.path);
-    await FlutterFileDialog.saveFile(params: params);
+    await _saveWithMobileDialog(file.path);
   } else {
-    final FileSaveLocation? result =
-        await getSaveLocation(suggestedName: fileName);
-    if (result == null) {
-      return;
-    }
-
-    final Uint8List fileData =
-        Uint8List.fromList(const Utf8Encoder().convert(data));
-    const String mimeType = 'text/plain';
-    final XFile textFile =
-        XFile.fromData(fileData, mimeType: mimeType, name: fileName);
-    await textFile.saveTo(result.path);
+    final result = await getSaveLocation(suggestedName: fileName);
+    if (result == null) return;
+    await XFile.fromData(
+      Uint8List.fromList(utf8.encode(data)),
+      mimeType: 'text/plain',
+      name: fileName,
+    ).saveTo(result.path);
   }
 }
 
@@ -1243,18 +1246,7 @@ Future<String?> getDataFromUserSelectedFile(List<String> extensions) async {
         allowMultiple: false,
         withData: true,
       );
-      if (result == null || result.files.isEmpty) {
-        return null;
-      }
-      final picked = result.files.first;
-      final path = picked.path;
-      if (path != null && path.isNotEmpty) {
-        return File(path).readAsStringSync();
-      }
-      final bytes = picked.bytes;
-      if (bytes != null && bytes.isNotEmpty) {
-        return utf8.decode(bytes, allowMalformed: true);
-      }
+      return _readPickedText(result);
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "getDataFromUserSelectedFile",
           "OHOS file picker failed: $e\n$s");

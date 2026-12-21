@@ -7,6 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/foundation/animated_image_accelerator.dart';
 import 'package:pica_comic/foundation/native_animated_texture.dart';
 
+import 'support/slim_fixtures_native_texture.dart';
+
 // 与现有动图解码测试一致的 4x4 微型 GIF / Animated WebP。
 const _miniFixtures = {
   'GIF':
@@ -75,16 +77,6 @@ class _CountingCodec implements ui.Codec {
     disposeCalls++;
     _inner.dispose();
   }
-}
-
-Map<String, dynamic> _texturePayload(int textureId) {
-  return <String, dynamic>{
-    'textureId': textureId,
-    'width': 100,
-    'height': 200,
-    'decodeWidth': 200,
-    'decodeHeight': 400,
-  };
 }
 
 void main() {
@@ -533,7 +525,7 @@ void main() {
           switch (call.method) {
             case 'create':
               createCount++;
-              return _texturePayload(nextId++);
+              return textureResult(textureId: nextId++);
             case 'update':
               updates.add((call.arguments as Map).cast<String, dynamic>());
               return null;
@@ -594,7 +586,7 @@ void main() {
               createCount++;
               final id = nextId++;
               open.add(id);
-              return _texturePayload(id);
+              return textureResult(textureId: id);
             case 'update':
               updateCount++;
               return null;

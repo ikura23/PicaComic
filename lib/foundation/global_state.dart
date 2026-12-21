@@ -1,4 +1,5 @@
 import 'package:flutter/widgets.dart';
+import 'package:pica_comic/foundation/pair.dart';
 
 abstract class GlobalState {
   static final _state = <Pair<Object?, State>>[];
@@ -29,13 +30,6 @@ abstract class GlobalState {
     _state.removeWhere(
         (pair) => (key == null || pair.left == key) && pair.right == state);
   }
-}
-
-class Pair<K, V> {
-  K left;
-  V right;
-
-  Pair(this.left, this.right);
 }
 
 abstract class AutomaticGlobalState<T extends StatefulWidget> extends State<T> {

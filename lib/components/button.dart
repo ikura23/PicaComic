@@ -152,9 +152,15 @@ class _ButtonState extends State<Button> {
   bool isLoading = false;
 
   @override
+  void initState() {
+    super.initState();
+    isLoading = widget.isLoading;
+  }
+
+  @override
   void didUpdateWidget(covariant Button oldWidget) {
     if (oldWidget.isLoading != widget.isLoading) {
-      setState(() => isLoading = widget.isLoading);
+      isLoading = widget.isLoading;
     }
     super.didUpdateWidget(oldWidget);
   }

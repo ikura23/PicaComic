@@ -92,12 +92,9 @@ class JmDownloadingItem extends DownloadingItem {
   JmDownloadingItem(this.comic, this._downloadEps, super.whenFinish,
       super.whenError, super.updateInfo, super.id,
       {super.type = DownloadType.jm,
-      JmChapterLoader? chapterLoader,
-      JmImageStreamLoader? imageLoader,
-      JmCoverBytesLoader? coverLoader})
-      : _chapterLoader = chapterLoader,
-        _imageLoader = imageLoader,
-        _coverLoader = coverLoader;
+      this._chapterLoader,
+      this._imageLoader,
+      this._coverLoader});
 
   JmComicInfo comic;
 
@@ -431,14 +428,11 @@ class JmDownloadingItem extends DownloadingItem {
       DownloadProgressCallback whenError,
       DownloadProgressCallbackAsync updateInfo,
       String id,
-      {JmChapterLoader? chapterLoader,
-      JmImageStreamLoader? imageLoader,
-      JmCoverBytesLoader? coverLoader})
+      {this._chapterLoader,
+      this._imageLoader,
+      this._coverLoader})
       : comic = JmComicInfo.fromMap(map["comic"]),
         _downloadEps = const [],
-        _chapterLoader = chapterLoader,
-        _imageLoader = imageLoader,
-        _coverLoader = coverLoader,
         super.fromMap(map, whenFinish, whenError, updateInfo) {
     if (comic.series.isEmpty) {
       comic.series[1] = this.id.replaceFirst(RegExp(r'^jm'), '');

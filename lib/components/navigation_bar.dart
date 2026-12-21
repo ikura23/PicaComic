@@ -208,11 +208,17 @@ class NaviPaneState extends State<NaviPane>
   }
 
   void updatePage(int index) {
-    for (var listener in _naviItemTapListeners) {
+    if (!mounted || index < 0 || index >= widget.paneItems.length) return;
+    final hasInternalRoutes = widget.observer.routes.length > 1;
+    if (index == _currentPage && !hasInternalRoutes) {
+      return;
+    }
+    for (var listener
+        in List<NaviItemTapListener>.of(_naviItemTapListeners)) {
       listener(index);
     }
-    if (widget.observer.routes.length > 1) {
-      widget.navigatorKey.currentState!.popUntil((route) => route.isFirst);
+    if (hasInternalRoutes) {
+      widget.navigatorKey.currentState?.popUntil((route) => route.isFirst);
     }
     setState(() {
       currentPage = index;
@@ -239,7 +245,18 @@ class NaviPaneState extends State<NaviPane>
     _statusBarTapObserver.dispose();
     controller.dispose();
     widget.observer.removeListener(onNavigatorStateChange);
+    mainViewUpdateHandler = null;
+    _naviItemTapListeners.clear();
     super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant NaviPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.observer != widget.observer) {
+      oldWidget.observer.removeListener(onNavigatorStateChange);
+      widget.observer.addListener(onNavigatorStateChange);
+    }
   }
 
   bool _hasResolvedLayoutTarget = false;
@@ -530,11 +547,15 @@ class NaviPaneState extends State<NaviPane>
       width: double.infinity,
       child: Row(
         children: [
-          Text(
-            widget.paneItems[currentPage].label,
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+          Expanded(
+            child: Text(
+              widget.paneItems[currentPage].label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            ),
           ),
-          const Spacer(),
+          const SizedBox(width: 8),
           for (var action in widget.paneActions)
             Padding(
               padding: const EdgeInsets.only(left: 8),
@@ -768,12 +789,19 @@ class _SideNaviWidgetState extends State<_SideNaviWidget> {
     );
     final label = Text(
       widget.entry.label,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      softWrap: false,
       style: activeColor == null ? null : TextStyle(color: activeColor),
     );
 
     Widget child = widget.showTitle
         ? Row(
-            children: [icon, const SizedBox(width: 12), label],
+            children: [
+              icon,
+              const SizedBox(width: 12),
+              Expanded(child: label),
+            ],
           )
         : Align(alignment: Alignment.centerLeft, child: icon);
 
@@ -860,7 +888,18 @@ class _PaneActionWidget extends StatelessWidget {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final child = showTitle
         ? Row(
-            children: [icon, const SizedBox(width: 12), Text(entry.label)],
+            children: [
+              icon,
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  entry.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  softWrap: false,
+                ),
+              ),
+            ],
           )
         : Align(alignment: Alignment.centerLeft, child: icon);
 
@@ -1101,10 +1140,9 @@ class _NaviPopScope extends StatelessWidget {
     if (popGesture) {
       res = GestureDetector(
         onPanStart: (details) {
-          if (details.globalPosition.dx < 64) {
-            panStartAtEdge = true;
-          }
+          panStartAtEdge = details.globalPosition.dx < 64;
         },
+        onPanCancel: () => panStartAtEdge = false,
         onPanEnd: (details) {
           if (details.velocity.pixelsPerSecond.dx < 0 ||
               details.velocity.pixelsPerSecond.dx > 0) {
@@ -1132,13 +1170,35 @@ class _NaviMainView extends StatefulWidget {
 
 class _NaviMainViewState extends State<_NaviMainView> {
   NaviPaneState get state => widget.state;
+  late final VoidCallback _handleMainViewUpdate;
 
   @override
   void initState() {
-    state.mainViewUpdateHandler = () {
-      setState(() {});
-    };
     super.initState();
+    _handleMainViewUpdate = () {
+      if (mounted) setState(() {});
+    };
+    state.mainViewUpdateHandler = _handleMainViewUpdate;
+  }
+
+  @override
+  void didUpdateWidget(covariant _NaviMainView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.state, widget.state)) {
+      if (identical(
+          oldWidget.state.mainViewUpdateHandler, _handleMainViewUpdate)) {
+        oldWidget.state.mainViewUpdateHandler = null;
+      }
+      widget.state.mainViewUpdateHandler = _handleMainViewUpdate;
+    }
+  }
+
+  @override
+  void dispose() {
+    if (identical(state.mainViewUpdateHandler, _handleMainViewUpdate)) {
+      state.mainViewUpdateHandler = null;
+    }
+    super.dispose();
   }
 
   @override
@@ -1177,6 +1237,8 @@ class _NaviMainViewState extends State<_NaviMainView> {
                             ),
                     title: Text(
                       state.widget.paneItems[state.currentPage].label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.bold,

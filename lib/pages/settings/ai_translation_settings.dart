@@ -1,5 +1,30 @@
 part of 'settings_page.dart';
 
+/// Resolves the active LLM provider subtitle shared by reader and global
+/// translation settings. Localized copy and count placeholders stay supplied
+/// by each page so both keep their existing wording.
+String activeLlmProviderSubtitle({
+  required LlmProvider? active,
+  required int providerCount,
+  required String notConfiguredLabel,
+  required String publicFreeLabel,
+  required String unnamedLabel,
+  required String Function(int count) countSuffix,
+}) {
+  if (active == null) return notConfiguredLabel;
+  var label = active.name.isNotEmpty
+      ? active.name
+      : active.isPublicFree
+          ? publicFreeLabel
+          : active.url.isNotEmpty
+              ? active.url
+              : unnamedLabel;
+  if (providerCount > 1) {
+    label += countSuffix(providerCount);
+  }
+  return label;
+}
+
 class AiTranslationSettingsPage extends StatefulWidget {
   const AiTranslationSettingsPage({
     super.key,
@@ -66,21 +91,15 @@ class _AiTranslationSettingsPageState extends State<AiTranslationSettingsPage> {
       TranslationSources.custom.length + TranslationTargets.custom.length;
 
   String _activeProviderSubtitle() {
-    var active = LlmProviderStore.active;
-    if (active == null) return '未配置'.tl;
-    var label = active.name.isNotEmpty
-        ? active.name
-        : active.isPublicFree
-            ? '谷歌翻译（免 Key）'.tl
-            : active.url.isNotEmpty
-                ? active.url
-                : '未命名服务商'.tl;
-    var count = LlmProviderStore.providers.length;
-    if (count > 1) {
-      label +=
-          ' (${'共 @count 个'.tlParams({'count': count.toString()})})';
-    }
-    return label;
+    return activeLlmProviderSubtitle(
+      active: LlmProviderStore.active,
+      providerCount: LlmProviderStore.providers.length,
+      notConfiguredLabel: '未配置'.tl,
+      publicFreeLabel: '谷歌翻译（免 Key）'.tl,
+      unnamedLabel: '未命名服务商'.tl,
+      countSuffix: (count) =>
+          ' (${'共 @count 个'.tlParams({'count': count.toString()})})',
+    );
   }
 
   void _showTranslationHelp() => _showTranslationUsageGuide(context);

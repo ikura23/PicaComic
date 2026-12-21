@@ -159,10 +159,7 @@ flutter:
   # An image asset can refer to one or more resolution-specific "variants", see
   # https://flutter.dev/assets-and-images/#resolution-aware
   assets:
-    - images/app_icon.png
-    - images/avatar.png
     - images/avatar_small.png
-    - images/github.png
     - images/app_icon_no_bg.png
     - assets/tags.json
     - assets/translation.json

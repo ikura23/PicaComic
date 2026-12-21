@@ -8,8 +8,6 @@ import 'package:pica_comic/utils/translations.dart';
 import 'package:pica_comic/network/download_model.dart';
 import 'package:pica_comic/components/components.dart';
 
-const _allowLiquidGlassUi = false;
-
 class DownloadingPage extends StatefulWidget {
   const DownloadingPage({Key? key}) : super(key: key);
 
@@ -120,51 +118,24 @@ class _DownloadingPageState extends State<DownloadingPage> {
                 Text(displayText),
                 const Spacer(),
                 if (downloadManager.downloading.isNotEmpty)
-                  (_allowLiquidGlassUi
-                      ? GlassSurface(
-                          borderRadius: 16,
-                          onTap: () {
-                            downloadManager.isDownloading
-                                ? downloadManager.pause()
-                                : downloadManager.start();
-                            setState(() {});
-                          },
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 8),
-                          child: Text(
-                            downloadManager.isDownloading
-                                ? "暂停".tl
-                                : (downloadManager.error ? "重试".tl : "继续".tl),
-                          ),
-                        )
-                      : TextButton(
-                          onPressed: () {
-                            downloadManager.isDownloading
-                                ? downloadManager.pause()
-                                : downloadManager.start();
-                            setState(() {});
-                          },
-                          child: downloadManager.isDownloading
-                              ? Text("暂停".tl)
-                              : (downloadManager.error
-                                  ? Text("重试".tl)
-                                  : Text("继续".tl)),
-                        )),
+                  TextButton(
+                    onPressed: () {
+                      downloadManager.isDownloading
+                          ? downloadManager.pause()
+                          : downloadManager.start();
+                      setState(() {});
+                    },
+                    child: downloadManager.isDownloading
+                        ? Text("暂停".tl)
+                        : (downloadManager.error
+                            ? Text("重试".tl)
+                            : Text("继续".tl)),
+                  ),
                 const SizedBox(
                   width: 16,
                 ),
               ],
             );
-            if (_allowLiquidGlassUi) {
-              return Padding(
-                padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-                child: GlassSurface(
-                  borderRadius: 18,
-                  height: 56,
-                  child: headerChild,
-                ),
-              );
-            }
             return Container(
                 decoration: BoxDecoration(
                   border: Border(
@@ -306,33 +277,18 @@ class _DownloadingTileState extends State<_DownloadingTile> {
               child: Column(
                 children: [
                   const Spacer(),
-                  _allowLiquidGlassUi
-                      ? GlassIconActionButton(
-                          icon: Icons.close,
-                          tooltip: "取消".tl,
-                          onTap: widget.cancel,
-                        )
-                      : IconButton(
-                          icon: const Icon(Icons.close),
-                          onPressed: widget.cancel,
-                        ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: widget.cancel,
+                  ),
                   const Spacer(),
-                  _allowLiquidGlassUi
-                      ? GlassIconActionButton(
-                          icon: Icons.vertical_align_top,
-                          tooltip: "置顶".tl,
-                          onTap: () {
-                            DownloadManager().moveToFirst(comic);
-                            widget.onComicPositionChange();
-                          },
-                        )
-                      : IconButton(
-                          icon: const Icon(Icons.vertical_align_top),
-                          onPressed: () {
-                            DownloadManager().moveToFirst(comic);
-                            widget.onComicPositionChange();
-                          },
-                        ),
+                  IconButton(
+                    icon: const Icon(Icons.vertical_align_top),
+                    onPressed: () {
+                      DownloadManager().moveToFirst(comic);
+                      widget.onComicPositionChange();
+                    },
+                  ),
                   const Spacer(),
                 ],
               ),
@@ -341,13 +297,6 @@ class _DownloadingTileState extends State<_DownloadingTile> {
         ),
       ),
     );
-    if (_allowLiquidGlassUi) {
-      return GlassSurface(
-        margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        borderRadius: 20,
-        child: tileContent,
-      );
-    }
     return tileContent;
   }
 

@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive_io.dart' as archive;
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
+
+const _sqliteSidecarSuffixes = ['-wal', '-shm', '-journal'];
 
 /// 备份文件体检摘要，用于在正式导入前向用户展示清晰的数据清单与兼容提示。
 class BackupInspection {
@@ -106,6 +109,15 @@ class MigrationRollbackSnapshot {
   final Directory snapshotDir;
   final Directory dataDir;
 
+  /// 实际仍保留在磁盘上的快照目录；快照缺失或已清理时返回 null。
+  String? get retainedPath {
+    try {
+      return snapshotDir.existsSync() ? snapshotDir.path : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   static const _trackedFiles = [
     'local_favorite.db',
     'local_favorite_temp.db',
@@ -144,7 +156,7 @@ class MigrationRollbackSnapshot {
         if (src.existsSync()) {
           src.copySync(p.join(snapshotDir.path, fileName));
         }
-        for (final suffix in const ['-wal', '-shm', '-journal']) {
+        for (final suffix in _sqliteSidecarSuffixes) {
           final sidecar = File(p.join(dataPath, '$fileName$suffix'));
           if (sidecar.existsSync()) {
             sidecar.copySync(p.join(snapshotDir.path, '$fileName$suffix'));
@@ -182,35 +194,53 @@ class MigrationRollbackSnapshot {
       throw StateError('回滚快照缺失');
     }
 
+    Object? firstError;
+    StackTrace? firstStack;
+    void attempt(void Function() action) {
+      try {
+        action();
+      } catch (error, stack) {
+        firstError ??= error;
+        firstStack ??= stack;
+      }
+    }
+
     for (final fileName in _trackedFiles) {
-      final targetPath = p.join(dataDir.path, fileName);
-      cleanupSqliteSidecars(targetPath);
-      final snapFile = File(p.join(snapshotDir.path, fileName));
-      if (snapFile.existsSync()) {
-        snapFile.copySync(targetPath);
-      } else if (File(targetPath).existsSync()) {
-        File(targetPath).deleteSync();
-      }
-      for (final suffix in const ['-wal', '-shm', '-journal']) {
-        final snapSidecar = File(p.join(snapshotDir.path, '$fileName$suffix'));
-        if (snapSidecar.existsSync()) {
-          snapSidecar.copySync('$targetPath$suffix');
+      attempt(() {
+        final targetPath = p.join(dataDir.path, fileName);
+        cleanupSqliteSidecars(targetPath);
+        final snapFile = File(p.join(snapshotDir.path, fileName));
+        if (snapFile.existsSync()) {
+          snapFile.copySync(targetPath);
+        } else if (File(targetPath).existsSync()) {
+          File(targetPath).deleteSync();
         }
-      }
+        for (final suffix in _sqliteSidecarSuffixes) {
+          final snapSidecar = File(p.join(snapshotDir.path, '$fileName$suffix'));
+          if (snapSidecar.existsSync()) {
+            snapSidecar.copySync('$targetPath$suffix');
+          }
+        }
+      });
     }
 
     for (final dirName in _trackedDirs) {
-      final snapDir = Directory(p.join(snapshotDir.path, dirName));
-      final targetDir = Directory(p.join(dataDir.path, dirName));
-      if (targetDir.existsSync()) {
-        targetDir.deleteSync(recursive: true);
-      }
-      if (snapDir.existsSync()) {
-        targetDir.createSync(recursive: true);
-        _copyDirectorySync(snapDir, targetDir);
-      }
+      attempt(() {
+        final snapDir = Directory(p.join(snapshotDir.path, dirName));
+        final targetDir = Directory(p.join(dataDir.path, dirName));
+        if (targetDir.existsSync()) {
+          targetDir.deleteSync(recursive: true);
+        }
+        if (snapDir.existsSync()) {
+          targetDir.createSync(recursive: true);
+          _copyDirectorySync(snapDir, targetDir);
+        }
+      });
     }
 
+    if (firstError != null) {
+      Error.throwWithStackTrace(firstError!, firstStack!);
+    }
   }
 
   /// 清理本次快照。
@@ -226,7 +256,7 @@ class MigrationRollbackSnapshot {
 /// 清理指定 SQLite 数据库旁边的 `-wal`、`-shm` 与 `-journal` 副文件，
 /// 避免替换 `.db` 后旧 WAL 或热回滚日志作用于新库导致损坏。
 void cleanupSqliteSidecars(String dbPath) {
-  for (final suffix in const ['-wal', '-shm', '-journal']) {
+  for (final suffix in _sqliteSidecarSuffixes) {
     final sidecar = File('$dbPath$suffix');
     if (sidecar.existsSync()) {
       try {
@@ -262,6 +292,24 @@ class DownloadImport {
   Directory? _saved;
   final _changes = <(File, File?)>[];
   final _created = <Directory>[];
+
+  /// 回滚未完成且旧下载暂存目录仍存在时返回其真实路径，否则返回 null。
+  String? get recoveryPath {
+    final saved = _saved;
+    if (saved == null) return null;
+    try {
+      if (!saved.existsSync()) return null;
+      // 只有旧文件仍实际留在暂存目录时才提示恢复路径，空目录不算恢复材料。
+      for (final (_, oldFile) in _changes) {
+        if (oldFile != null && oldFile.existsSync()) {
+          return saved.path;
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<void> apply(Directory extracted) async {
     if (!await extracted.exists()) return;
@@ -309,13 +357,13 @@ class DownloadImport {
         await _merge(entry, next);
       } else if (entry is File) {
         if (name == 'download.db' && output.path == library.path) {
-          for (final suffix in ['-wal', '-shm', '-journal']) {
+          for (final suffix in _sqliteSidecarSuffixes) {
             await _setAside(File('$path$suffix'));
           }
         }
-        if (name == 'download.db-wal' ||
-            name == 'download.db-shm' ||
-            name == 'download.db-journal') {
+        if (_sqliteSidecarSuffixes.any(
+          (suffix) => name == 'download.db$suffix',
+        )) {
           continue;
         }
         await _setAside(File(path));
@@ -328,6 +376,25 @@ class DownloadImport {
     }
   }
 
+  Future<void> _restoreSaved(File target, File saved) async {
+    try {
+      await saved.rename(target.path);
+    } on FileSystemException {
+      // On Windows a rename over an existing replacement file can fail;
+      // remove the imported file only then and keep the saved copy until
+      // the original is safely restored.
+      if (await target.exists()) {
+        await target.delete();
+      }
+      try {
+        await saved.rename(target.path);
+      } on FileSystemException {
+        await saved.copy(target.path);
+        await saved.delete();
+      }
+    }
+  }
+
   Future<void> rollback() async {
     Object? failed;
     for (final (target, saved) in _changes.reversed) {
@@ -336,22 +403,7 @@ class DownloadImport {
           if (!await saved.exists()) {
             throw FileSystemException('旧文件暂存缺失', saved.path);
           }
-          try {
-            await saved.rename(target.path);
-          } on FileSystemException {
-            // On Windows a rename over an existing replacement file can fail;
-            // remove the imported file only then and keep the saved copy until
-            // the original is safely restored.
-            if (await target.exists()) {
-              await target.delete();
-            }
-            try {
-              await saved.rename(target.path);
-            } on FileSystemException {
-              await saved.copy(target.path);
-              await saved.delete();
-            }
-          }
+          await _restoreSaved(target, saved);
         } else if (await target.exists()) {
           await target.delete();
         }
@@ -378,6 +430,58 @@ class DownloadImport {
     }
     _saved = null;
   }
+}
+
+/// 导入失败后的单个恢复步骤。
+class RecoveryTask {
+  const RecoveryTask(this.name, this.run);
+
+  final String name;
+  final FutureOr<void> Function() run;
+}
+
+/// 顺序执行恢复步骤并隔离每一步异常：某一步失败不会阻断后续步骤，
+/// 也不会把异常外抛给导入调用方。
+Future<bool> runRecoveryTasksIsolated(
+  Iterable<RecoveryTask> tasks, {
+  void Function(String name, Object error, StackTrace stack)? onError,
+}) async {
+  var allSucceeded = true;
+  for (final task in tasks) {
+    try {
+      await task.run();
+    } catch (error, stack) {
+      allSucceeded = false;
+      if (onError != null) {
+        try {
+          onError(task.name, error, stack);
+        } catch (_) {}
+      }
+    }
+  }
+  return allSucceeded;
+}
+
+/// 生成回滚失败提示，仅列出真实仍存在的恢复材料路径；没有快照时不提快照。
+String buildRollbackFailureMessage({
+  String? snapshotPath,
+  String? downloadRecoveryPath,
+}) {
+  final snapshot = snapshotPath?.trim();
+  final download = downloadRecoveryPath?.trim();
+  final hasSnapshot = snapshot != null && snapshot.isNotEmpty;
+  final hasDownload = download != null && download.isNotEmpty;
+  if (!hasSnapshot && !hasDownload) {
+    return '导入失败，自动还原未完成。请暂停同步并检查应用数据目录。';
+  }
+  final message = StringBuffer('导入失败，自动还原未完成。请暂停同步，并保留以下恢复材料：');
+  if (hasSnapshot) {
+    message.write('\n回滚快照：$snapshot');
+  }
+  if (hasDownload) {
+    message.write('\n下载恢复材料：$download');
+  }
+  return message.toString();
 }
 
 /// 跨分区安全移动目录内容：优先 `rename`，遇到跨挂载点（EXDEV）等错误自动降级为 `copy + delete`。
@@ -457,7 +561,132 @@ Future<BackupInspection> inspectBackupFile(String filePath) async {
     );
   }
 
-  // 校验 ZIP 魔数 (PK)
+  const eocdSignature = 0x06054b50;
+  const zip64EocdSignature = 0x06064b50;
+  const zip64LocatorSignature = 0x07064b50;
+  const eocdSize = 22;
+  const zip64LocatorSize = 20;
+  const zip64EocdFixedSize = 56;
+  const maxEocdTail = eocdSize + 0xFFFF + zip64LocatorSize;
+
+  int readUint16(List<int> bytes, int offset) =>
+      bytes[offset] | (bytes[offset + 1] << 8);
+
+  int readUint32(List<int> bytes, int offset) =>
+      bytes[offset] |
+      (bytes[offset + 1] << 8) |
+      (bytes[offset + 2] << 16) |
+      (bytes[offset + 3] << 24);
+
+  int readUint64(List<int> bytes, int offset) {
+    final low = readUint32(bytes, offset);
+    final high = readUint32(bytes, offset + 4);
+    if (high > 0x7FFFFFFF) return -1;
+    return low + high * 0x100000000;
+  }
+
+  List<int> readExact(RandomAccessFile file, int offset, int length) {
+    file.setPositionSync(offset);
+    final result = <int>[];
+    while (result.length < length) {
+      final chunk = file.readSync(length - result.length);
+      if (chunk.isEmpty) break;
+      result.addAll(chunk);
+    }
+    return result;
+  }
+
+  bool hasValidEocd(RandomAccessFile file) {
+    final tailSize = fileSize < maxEocdTail ? fileSize : maxEocdTail;
+    final tailStart = fileSize - tailSize;
+    final tail = readExact(file, tailStart, tailSize);
+    if (tail.length != tailSize) return false;
+
+    for (var i = tail.length - eocdSize; i >= 0; i--) {
+      if (readUint32(tail, i) != eocdSignature) continue;
+      final commentLength = readUint16(tail, i + 20);
+      if (i + eocdSize + commentLength != tail.length) continue;
+
+      final eocdOffset = tailStart + i;
+      final diskNumber = readUint16(tail, i + 4);
+      final centralDirectoryDisk = readUint16(tail, i + 6);
+      final entriesOnDisk = readUint16(tail, i + 8);
+      final totalEntries = readUint16(tail, i + 10);
+      final centralDirectorySize = readUint32(tail, i + 12);
+      final centralDirectoryOffset = readUint32(tail, i + 16);
+      final needsZip64 =
+          diskNumber == 0xFFFF ||
+          centralDirectoryDisk == 0xFFFF ||
+          entriesOnDisk == 0xFFFF ||
+          totalEntries == 0xFFFF ||
+          centralDirectorySize == 0xFFFFFFFF ||
+          centralDirectoryOffset == 0xFFFFFFFF;
+
+      if (!needsZip64) {
+        if (diskNumber != 0 ||
+            centralDirectoryDisk != 0 ||
+            entriesOnDisk != totalEntries) {
+          continue;
+        }
+        if (centralDirectoryOffset + centralDirectorySize > eocdOffset) {
+          continue;
+        }
+        return true;
+      }
+
+      final locatorOffset = eocdOffset - zip64LocatorSize;
+      if (locatorOffset < 0) continue;
+      final locator = readExact(file, locatorOffset, zip64LocatorSize);
+      if (locator.length != zip64LocatorSize ||
+          readUint32(locator, 0) != zip64LocatorSignature) {
+        continue;
+      }
+      final zip64Disk = readUint32(locator, 4);
+      final zip64EocdOffset = readUint64(locator, 8);
+      final totalDisks = readUint32(locator, 16);
+      if (zip64Disk != 0 || totalDisks != 1) continue;
+      if (zip64EocdOffset < 0 ||
+          zip64EocdOffset + zip64EocdFixedSize > locatorOffset) {
+        continue;
+      }
+      final zip64Eocd = readExact(
+        file,
+        zip64EocdOffset,
+        zip64EocdFixedSize,
+      );
+      if (zip64Eocd.length != zip64EocdFixedSize ||
+          readUint32(zip64Eocd, 0) != zip64EocdSignature) {
+        continue;
+      }
+      final recordSize = readUint64(zip64Eocd, 4);
+      if (recordSize < 44 ||
+          zip64EocdOffset + 12 + recordSize > locatorOffset) {
+        continue;
+      }
+      final zip64DiskNumber = readUint32(zip64Eocd, 16);
+      final zip64CdDisk = readUint32(zip64Eocd, 20);
+      final zip64EntriesOnDisk = readUint64(zip64Eocd, 24);
+      final zip64TotalEntries = readUint64(zip64Eocd, 32);
+      final zip64CdSize = readUint64(zip64Eocd, 40);
+      final zip64CdOffset = readUint64(zip64Eocd, 48);
+      if (zip64DiskNumber != 0 ||
+          zip64CdDisk != 0 ||
+          zip64EntriesOnDisk < 0 ||
+          zip64TotalEntries < 0 ||
+          zip64CdSize < 0 ||
+          zip64CdOffset < 0 ||
+          zip64EntriesOnDisk != zip64TotalEntries) {
+        continue;
+      }
+      if (zip64CdOffset + zip64CdSize > zip64EocdOffset) {
+        continue;
+      }
+      return true;
+    }
+    return false;
+  }
+
+  // 校验 ZIP 魔数与目录结束记录，避免损坏/截断包触发解码器全文件逐字节回扫。
   RandomAccessFile? raf;
   try {
     raf = file.openSync();
@@ -468,8 +697,17 @@ Future<BackupInspection> inspectBackupFile(String filePath) async {
         fileSizeBytes: fileSize,
       );
     }
+    if (!hasValidEocd(raf)) {
+      return BackupInspection.invalid(
+        '备份压缩包已损坏或被截断（未找到有效的 ZIP 目录结束记录）。',
+        fileSizeBytes: fileSize,
+      );
+    }
   } catch (e) {
-    return BackupInspection.invalid('无法读取备份文件：$e', fileSizeBytes: fileSize);
+    return BackupInspection.invalid(
+      '无法读取备份文件，文件可能已损坏或被截断：$e',
+      fileSizeBytes: fileSize,
+    );
   } finally {
     raf?.closeSync();
   }
@@ -493,16 +731,22 @@ Future<BackupInspection> inspectBackupFile(String filePath) async {
           fileSizeBytes: fileSize);
     }
 
-    // 若存在 picadata-manifest.json，先做快速完整性预检（条目数量与核心文件存在性）
+    // 一次扫描定位清单与 appdata，保持各自“首次出现”的条目选择。
     archive.ArchiveFile? manifestEntry;
+    archive.ArchiveFile? appdataEntry;
     for (final entry in zipArchive) {
       if (!entry.isFile) continue;
       final norm = _normalizeEntryName(entry.name);
-      if (norm == 'picadata-manifest.json' ||
-          norm.endsWith('/picadata-manifest.json')) {
+      if (manifestEntry == null &&
+          (norm == 'picadata-manifest.json' ||
+              norm.endsWith('/picadata-manifest.json'))) {
         manifestEntry = entry;
-        break;
       }
+      if (appdataEntry == null &&
+          (norm == 'appdata' || norm.endsWith('/appdata'))) {
+        appdataEntry = entry;
+      }
+      if (manifestEntry != null && appdataEntry != null) break;
     }
     if (manifestEntry != null) {
       try {
@@ -523,16 +767,7 @@ Future<BackupInspection> inspectBackupFile(String filePath) async {
       }
     }
 
-    // 定位 appdata 条目并推导统一相对前缀（兼容额外包裹一层根目录的压缩包）
-    archive.ArchiveFile? appdataEntry;
-    for (final entry in zipArchive) {
-      if (!entry.isFile) continue;
-      final norm = _normalizeEntryName(entry.name);
-      if (norm == 'appdata' || norm.endsWith('/appdata')) {
-        appdataEntry = entry;
-        break;
-      }
-    }
+    // 推导统一相对前缀（兼容额外包裹一层根目录的压缩包）
     if (appdataEntry == null) {
       return BackupInspection.invalid(
         '备份包内缺少核心配置文件 (appdata)，可能不是 PicaComic 备份文件。',
@@ -790,10 +1025,23 @@ String _normalizeEntryName(String name) {
   return s;
 }
 
-(int, int) _readLocalFavoriteDbStats(String dbPath) {
+(int, int) _readSqliteStats(
+  String dbPath,
+  (int, int) Function(Database db) read,
+) {
   Database? db;
   try {
     db = sqlite3.open(dbPath, mode: OpenMode.readOnly);
+    return read(db);
+  } catch (_) {
+    return (0, 0);
+  } finally {
+    db?.dispose();
+  }
+}
+
+(int, int) _readLocalFavoriteDbStats(String dbPath) {
+  return _readSqliteStats(dbPath, (db) {
     final tables = db
         .select("SELECT name FROM sqlite_master WHERE type='table';")
         .map((row) => row['name'] as String)
@@ -814,11 +1062,7 @@ String _normalizeEntryName(String name) {
       }
     }
     return (tables.length, totalComics);
-  } catch (_) {
-    return (0, 0);
-  } finally {
-    db?.dispose();
-  }
+  });
 }
 
 (int, int) _readLegacyFavoriteStats(List<int> bytes) {
@@ -836,9 +1080,7 @@ String _normalizeEntryName(String name) {
 }
 
 (int, int) _readHistoryDbStats(String dbPath) {
-  Database? db;
-  try {
-    db = sqlite3.open(dbPath, mode: OpenMode.readOnly);
+  return _readSqliteStats(dbPath, (db) {
     final tableNames = db
         .select("SELECT name FROM sqlite_master WHERE type='table';")
         .map((row) => row['name'] as String)
@@ -854,11 +1096,7 @@ String _normalizeEntryName(String name) {
       if (res.isNotEmpty) imageFavCount = res.first['cnt'] as int? ?? 0;
     }
     return (historyCount, imageFavCount);
-  } catch (_) {
-    return (0, 0);
-  } finally {
-    db?.dispose();
-  }
+  });
 }
 
 void _copyDirectorySync(Directory source, Directory destination) {

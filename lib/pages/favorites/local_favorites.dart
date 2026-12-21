@@ -11,7 +11,6 @@ import 'package:pica_comic/utils/translations.dart';
 import 'package:flutter/material.dart';
 import 'package:pica_comic/utils/tags_translation.dart';
 import 'package:pica_comic/pages/download_page.dart';
-import 'main_favorites_page.dart';
 import 'network_to_local.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
 import 'package:pica_comic/components/components.dart';
@@ -53,6 +52,118 @@ Widget _buildFavoritesDialogTextAction({
     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
     child: Text(text),
   );
+}
+
+/// 收藏标签编辑主体：单卡片菜单与批量工具栏共用标签增删与输入框。
+///
+/// 调用方保留各自外层对话框、玻璃样式与提交后的刷新逻辑。
+class FavoriteTagsEditor extends StatefulWidget {
+  const FavoriteTagsEditor({
+    super.key,
+    required this.tags,
+    this.useGlassField = false,
+    this.horizontalPadding = 16,
+  });
+
+  final List<String> tags;
+
+  final bool useGlassField;
+
+  final double horizontalPadding;
+
+  @override
+  State<FavoriteTagsEditor> createState() => _FavoriteTagsEditorState();
+}
+
+class _FavoriteTagsEditorState extends State<FavoriteTagsEditor> {
+  final controller = TextEditingController();
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  void _addTag() {
+    var value = controller.text;
+    if (value.isNotEmpty) {
+      controller.clear();
+      widget.tags.add(value);
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final glass = widget.useGlassField;
+    final field = TextField(
+      controller: controller,
+      decoration: InputDecoration(
+        border: glass ? InputBorder.none : const UnderlineInputBorder(),
+        suffix: glass
+            ? GlassIconActionButton(
+                icon: Icons.add,
+                tooltip: "添加".tl,
+                onTap: _addTag,
+              )
+            : IconButton(
+                icon: const Icon(Icons.add),
+                onPressed: _addTag,
+              ).paddingTop(8),
+      ),
+      onSubmitted: (value) {
+        if (value.isNotEmpty) {
+          widget.tags.add(value);
+          controller.clear();
+          setState(() {});
+        }
+      },
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Wrap(
+          children: widget.tags
+              .map((e) => Container(
+                    margin: const EdgeInsets.all(4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.secondaryContainer,
+                        borderRadius: BorderRadius.circular(8)),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(e),
+                        const SizedBox(
+                          width: 4,
+                        ),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(10),
+                          child: const Icon(
+                            Icons.close,
+                            size: 20,
+                          ),
+                          onTap: () {
+                            widget.tags.remove(e);
+                            setState(() {});
+                          },
+                        )
+                      ],
+                    ),
+                  ))
+              .toList(),
+        ),
+        const SizedBox(
+          height: 8,
+        ),
+        SizedBox(
+          height: 56,
+          child: glass ? _buildFavoritesDialogField(child: field) : field,
+        ).paddingHorizontal(widget.horizontalPadding),
+      ],
+    );
+  }
 }
 
 extension LocalFavoritesExt on FavoriteItem {
@@ -134,9 +245,6 @@ class _UpdateFavoritesInfoDialogState extends State<UpdateFavoritesInfoDialog> {
       }
     }
     if (mounted) {
-      StateController.findOrNull<SimpleController>(
-              tag: "ComicsPageView ${widget.folder}")
-          ?.refresh();
       context.pop();
     }
   }
@@ -181,13 +289,26 @@ class _UpdateFavoritesInfoDialogState extends State<UpdateFavoritesInfoDialog> {
   }
 }
 
-class CreateFolderDialog extends StatelessWidget {
+class CreateFolderDialog extends StatefulWidget {
   const CreateFolderDialog({Key? key}) : super(key: key);
 
   @override
+  State<CreateFolderDialog> createState() => _CreateFolderDialogState();
+}
+
+class _CreateFolderDialogState extends State<CreateFolderDialog> {
+  final controller = TextEditingController();
+  final FocusNode focusNode = FocusNode();
+
+  @override
+  void dispose() {
+    controller.dispose();
+    focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final controller = TextEditingController();
-    final FocusNode focusNode = FocusNode();
     focusNode.requestFocus();
     return SimpleDialog(
       title: Text("创建收藏夹".tl),
@@ -275,17 +396,34 @@ class CreateFolderDialog extends StatelessWidget {
   }
 }
 
-class RenameFolderDialog extends StatelessWidget {
+class RenameFolderDialog extends StatefulWidget {
   const RenameFolderDialog(this.before, {Key? key}) : super(key: key);
 
   final String before;
 
   @override
+  State<RenameFolderDialog> createState() => _RenameFolderDialogState();
+}
+
+class _RenameFolderDialogState extends State<RenameFolderDialog> {
+  late final TextEditingController controller;
+  final FocusNode focusNode = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    controller = TextEditingController(text: widget.before);
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final controller = TextEditingController(
-      text: before
-    );
-    final FocusNode focusNode = FocusNode();
     focusNode.requestFocus();
     return SimpleDialog(
       title: Text("重命名".tl),
@@ -298,7 +436,7 @@ class RenameFolderDialog extends StatelessWidget {
               focusNode: focusNode,
               onEditingComplete: () {
                 try {
-                  LocalFavoritesManager().rename(before, controller.text);
+                  LocalFavoritesManager().rename(widget.before, controller.text);
                   context.pop();
                 } catch (e) {
                   showToast(message: e.toString());
@@ -324,7 +462,7 @@ class RenameFolderDialog extends StatelessWidget {
                 text: "提交".tl,
                 onTap: () {
                   try {
-                    LocalFavoritesManager().rename(before, controller.text);
+                    LocalFavoritesManager().rename(widget.before, controller.text);
                     context.pop();
                   } catch (e) {
                     showToast(message: e.toString());
@@ -761,120 +899,34 @@ class LocalFavoriteTile extends ComicTile {
         context: App.globalContext!,
         builder: (context) {
           var tags = comic.tags;
-          var controller = TextEditingController();
           return SimpleDialog(
             elevation: 1,
             title: Text("编辑标签".tl),
             children: [
-              StatefulBuilder(
-                  builder: (context, setState) => SizedBox(
-                        width: 400,
-                        child: Column(
-                          children: [
-                            Wrap(
-                              children: tags
-                                  .map((e) => Container(
-                                        margin: const EdgeInsets.all(4),
-                                        padding: const EdgeInsets.symmetric(
-                                            horizontal: 8, vertical: 6),
-                                        decoration: BoxDecoration(
-                                            color: Theme.of(context)
-                                                .colorScheme
-                                                .secondaryContainer,
-                                            borderRadius:
-                                                BorderRadius.circular(8)),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Text(e),
-                                            const SizedBox(
-                                              width: 4,
-                                            ),
-                                            InkWell(
-                                              borderRadius:
-                                                  BorderRadius.circular(10),
-                                              child: const Icon(
-                                                Icons.close,
-                                                size: 20,
-                                              ),
-                                              onTap: () {
-                                                tags.remove(e);
-                                                setState(() {});
-                                              },
-                                            )
-                                          ],
-                                        ),
-                                      ))
-                                  .toList(),
-                            ),
-                            const SizedBox(
-                              height: 8,
-                            ),
-                            SizedBox(
-                              height: 56,
-                              child: _buildFavoritesDialogField(
-                                child: TextField(
-                                  controller: controller,
-                                  decoration: InputDecoration(
-                                    border: enableLiquidGlassUi
-                                        ? InputBorder.none
-                                        : const UnderlineInputBorder(),
-                                    suffix: enableLiquidGlassUi
-                                        ? GlassIconActionButton(
-                                            icon: Icons.add,
-                                            tooltip: "添加".tl,
-                                            onTap: () {
-                                              var value = controller.text;
-                                              if (value.isNotEmpty) {
-                                                controller.clear();
-                                                tags.add(value);
-                                                setState(() {});
-                                              }
-                                            },
-                                          )
-                                        : IconButton(
-                                            icon: const Icon(Icons.add),
-                                            onPressed: () {
-                                              var value = controller.text;
-                                              if (value.isNotEmpty) {
-                                                controller.clear();
-                                                tags.add(value);
-                                                setState(() {});
-                                              }
-                                            },
-                                          ).paddingTop(8),
-                                  ),
-                                  onSubmitted: (value) {
-                                    if (value.isNotEmpty) {
-                                      tags.add(value);
-                                      controller.clear();
-                                      setState(() {});
-                                    }
-                                  },
-                                ),
-                              ),
-                            ).paddingHorizontal(36),
-                            const SizedBox(
-                              height: 16,
-                            ),
-                            Center(
-                              child: FilledButton(
-                                  onPressed: () {
-                                    LocalFavoritesManager().editTags(
-                                        comic.target, folderName, tags);
-                                    App.globalBack();
-                                    StateController.findOrNull<
-                                            FavoritesPageController>()
-                                        ?.update();
-                                    StateController.findOrNull(
-                                            tag: "local_search_page")
-                                        ?.update();
-                                  },
-                                  child: Text("提交".tl)),
-                            )
-                          ],
-                        ),
-                      ))
+              SizedBox(
+                width: 400,
+                child: Column(
+                  children: [
+                    FavoriteTagsEditor(
+                      tags: tags,
+                      useGlassField: enableLiquidGlassUi,
+                      horizontalPadding: 36,
+                    ),
+                    const SizedBox(
+                      height: 16,
+                    ),
+                    Center(
+                      child: FilledButton(
+                          onPressed: () {
+                            LocalFavoritesManager().editTags(
+                                comic.target, folderName, tags);
+                            App.globalBack();
+                          },
+                          child: Text("提交".tl)),
+                    )
+                  ],
+                ),
+              )
             ],
           );
         });
@@ -957,6 +1009,7 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
     if (changed) {
       LocalFavoritesManager().reorder(comics, widget.name);
     }
+    _scrollController.dispose();
     LocalFavoriteTile.cache.clear();
     super.dispose();
   }

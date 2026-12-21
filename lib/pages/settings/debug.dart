@@ -13,6 +13,12 @@ class DebugPageState extends State<DebugPage> {
   var result = "";
 
   @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
       child: Column(
@@ -64,12 +70,14 @@ class DebugPageState extends State<DebugPage> {
               try {
                 var res = JsEngine().runCode(controller.text);
                 WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!mounted) return;
                   setState(() {
                     result = res.toString();
                   });
                 });
               } catch (e) {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (!mounted) return;
                   setState(() {
                     result = e.toString();
                   });

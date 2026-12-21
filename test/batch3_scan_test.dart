@@ -6,12 +6,7 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/local_gallery_scanner.dart';
 import 'package:pica_comic/pages/local_add_comic.dart';
 
-File _writeImage(String path, List<int> bytes) {
-  final file = File(path);
-  file.parent.createSync(recursive: true);
-  file.writeAsBytesSync(bytes, flush: true);
-  return file;
-}
+import 'support/slim_fixtures_io.dart';
 
 void main() {
   group('第三批 #27 本地画廊扫描压力与回归', () {
@@ -47,30 +42,30 @@ void main() {
           File(
             p.join(dir.path, '._1.jpg'),
           ).writeAsBytesSync([0], flush: true);
-          _writeImage(p.join(dir.path, '.cache', '1.jpg'), [0]);
+          writeTestFile(p.join(dir.path, '.cache', '1.jpg'), [0]);
         }
       }
 
       // 多章节系列嵌在普通父目录内。
-      _writeImage(p.join(root.path, 'Collection', 'Series', 'Ch1', '10.jpg'), [
+      writeTestFile(p.join(root.path, 'Collection', 'Series', 'Ch1', '10.jpg'), [
         10,
       ]);
-      _writeImage(p.join(root.path, 'Collection', 'Series', 'Ch1', '2.jpg'), [
+      writeTestFile(p.join(root.path, 'Collection', 'Series', 'Ch1', '2.jpg'), [
         2,
       ]);
-      _writeImage(p.join(root.path, 'Collection', 'Series', 'Ch1', '1.jpg'), [
+      writeTestFile(p.join(root.path, 'Collection', 'Series', 'Ch1', '1.jpg'), [
         1,
       ]);
-      _writeImage(p.join(root.path, 'Collection', 'Series', 'Ch2', '1.jpg'), [
+      writeTestFile(p.join(root.path, 'Collection', 'Series', 'Ch2', '1.jpg'), [
         3,
       ]);
-      _writeImage(
+      writeTestFile(
         p.join(root.path, 'Collection', 'Nested Gallery A', '1.png'),
         [1],
       );
 
       // 多级空父目录包裹单本画廊。
-      _writeImage(
+      writeTestFile(
         p.join(root.path, 'Wrapper', 'Deep', 'Deeper', 'Nested Gallery B', '1.webp'),
         [1],
       );
@@ -80,15 +75,15 @@ void main() {
       File(
         p.join(root.path, 'Meta', 'ComicInfo.xml'),
       ).writeAsStringSync('<ComicInfo><Title>Meta</Title></ComicInfo>');
-      _writeImage(p.join(root.path, 'Meta', 'Part Alpha', '1.jpg'), [1]);
-      _writeImage(p.join(root.path, 'Meta', 'Part Beta', '1.jpg'), [2]);
+      writeTestFile(p.join(root.path, 'Meta', 'Part Alpha', '1.jpg'), [1]);
+      writeTestFile(p.join(root.path, 'Meta', 'Part Beta', '1.jpg'), [2]);
 
       // 混排子目录（章节名 + 非章节名）不能被合并为章节，必须各自识别为独立画廊。
-      _writeImage(p.join(root.path, 'Mixed', 'Chapter 1', '1.jpg'), [1]);
-      _writeImage(p.join(root.path, 'Mixed', 'Spring Art', '1.jpg'), [2]);
+      writeTestFile(p.join(root.path, 'Mixed', 'Chapter 1', '1.jpg'), [1]);
+      writeTestFile(p.join(root.path, 'Mixed', 'Spring Art', '1.jpg'), [2]);
 
       // 隐藏目录、无关文件不应产生画廊。
-      _writeImage(p.join(root.path, '.hidden', '1.jpg'), [0]);
+      writeTestFile(p.join(root.path, '.hidden', '1.jpg'), [0]);
       File(p.join(root.path, 'readme.txt')).writeAsStringSync('ignore');
 
       final scanned = await scanLocalGalleryFolder(
@@ -196,15 +191,15 @@ void main() {
       final root = Directory(p.join(tempDir.path, 'shelf'))
         ..createSync(recursive: true);
 
-      final title2 = _writeImage(
+      final title2 = writeTestFile(
         p.join(root.path, 'Title 2', '1.jpg'),
         [2, 2, 2],
       );
-      final title10 = _writeImage(
+      final title10 = writeTestFile(
         p.join(root.path, 'Title 10', '1.jpg'),
         [10, 10],
       );
-      final title1 = _writeImage(
+      final title1 = writeTestFile(
         p.join(root.path, 'Title 1', '1.jpg'),
         [1],
       );

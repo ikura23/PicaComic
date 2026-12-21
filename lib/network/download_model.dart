@@ -595,10 +595,32 @@ abstract class DownloadingItem with _TransferSpeedMixin {
     stopRecorder();
     _stopAllTasks();
     notifications.endProgress();
-    if (downloadManager.isExists(id)) {
+    // 同 id 新任务已经接替队列时，旧任务不得删除共享目录里的新进度文件。
+    if (downloadManager.downloading
+        .any((item) => !identical(item, this) && item.id == id)) {
+      return;
+    }
+    if (!downloadManager.downloadDbAvailable) {
+      // 下载库不可用但库文件仍在时，无法判断哪些文件已入库，保留目录。
+      if (downloadManager.downloadDbFileExists) return;
+      if (directory != null && directory!.isNotEmpty) {
+        var file = Directory(path);
+        if (file.existsSync()) {
+          file.delete(recursive: true);
+        }
+      }
+      return;
+    }
+    if (downloadManager.hasDownloadRecord(id)) {
       if (links == null) return;
+      // 已提交的既有章节不在本次任务的所有权内，取消时不能删除。
+      final committedEps = downloadManager.tryCommittedDownloadedEps(id);
+      // 旧记录解析失败时无法确认归属，不能贸然删除章节文件。
+      if (committedEps == null) return;
       var comicPath = "$path/";
       for (var ep in links!.keys.toList()) {
+        final chapterIndex = haveEps ? ep - 1 : 0;
+        if (committedEps.contains(chapterIndex)) continue;
         var directory = Directory(comicPath + ep.toString());
         if (directory.existsSync()) {
           directory.deleteSync(recursive: true);

@@ -5,18 +5,14 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pica_comic/network/file_downloader.dart';
 
+import 'support/slim_fixtures_io.dart';
+
 List<int> _sampleData(int length) =>
     List<int>.generate(length, (index) => (index * 37 + 11) % 251);
 
-Directory _createBuildTemp(String prefix) {
-  final build = Directory('build');
-  if (!build.existsSync()) build.createSync(recursive: true);
-  return build.createTempSync(prefix);
-}
-
 void main() {
   test('取消发生在 HEAD 阶段时不删除已有文件也不发起数据请求', () async {
-    final dir = _createBuildTemp('pica-safety-cancel-');
+    final dir = createBuildTemp('pica-safety-cancel-');
     addTearDown(() async {
       if (await dir.exists()) await dir.delete(recursive: true);
     });
@@ -70,7 +66,7 @@ void main() {
   });
 
   test('有效断点记录从已下载偏移续传并保持最终字节完整', () async {
-    final dir = _createBuildTemp('pica-safety-resume-');
+    final dir = createBuildTemp('pica-safety-resume-');
     addTearDown(() async {
       if (await dir.exists()) await dir.delete(recursive: true);
     });

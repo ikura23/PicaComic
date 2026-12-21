@@ -21,6 +21,13 @@ class SwitchSetting extends StatefulWidget {
 }
 
 class _SwitchSettingState extends State<SwitchSetting> {
+  void _setEnabled(bool value) {
+    setState(() {
+      appdata.settings[widget.settingsIndex] = value ? '1' : '0';
+      appdata.updateSettings();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     if (App.isFluent) {
@@ -30,12 +37,7 @@ class _SwitchSettingState extends State<SwitchSetting> {
         leading: widget.icon,
         trailing: fluent.ToggleSwitch(
           checked: appdata.settings[widget.settingsIndex] == '1',
-          onChanged: (value) {
-            setState(() {
-              appdata.settings[widget.settingsIndex] = value ? '1' : '0';
-              appdata.updateSettings();
-            });
-          },
+          onChanged: _setEnabled,
         ),
       );
     }
@@ -45,12 +47,7 @@ class _SwitchSettingState extends State<SwitchSetting> {
       leading: widget.icon,
       trailing: AdaptiveSwitch(
         value: appdata.settings[widget.settingsIndex] == '1',
-        onChanged: (value) {
-          setState(() {
-            appdata.settings[widget.settingsIndex] = value ? '1' : '0';
-            appdata.updateSettings();
-          });
-        },
+        onChanged: _setEnabled,
       ),
     );
   }
@@ -251,6 +248,14 @@ class _SelectTileState extends State<_SelectTile> {
   void initState() {
     value = widget.initialValue;
     super.initState();
+  }
+
+  @override
+  void didUpdateWidget(covariant _SelectTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialValue != widget.initialValue) {
+      value = widget.initialValue;
+    }
   }
 
   @override

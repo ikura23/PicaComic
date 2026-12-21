@@ -50,6 +50,12 @@ class BlockingKeywordPageLogic extends StateController {
     appdata.writeData();
     update();
   }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
 }
 
 class BlockingKeywordPage extends StatefulWidget {
@@ -78,6 +84,7 @@ class _BlockingKeywordPageState extends State<BlockingKeywordPage>
 
   @override
   void dispose() {
+    logic.dispose();
     _tabController.dispose();
     super.dispose();
   }

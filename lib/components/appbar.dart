@@ -1,5 +1,8 @@
 part of 'components.dart';
 
+/// AppTabBar 与共享指示器绘制器共用的标签栏高度。
+const double _kTabBarHeight = 48.0;
+
 class Appbar extends StatefulWidget implements PreferredSizeWidget {
   const Appbar(
       {required this.title,
@@ -289,7 +292,10 @@ class _MySliverAppBarDelegate extends SliverPersistentHeaderDelegate {
     return oldDelegate is! _MySliverAppBarDelegate ||
         leading != oldDelegate.leading ||
         title != oldDelegate.title ||
-        actions != oldDelegate.actions;
+        actions != oldDelegate.actions ||
+        topPadding != oldDelegate.topPadding ||
+        color != oldDelegate.color ||
+        radius != oldDelegate.radius;
   }
 }
 
@@ -333,10 +339,6 @@ class _FloatingSearchBarState extends State<FloatingSearchBar> {
   Widget build(BuildContext context) {
     final ColorScheme colorScheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    var text = widget.controller.text;
-    if (text.isEmpty) {
-      text = "Search";
-    }
     var padding = 12.0;
     final content = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -396,186 +398,6 @@ class _FloatingSearchBarState extends State<FloatingSearchBar> {
               child: content,
             ),
     );
-  }
-}
-
-class FilledTabBar extends StatefulWidget {
-  const FilledTabBar({super.key, this.controller, required this.tabs});
-
-  final TabController? controller;
-
-  final List<Tab> tabs;
-
-  @override
-  State<FilledTabBar> createState() => _FilledTabBarState();
-}
-
-class _FilledTabBarState extends State<FilledTabBar> {
-  late TabController _controller;
-
-  late List<GlobalKey> keys;
-
-  static const _kTabHeight = 48.0;
-
-  static const tabPadding = EdgeInsets.symmetric(horizontal: 6, vertical: 6);
-
-  static const tabRadius = 12.0;
-
-  _IndicatorPainter? painter;
-
-  var scrollController = ScrollController();
-
-  var tabBarKey = GlobalKey();
-
-  var offsets = <double>[];
-
-  @override
-  void initState() {
-    keys = widget.tabs.map((e) => GlobalKey()).toList();
-    super.initState();
-  }
-
-  @override
-  void dispose() {
-    super.dispose();
-  }
-
-  @override
-  void didChangeDependencies() {
-    _controller = widget.controller ?? DefaultTabController.of(context);
-    _controller.animation!.addListener(onTabChanged);
-    initPainter();
-    super.didChangeDependencies();
-  }
-
-  @override
-  void didUpdateWidget(covariant FilledTabBar oldWidget) {
-    if (widget.controller != oldWidget.controller) {
-      _controller = widget.controller ?? DefaultTabController.of(context);
-      _controller.animation!.addListener(onTabChanged);
-      initPainter();
-    }
-    super.didUpdateWidget(oldWidget);
-  }
-
-  void initPainter() {
-    var old = painter;
-    painter = _IndicatorPainter(
-      controller: _controller,
-      color: context.colorScheme.primary,
-      padding: tabPadding,
-      radius: tabRadius,
-    );
-    if (old != null) {
-      painter!.update(old.offsets!, old.itemHeight!);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _controller,
-      builder: buildTabBar,
-    );
-  }
-
-  void _tabLayoutCallback(List<double> offsets, double itemHeight) {
-    painter!.update(offsets, itemHeight);
-    this.offsets = offsets;
-  }
-
-  Widget buildTabBar(BuildContext context, Widget? _) {
-    var child = SmoothScrollProvider(
-      controller: scrollController,
-      builder: (context, controller, physics) {
-        return SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: EdgeInsets.zero,
-          controller: controller,
-          physics: physics,
-          child: CustomPaint(
-            painter: painter,
-            child: _TabRow(
-              callback: _tabLayoutCallback,
-              children: List.generate(widget.tabs.length, buildTab),
-            ),
-          ).paddingHorizontal(4),
-        );
-      },
-    );
-    return Container(
-      key: tabBarKey,
-      height: _kTabHeight,
-      width: double.infinity,
-      decoration: BoxDecoration(
-        border: Border(
-          bottom: BorderSide(
-            color: context.colorScheme.outlineVariant,
-            width: 0.6,
-          ),
-        ),
-      ),
-      child: widget.tabs.isEmpty
-          ? const SizedBox()
-          : child
-    );
-  }
-
-  int? previousIndex;
-
-  void onTabChanged() {
-    final int i = _controller.index;
-    if (i == previousIndex) {
-      return;
-    }
-    updateScrollOffset(i);
-    previousIndex = i;
-  }
-
-  void updateScrollOffset(int i) {
-    // try to scroll to center the tab
-    final RenderBox tabBarBox =
-        tabBarKey.currentContext!.findRenderObject() as RenderBox;
-    final double tabLeft = offsets[i];
-    final double tabRight = offsets[i + 1];
-    final double tabWidth = tabRight - tabLeft;
-    final double tabCenter = tabLeft + tabWidth / 2;
-    final double tabBarWidth = tabBarBox.size.width;
-    final double scrollOffset = tabCenter - tabBarWidth / 2;
-    if (scrollOffset == scrollController.offset) {
-      return;
-    }
-    scrollController.animateTo(
-      scrollOffset,
-      duration: const Duration(milliseconds: 200),
-      curve: Curves.easeInOut,
-    );
-  }
-
-  void onTabClicked(int i) {
-    _controller.animateTo(i);
-  }
-
-  Widget buildTab(int i) {
-    return InkWell(
-      onTap: () => onTabClicked(i),
-      borderRadius: BorderRadius.circular(tabRadius),
-      child: KeyedSubtree(
-        key: keys[i],
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: DefaultTextStyle(
-            style: DefaultTextStyle.of(context).style.copyWith(
-              color: i == _controller.index
-                  ? context.colorScheme.primary
-                  : context.colorScheme.onSurface,
-              fontWeight: FontWeight.w500,
-            ),
-            child: widget.tabs[i],
-          ),
-        ),
-      ),
-    ).padding(tabPadding);
   }
 }
 
@@ -673,7 +495,7 @@ class _IndicatorPainter extends CustomPainter {
 
     var rect = Rect.fromLTWH(
       tabLeft + padding.left + horizontalPadding,
-      _FilledTabBarState._kTabHeight - 3.6,
+      _kTabBarHeight - 3.6,
       tabRight - tabLeft - padding.horizontal - horizontalPadding * 2,
       3,
     );
@@ -731,10 +553,11 @@ class _AppTabBarState extends State<AppTabBar> {
   static const _selectedIndexStorageId = 'app_tab_bar_selected_index';
 
   late TabController _controller;
+  TabController? _attachedController;
 
   late List<GlobalKey> keys;
 
-  static const _kTabHeight = 48.0;
+  static const _kTabHeight = _kTabBarHeight;
 
   static const tabPadding = EdgeInsets.symmetric(horizontal: 6, vertical: 6);
 
@@ -760,6 +583,9 @@ class _AppTabBarState extends State<AppTabBar> {
 
   @override
   void dispose() {
+    _attachedController?.animation?.removeListener(onTabChanged);
+    _attachedController = null;
+    scrollController.dispose();
     super.dispose();
   }
 
@@ -794,6 +620,7 @@ class _AppTabBarState extends State<AppTabBar> {
   @override
   void didChangeDependencies() {
     _controller = widget.controller ?? DefaultTabController.of(context);
+    _attachController(_controller);
     initPainter();
     super.didChangeDependencies();
     final legacyState = bucket.readState(context);
@@ -810,15 +637,24 @@ class _AppTabBarState extends State<AppTabBar> {
         prevIndex < widget.tabs.length) {
       _controller.index = prevIndex;
     }
-    _controller.animation!.addListener(onTabChanged);
+  }
+
+  void _attachController(TabController controller) {
+    if (identical(_attachedController, controller)) return;
+    _attachedController?.animation?.removeListener(onTabChanged);
+    _attachedController = controller;
+    controller.animation?.addListener(onTabChanged);
   }
 
   @override
   void didUpdateWidget(covariant AppTabBar oldWidget) {
     if (widget.controller != oldWidget.controller) {
       _controller = widget.controller ?? DefaultTabController.of(context);
-      _controller.animation!.addListener(onTabChanged);
+      _attachController(_controller);
       initPainter();
+    }
+    if (widget.tabs.length != oldWidget.tabs.length) {
+      keys = widget.tabs.map((e) => GlobalKey()).toList();
     }
     super.didUpdateWidget(oldWidget);
   }
@@ -1031,7 +867,9 @@ class _AppTabBarState extends State<AppTabBar> {
   int? previousIndex;
 
   void onTabChanged() {
+    if (!mounted) return;
     final int i = _controller.index;
+    if (i < 0 || i >= widget.tabs.length) return;
     if (i == previousIndex) {
       return;
     }
@@ -1047,8 +885,17 @@ class _AppTabBarState extends State<AppTabBar> {
   }
 
   void updateScrollOffset(int i) {
-    final RenderBox tabBarBox =
-        tabBarKey.currentContext!.findRenderObject() as RenderBox;
+    if (!mounted ||
+        i < 0 ||
+        offsets.length <= i + 1 ||
+        !scrollController.hasClients) {
+      return;
+    }
+    final tabBarContext = tabBarKey.currentContext;
+    if (tabBarContext == null) return;
+    final renderObject = tabBarContext.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) return;
+    final RenderBox tabBarBox = renderObject;
     final double tabLeft = offsets[i];
     final double tabRight = offsets[i + 1];
     final double tabWidth = tabRight - tabLeft;
@@ -1174,8 +1021,16 @@ class TabViewBody extends StatefulWidget {
 
 class _TabViewBodyState extends State<TabViewBody> {
   late TabController _controller;
+  TabController? _attachedController;
 
   int _currentIndex = 0;
+
+  void _attachController(TabController controller) {
+    if (identical(_attachedController, controller)) return;
+    _attachedController?.removeListener(updateIndex);
+    _attachedController = controller;
+    controller.addListener(updateIndex);
+  }
 
   void updateIndex() {
     if (_controller.index != _currentIndex) {
@@ -1189,18 +1044,31 @@ class _TabViewBodyState extends State<TabViewBody> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _controller = widget.controller ?? DefaultTabController.of(context);
+    _attachController(_controller);
     _currentIndex = _controller.index;
-    _controller.addListener(updateIndex);
+  }
+
+  @override
+  void didUpdateWidget(covariant TabViewBody oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.controller != oldWidget.controller) {
+      _controller = widget.controller ?? DefaultTabController.of(context);
+      _attachController(_controller);
+      _currentIndex = _controller.index;
+    }
   }
 
   @override
   void dispose() {
+    _attachedController?.removeListener(updateIndex);
+    _attachedController = null;
     super.dispose();
-    _controller.removeListener(updateIndex);
   }
 
   @override
   Widget build(BuildContext context) {
-    return widget.children[_currentIndex];
+    if (widget.children.isEmpty) return const SizedBox.shrink();
+    final index = _currentIndex.clamp(0, widget.children.length - 1);
+    return widget.children[index];
   }
 }

@@ -74,6 +74,249 @@ List<T> _slicePageItems<T>(List<T> items, int page, int pageSize) {
   return items.sublist(start, end);
 }
 
+String _formatCommentManagerSize(int bytes) {
+  if (bytes < 1024) return "$bytes B";
+  if (bytes < 1024 * 1024) return "${(bytes / 1024).toStringAsFixed(1)} KB";
+  return "${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB";
+}
+
+String _formatCommentManagerDate(DateTime? date, {bool includeTime = false}) {
+  if (date == null) return "";
+  var day =
+      "${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}";
+  if (!includeTime) return day;
+  return "$day ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}";
+}
+
+/// 普通评论与章节评论管理器共用的列表、搜索和分页状态。
+class _CommentManagerListController<T> {
+  _CommentManagerListController({
+    required this.pageSize,
+    required this.matches,
+  });
+
+  final int pageSize;
+  final bool Function(T item, String keyword) matches;
+  final TextEditingController searchController = TextEditingController();
+
+  List<T> _items = [];
+  List<T> _filtered = [];
+  bool _loading = true;
+  int _currentPage = 1;
+
+  List<T> get items => _items;
+  List<T> get filtered => _filtered;
+  bool get loading => _loading;
+  int get currentPage => _currentPage;
+  bool get hasKeyword => searchController.text.trim().isNotEmpty;
+  int get maxPage => _calculatePageCount(_filtered.length, pageSize);
+  List<T> get pageItems => _slicePageItems(_filtered, _currentPage, pageSize);
+
+  void setItems(List<T> items) {
+    _items = List<T>.from(items);
+    _loading = false;
+    _rebuildView();
+  }
+
+  void _rebuildView({bool resetPage = false}) {
+    var keyword = searchController.text.trim().toLowerCase();
+    _filtered = keyword.isEmpty
+        ? List<T>.from(_items)
+        : _items.where((item) => matches(item, keyword)).toList();
+
+    if (_filtered.isEmpty) {
+      _currentPage = 1;
+      return;
+    }
+
+    _currentPage = resetPage ? 1 : _normalizePage(_currentPage, maxPage);
+  }
+
+  void onSearchChanged(String _) {
+    _rebuildView(resetPage: true);
+  }
+
+  bool nextPage() {
+    if (_currentPage >= maxPage) {
+      return false;
+    }
+    _currentPage++;
+    return true;
+  }
+
+  bool previousPage() {
+    if (_currentPage <= 1) {
+      return false;
+    }
+    _currentPage--;
+    return true;
+  }
+
+  void selectPage(int page) {
+    _currentPage = page;
+  }
+
+  void dispose() {
+    searchController.dispose();
+  }
+}
+
+Future<bool> _showCommentDeleteConfirmDialog({
+  required BuildContext context,
+  required String title,
+  required String content,
+  required String confirmText,
+}) async {
+  var confirmed = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(title),
+      content: Text(content),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: Text("取消".tl),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: Text(
+            confirmText,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
+
+Future<void> _confirmAndDeleteCommentManagerItem({
+  required BuildContext context,
+  required String content,
+  required Future<bool> Function() delete,
+  required Future<void> Function() reload,
+}) async {
+  var confirmed = await _showCommentDeleteConfirmDialog(
+    context: context,
+    title: "确认删除".tl,
+    content: content,
+    confirmText: "删除".tl,
+  );
+  if (!confirmed) return;
+
+  var success = await delete();
+  if (success) {
+    await reload();
+    if (context.mounted) {
+      context.showMessage(message: "删除成功".tl);
+    }
+  } else if (context.mounted) {
+    context.showMessage(message: "删除失败".tl);
+  }
+}
+
+Future<void> _deleteAllCommentManagerData({
+  required BuildContext context,
+  required String content,
+  required String directoryName,
+  required Future<void> Function() reload,
+}) async {
+  var confirmed = await _showCommentDeleteConfirmDialog(
+    context: context,
+    title: "确认删除全部".tl,
+    content: content,
+    confirmText: "全部删除".tl,
+  );
+  if (!confirmed) return;
+
+  try {
+    var baseDir = Directory("${App.dataPath}/$directoryName");
+    if (await baseDir.exists()) {
+      await baseDir.delete(recursive: true);
+    }
+    await reload();
+    if (context.mounted) {
+      context.showMessage(message: "已全部删除".tl);
+    }
+  } catch (e) {
+    if (context.mounted) {
+      context.showMessage(message: "删除失败: $e".tl);
+    }
+  }
+}
+
+class _CommentManagerSummaryCard extends StatelessWidget {
+  const _CommentManagerSummaryCard({
+    required this.summary,
+    required this.totalSize,
+    required this.margin,
+    this.icon = Icons.storage,
+  });
+
+  final String summary;
+  final int totalSize;
+  final EdgeInsets margin;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      margin: margin,
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(summary.tl),
+                Text(
+                  "占用空间: ${_formatCommentManagerSize(totalSize)}".tl,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Theme.of(context).colorScheme.outline,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CommentManagerEmptyHint extends StatelessWidget {
+  const _CommentManagerEmptyHint({
+    required this.icon,
+    required this.message,
+  });
+
+  final IconData icon;
+  final String message;
+
+  @override
+  Widget build(BuildContext context) {
+    final outline = Theme.of(context).colorScheme.outline;
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(icon, size: 64, color: outline),
+          const SizedBox(height: 16),
+          Text(message.tl, style: TextStyle(color: outline)),
+        ],
+      ),
+    );
+  }
+}
+
 Widget _buildManagerSearchBox({
   required BuildContext context,
   required TextEditingController controller,
@@ -200,48 +443,49 @@ class ChapterCommentsManagerPage extends StatefulWidget {
 }
 
 class _ChapterCommentsManagerPageState extends State<ChapterCommentsManagerPage> {
-  List<_ComicCommentsGroup> _comics = [];
-  List<_ComicCommentsGroup> _filteredComics = [];
-  bool _loading = true;
+  late final _CommentManagerListController<_ComicCommentsGroup> _controller;
   int _totalFiles = 0;
   int _totalSize = 0;
-  int _currentPage = 1;
-  final TextEditingController _searchController = TextEditingController();
 
   @override
   void initState() {
     super.initState();
+    _controller = _CommentManagerListController<_ComicCommentsGroup>(
+      pageSize: _comicCommentsPageSize,
+      matches: _matchesComic,
+    );
     _loadData();
   }
 
   @override
   void dispose() {
-    _searchController.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
   Future<void> _loadData() async {
     var allComments = await ChapterCommentsStorage.getAllSavedComments();
-    
+    if (!mounted) return;
+
     // 按漫画分组
     var groupMap = <String, _ComicCommentsGroup>{};
-    
+
     for (var data in allComments) {
       var sourceKey = data['sourceKey'] as String? ?? '';
       var comicId = data['comicId'] as String? ?? '';
       var groupKey = '${sourceKey}_$comicId';
-      
+
       var group = groupMap.putIfAbsent(groupKey, () => _ComicCommentsGroup(
         sourceKey: sourceKey,
         comicId: comicId,
         comicName: data['comicName'] as String?,
       ));
-      
+
       // 如果之前没有漫画名但这条数据有，更新漫画名
       if (group.comicName == null && data['comicName'] != null) {
         group.comicName = data['comicName'] as String;
       }
-      
+
       var savedAtStr = data['savedAt'] as String?;
       DateTime? savedAt;
       if (savedAtStr != null) {
@@ -249,7 +493,7 @@ class _ChapterCommentsManagerPageState extends State<ChapterCommentsManagerPage>
           savedAt = DateTime.parse(savedAtStr);
         } catch (_) {}
       }
-      
+
       group.chapters.add(_ChapterCommentsInfo(
         epId: data['epId'] as String? ?? '',
         chapterTitle: data['chapterTitle'] as String?,
@@ -260,7 +504,7 @@ class _ChapterCommentsManagerPageState extends State<ChapterCommentsManagerPage>
         isLocked: data['isLocked'] == true,
       ));
     }
-    
+
     var comics = groupMap.values.toList();
     // 按最新评论时间排序
     comics.sort((a, b) {
@@ -268,25 +512,19 @@ class _ChapterCommentsManagerPageState extends State<ChapterCommentsManagerPage>
       var bTime = b.chapters.isNotEmpty ? b.chapters.map((c) => c.savedAt).reduce((v, e) => v?.isAfter(e ?? DateTime(0)) ?? false ? v : e) : null;
       return (bTime ?? DateTime(0)).compareTo(aTime ?? DateTime(0));
     });
-    
+
     var totalFiles = allComments.length;
     var totalSize = allComments.fold(0, (sum, c) => sum + (c['fileSize'] as int? ?? 0));
 
     setState(() {
-      _comics = comics;
       _totalFiles = totalFiles;
       _totalSize = totalSize;
-      _loading = false;
-      _rebuildComicView();
+      _controller.setItems(comics);
     });
   }
 
-  int get _maxPage => _calculatePageCount(_filteredComics.length, _comicCommentsPageSize);
-
-  int get _filteredFiles => _filteredComics.fold(0, (sum, comic) => sum + comic.chapters.length);
-
-  List<_ComicCommentsGroup> get _pageComics =>
-      _slicePageItems(_filteredComics, _currentPage, _comicCommentsPageSize);
+  int get _filteredFiles =>
+      _controller.filtered.fold(0, (sum, comic) => sum + comic.chapters.length);
 
   bool _matchesComic(_ComicCommentsGroup comic, String keyword) {
     if (comic.displayName.toLowerCase().contains(keyword) ||
@@ -299,134 +537,52 @@ class _ChapterCommentsManagerPageState extends State<ChapterCommentsManagerPage>
         chapter.epId.toLowerCase().contains(keyword));
   }
 
-  void _rebuildComicView({bool resetPage = false}) {
-    var keyword = _searchController.text.trim().toLowerCase();
-    _filteredComics = keyword.isEmpty
-        ? List<_ComicCommentsGroup>.from(_comics)
-        : _comics.where((comic) => _matchesComic(comic, keyword)).toList();
-
-    if (_filteredComics.isEmpty) {
-      _currentPage = 1;
-      return;
-    }
-
-    _currentPage = resetPage ? 1 : _normalizePage(_currentPage, _maxPage);
-  }
-
-  void _onSearchChanged(String _) {
-    setState(() {
-      _rebuildComicView(resetPage: true);
-    });
-  }
-
   void _nextPage() {
-    if (_currentPage >= _maxPage) {
+    if (!_controller.nextPage()) {
       showToast(message: "已经是最后一页了".tl);
       return;
     }
-    setState(() {
-      _currentPage++;
-    });
+    setState(() {});
   }
 
   void _prevPage() {
-    if (_currentPage <= 1) {
+    if (!_controller.previousPage()) {
       showToast(message: "已经是第一页了".tl);
       return;
     }
-    setState(() {
-      _currentPage--;
-    });
+    setState(() {});
   }
 
   Future<void> _selectPage() async {
     await _selectManagerPage(
       context: context,
-      maxPage: _maxPage,
+      maxPage: _controller.maxPage,
       onSelected: (page) {
         setState(() {
-          _currentPage = page;
+          _controller.selectPage(page);
         });
       },
     );
   }
 
-  String _formatSize(int bytes) {
-    if (bytes < 1024) return "$bytes B";
-    if (bytes < 1024 * 1024) return "${(bytes / 1024).toStringAsFixed(1)} KB";
-    return "${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB";
-  }
-
   Future<void> _deleteComic(_ComicCommentsGroup comic) async {
     var displayName = comic.displayName;
-    var confirmed = await showDialog<bool>(
+    await _confirmAndDeleteCommentManagerItem(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text("确认删除".tl),
-        content: Text("确定要删除《$displayName》及其所有 ${comic.chapters.length} 个章节的评论吗？".tl),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text("取消".tl),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text("删除".tl, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          ),
-        ],
-      ),
+      content: "确定要删除《$displayName》及其所有 ${comic.chapters.length} 个章节的评论吗？".tl,
+      delete: () =>
+          ChapterCommentsStorage.deleteComicComments(comic.sourceKey, comic.comicId),
+      reload: _loadData,
     );
-
-    if (confirmed == true) {
-      var success = await ChapterCommentsStorage.deleteComicComments(comic.sourceKey, comic.comicId);
-      if (success) {
-        await _loadData();
-        if (mounted) {
-          context.showMessage(message: "删除成功".tl);
-        }
-      } else {
-        if (mounted) {
-          context.showMessage(message: "删除失败".tl);
-        }
-      }
-    }
   }
 
   Future<void> _deleteAll() async {
-    var confirmed = await showDialog<bool>(
+    await _deleteAllCommentManagerData(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text("确认删除全部".tl),
-        content: Text("确定要删除所有已保存的章节评论吗？此操作不可恢复。".tl),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text("取消".tl),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text("全部删除".tl, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          ),
-        ],
-      ),
+      content: "确定要删除所有已保存的章节评论吗？此操作不可恢复。".tl,
+      directoryName: "chapter_comments",
+      reload: _loadData,
     );
-
-    if (confirmed == true) {
-      try {
-        var baseDir = Directory("${App.dataPath}/chapter_comments");
-        if (await baseDir.exists()) {
-          await baseDir.delete(recursive: true);
-        }
-        await _loadData();
-        if (mounted) {
-          context.showMessage(message: "已全部删除".tl);
-        }
-      } catch (e) {
-        if (mounted) {
-          context.showMessage(message: "删除失败: $e".tl);
-        }
-      }
-    }
   }
 
   void _openComicChapters(_ComicCommentsGroup comic) {
@@ -435,14 +591,16 @@ class _ChapterCommentsManagerPageState extends State<ChapterCommentsManagerPage>
 
   @override
   Widget build(BuildContext context) {
-    var pageComics = _pageComics;
-    var hasKeyword = _searchController.text.trim().isNotEmpty;
+    var comics = _controller.items;
+    var filteredComics = _controller.filtered;
+    var pageComics = _controller.pageItems;
+    var hasKeyword = _controller.hasKeyword;
 
     return Scaffold(
       appBar: Appbar(
         title: Text("已保存的章节评论".tl),
         actions: [
-          if (_comics.isNotEmpty)
+          if (comics.isNotEmpty)
             IconButton(
               onPressed: _deleteAll,
               icon: const Icon(Icons.delete_forever),
@@ -450,81 +608,48 @@ class _ChapterCommentsManagerPageState extends State<ChapterCommentsManagerPage>
             ),
         ],
       ),
-      body: _loading
+      body: _controller.loading
           ? const Center(child: CircularProgressIndicator())
-          : _comics.isEmpty
-              ? Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.folder_open, size: 64, color: Theme.of(context).colorScheme.outline),
-                      const SizedBox(height: 16),
-                      Text("暂无已保存的评论".tl, style: TextStyle(color: Theme.of(context).colorScheme.outline)),
-                    ],
-                  ),
+          : comics.isEmpty
+              ? const _CommentManagerEmptyHint(
+                  icon: Icons.folder_open,
+                  message: "暂无已保存的评论",
                 )
               : Column(
                   children: [
-                    Container(
-                      padding: const EdgeInsets.all(16),
+                    _CommentManagerSummaryCard(
+                      summary:
+                          "共 ${filteredComics.length} / ${comics.length} 个漫画, $_filteredFiles / $_totalFiles 个章节",
+                      totalSize: _totalSize,
                       margin: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(Icons.storage, color: Theme.of(context).colorScheme.primary),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  "共 ${_filteredComics.length} / ${_comics.length} 个漫画, $_filteredFiles / $_totalFiles 个章节"
-                                      .tl,
-                                ),
-                                Text("占用空间: ${_formatSize(_totalSize)}".tl,
-                                    style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.outline)),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
                     ),
                     Padding(
                       padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
                       child: _buildManagerSearchBox(
                         context: context,
-                        controller: _searchController,
+                        controller: _controller.searchController,
                         hintText: "搜索漫画名、章节名、ID",
-                        onChanged: _onSearchChanged,
+                        onChanged: (value) {
+                          setState(() {
+                            _controller.onSearchChanged(value);
+                          });
+                        },
                       ),
                     ),
-                    if (_filteredComics.isNotEmpty)
+                    if (filteredComics.isNotEmpty)
                       _buildManagerPageSelector(
                         context: context,
-                        currentPage: _currentPage,
-                        totalPages: _maxPage,
+                        currentPage: _controller.currentPage,
+                        totalPages: _controller.maxPage,
                         onPrevPage: _prevPage,
                         onNextPage: _nextPage,
                         onSelectPage: _selectPage,
                       ),
                     Expanded(
-                      child: _filteredComics.isEmpty
-                          ? Center(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(Icons.search_off,
-                                      size: 64, color: Theme.of(context).colorScheme.outline),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    hasKeyword ? "没有匹配的搜索结果".tl : "暂无已保存的评论".tl,
-                                    style: TextStyle(color: Theme.of(context).colorScheme.outline),
-                                  ),
-                                ],
-                              ),
+                      child: filteredComics.isEmpty
+                          ? _CommentManagerEmptyHint(
+                              icon: Icons.search_off,
+                              message: hasKeyword ? "没有匹配的搜索结果" : "暂无已保存的评论",
                             )
                           : ListView.builder(
                               padding: const EdgeInsets.symmetric(horizontal: 8),
@@ -577,13 +702,13 @@ class _ChapterCommentsManagerPageState extends State<ChapterCommentsManagerPage>
                               },
                             ),
                     ),
-                    if (_filteredComics.isNotEmpty)
+                    if (filteredComics.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 8),
                         child: _buildManagerPageSelector(
                           context: context,
-                          currentPage: _currentPage,
-                          totalPages: _maxPage,
+                          currentPage: _controller.currentPage,
+                          totalPages: _controller.maxPage,
                           onPrevPage: _prevPage,
                           onNextPage: _nextPage,
                           onSelectPage: _selectPage,
@@ -606,83 +731,58 @@ class _ChapterCommentsListPage extends StatefulWidget {
 
 class _ChapterCommentsListPageState extends State<_ChapterCommentsListPage> {
   late List<_ChapterCommentsInfo> _allChapters;
-  List<_ChapterCommentsInfo> _filteredChapters = [];
-  final TextEditingController _searchController = TextEditingController();
-  int _currentPage = 1;
+  late final _CommentManagerListController<_ChapterCommentsInfo> _controller;
 
   @override
   void initState() {
     super.initState();
+    _controller = _CommentManagerListController<_ChapterCommentsInfo>(
+      pageSize: _chapterCommentsPageSize,
+      matches: _matchesChapter,
+    );
     _allChapters = List.from(widget.comic.chapters);
     // 按保存时间排序，最新的在前
     _allChapters.sort((a, b) => (b.savedAt ?? DateTime(0)).compareTo(a.savedAt ?? DateTime(0)));
-    _rebuildChapterView();
+    _controller.setItems(_allChapters);
   }
 
   @override
   void dispose() {
-    _searchController.dispose();
+    _controller.dispose();
     super.dispose();
   }
-
-  int get _maxPage => _calculatePageCount(_filteredChapters.length, _chapterCommentsPageSize);
-
-  List<_ChapterCommentsInfo> get _pageChapters =>
-      _slicePageItems(_filteredChapters, _currentPage, _chapterCommentsPageSize);
 
   bool _matchesChapter(_ChapterCommentsInfo chapter, String keyword) {
     return chapter.displayTitle.toLowerCase().contains(keyword) ||
         chapter.epId.toLowerCase().contains(keyword) ||
-        _formatDate(chapter.savedAt).toLowerCase().contains(keyword);
-  }
-
-  void _rebuildChapterView({bool resetPage = false}) {
-    var keyword = _searchController.text.trim().toLowerCase();
-    _filteredChapters = keyword.isEmpty
-        ? List<_ChapterCommentsInfo>.from(_allChapters)
-        : _allChapters.where((chapter) => _matchesChapter(chapter, keyword)).toList();
-
-    if (_filteredChapters.isEmpty) {
-      _currentPage = 1;
-      return;
-    }
-
-    _currentPage = resetPage ? 1 : _normalizePage(_currentPage, _maxPage);
-  }
-
-  void _onSearchChanged(String _) {
-    setState(() {
-      _rebuildChapterView(resetPage: true);
-    });
+        _formatCommentManagerDate(chapter.savedAt, includeTime: true)
+            .toLowerCase()
+            .contains(keyword);
   }
 
   void _nextPage() {
-    if (_currentPage >= _maxPage) {
+    if (!_controller.nextPage()) {
       showToast(message: "已经是最后一页了".tl);
       return;
     }
-    setState(() {
-      _currentPage++;
-    });
+    setState(() {});
   }
 
   void _prevPage() {
-    if (_currentPage <= 1) {
+    if (!_controller.previousPage()) {
       showToast(message: "已经是第一页了".tl);
       return;
     }
-    setState(() {
-      _currentPage--;
-    });
+    setState(() {});
   }
 
   Future<void> _selectPage() async {
     await _selectManagerPage(
       context: context,
-      maxPage: _maxPage,
+      maxPage: _controller.maxPage,
       onSelected: (page) {
         setState(() {
-          _currentPage = page;
+          _controller.selectPage(page);
         });
       },
     );
@@ -694,66 +794,31 @@ class _ChapterCommentsListPageState extends State<_ChapterCommentsListPage> {
       widget.comic.comicId,
       chapter.epId,
     );
-    if (newState != false || mounted) {
-      setState(() {
-        chapter.isLocked = newState;
-      });
-      if (mounted) {
-        context.showMessage(message: newState ? "已锁定，禁止联网更新".tl : "已解锁，允许联网更新".tl);
-      }
-    }
-  }
-
-  String _formatSize(int bytes) {
-    if (bytes < 1024) return "$bytes B";
-    if (bytes < 1024 * 1024) return "${(bytes / 1024).toStringAsFixed(1)} KB";
-    return "${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB";
-  }
-
-  String _formatDate(DateTime? date) {
-    if (date == null) return "";
-    return "${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}";
+    if (!mounted) return;
+    setState(() {
+      chapter.isLocked = newState;
+    });
+    context.showMessage(message: newState ? "已锁定，禁止联网更新".tl : "已解锁，允许联网更新".tl);
   }
 
   Future<void> _deleteChapter(_ChapterCommentsInfo chapter) async {
-    var confirmed = await showDialog<bool>(
+    await _confirmAndDeleteCommentManagerItem(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text("确认删除".tl),
-        content: Text("确定要删除《${chapter.displayTitle}》的评论吗？".tl),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text("取消".tl),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: Text("删除".tl, style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed == true) {
-      var success = await ChapterCommentsStorage.deleteComments(
+      content: "确定要删除《${chapter.displayTitle}》的评论吗？".tl,
+      delete: () => ChapterCommentsStorage.deleteComments(
         widget.comic.sourceKey,
         widget.comic.comicId,
         chapter.epId,
-      );
-      if (success) {
-        setState(() {
-          _allChapters.remove(chapter);
-          _rebuildChapterView();
-        });
+      ),
+      reload: () async {
         if (mounted) {
-          context.showMessage(message: "删除成功".tl);
+          setState(() {
+            _allChapters.remove(chapter);
+            _controller.setItems(_allChapters);
+          });
         }
-      } else {
-        if (mounted) {
-          context.showMessage(message: "删除失败".tl);
-        }
-      }
-    }
+      },
+    );
   }
 
   void _viewChapter(_ChapterCommentsInfo chapter) async {
@@ -788,8 +853,9 @@ class _ChapterCommentsListPageState extends State<_ChapterCommentsListPage> {
 
   @override
   Widget build(BuildContext context) {
-    var pageChapters = _pageChapters;
-    var hasKeyword = _searchController.text.trim().isNotEmpty;
+    var filteredChapters = _controller.filtered;
+    var pageChapters = _controller.pageItems;
+    var hasKeyword = _controller.hasKeyword;
 
     return Scaffold(
       appBar: Appbar(
@@ -803,81 +869,49 @@ class _ChapterCommentsListPageState extends State<_ChapterCommentsListPage> {
         ),
       ),
       body: _allChapters.isEmpty
-          ? Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.insert_drive_file, size: 64, color: Theme.of(context).colorScheme.outline),
-                  const SizedBox(height: 16),
-                  Text("暂无评论文件".tl, style: TextStyle(color: Theme.of(context).colorScheme.outline)),
-                ],
-              ),
+          ? const _CommentManagerEmptyHint(
+              icon: Icons.insert_drive_file,
+              message: "暂无评论文件",
             )
           : Column(
               children: [
-                Container(
-                  padding: const EdgeInsets.all(16),
+                _CommentManagerSummaryCard(
+                  summary:
+                      "共 ${filteredChapters.length} / ${_allChapters.length} 个章节",
+                  totalSize: filteredChapters.fold(
+                    0,
+                    (sum, chapter) => sum + chapter.fileSize,
+                  ),
                   margin: const EdgeInsets.fromLTRB(8, 8, 8, 0),
-                  decoration: BoxDecoration(
-                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.comment, color: Theme.of(context).colorScheme.primary),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text("共 ${_filteredChapters.length} / ${_allChapters.length} 个章节".tl),
-                            Text(
-                              "占用空间: ${_formatSize(_filteredChapters.fold(0, (sum, chapter) => sum + chapter.fileSize))}"
-                                  .tl,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Theme.of(context).colorScheme.outline,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                  icon: Icons.comment,
                 ),
                 Padding(
                   padding: const EdgeInsets.all(8),
                   child: _buildManagerSearchBox(
                     context: context,
-                    controller: _searchController,
+                    controller: _controller.searchController,
                     hintText: "搜索章节名或章节 ID",
-                    onChanged: _onSearchChanged,
+                    onChanged: (value) {
+                      setState(() {
+                        _controller.onSearchChanged(value);
+                      });
+                    },
                   ),
                 ),
-                if (_filteredChapters.isNotEmpty)
+                if (filteredChapters.isNotEmpty)
                   _buildManagerPageSelector(
                     context: context,
-                    currentPage: _currentPage,
-                    totalPages: _maxPage,
+                    currentPage: _controller.currentPage,
+                    totalPages: _controller.maxPage,
                     onPrevPage: _prevPage,
                     onNextPage: _nextPage,
                     onSelectPage: _selectPage,
                   ),
                 Expanded(
-                  child: _filteredChapters.isEmpty
-                      ? Center(
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(Icons.search_off,
-                                  size: 64, color: Theme.of(context).colorScheme.outline),
-                              const SizedBox(height: 16),
-                              Text(
-                                hasKeyword ? "没有匹配的章节".tl : "暂无评论文件".tl,
-                                style: TextStyle(color: Theme.of(context).colorScheme.outline),
-                              ),
-                            ],
-                          ),
+                  child: filteredChapters.isEmpty
+                      ? _CommentManagerEmptyHint(
+                          icon: Icons.search_off,
+                          message: hasKeyword ? "没有匹配的章节" : "暂无评论文件",
                         )
                       : ListView.builder(
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
@@ -891,7 +925,7 @@ class _ChapterCommentsListPageState extends State<_ChapterCommentsListPage> {
                                 leading: const Icon(Icons.comment, color: Colors.blue),
                                 title: Text(chapter.displayTitle),
                                 subtitle: Text(
-                                    "${chapter.comments.length}条评论 · ${_formatSize(chapter.fileSize)} · ${_formatDate(chapter.savedAt)}"
+                                    "${chapter.comments.length}条评论 · ${_formatCommentManagerSize(chapter.fileSize)} · ${_formatCommentManagerDate(chapter.savedAt, includeTime: true)}"
                                         .tl),
                                 trailing: Row(
                                   mainAxisSize: MainAxisSize.min,
@@ -922,13 +956,13 @@ class _ChapterCommentsListPageState extends State<_ChapterCommentsListPage> {
                           },
                         ),
                 ),
-                if (_filteredChapters.isNotEmpty)
+                if (filteredChapters.isNotEmpty)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: _buildManagerPageSelector(
                       context: context,
-                      currentPage: _currentPage,
-                      totalPages: _maxPage,
+                      currentPage: _controller.currentPage,
+                      totalPages: _controller.maxPage,
                       onPrevPage: _prevPage,
                       onNextPage: _nextPage,
                       onSelectPage: _selectPage,
@@ -1002,61 +1036,63 @@ class _ChapterCommentsDetailPageState extends State<_ChapterCommentsDetailPage> 
   }
 
   void _editComment(Map<String, dynamic> comment) {
-    var controller = TextEditingController(text: comment['content'] as String? ?? '');
     showDialog(
       context: context,
-      builder: (context) => AlertDialog(
-        title: Text("编辑评论".tl),
-        content: TextField(
-          controller: controller,
-          maxLines: 5,
-          decoration: InputDecoration(
-            hintText: "输入评论内容".tl,
-            border: const OutlineInputBorder(),
+      builder: (context) => DialogTextController(
+        initialText: comment['content'] as String? ?? '',
+        builder: (context, controller) => AlertDialog(
+          title: Text("编辑评论".tl),
+          content: TextField(
+            controller: controller,
+            maxLines: 5,
+            decoration: InputDecoration(
+              hintText: "输入评论内容".tl,
+              border: const OutlineInputBorder(),
+            ),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text("取消".tl),
-          ),
-          TextButton(
-            onPressed: () async {
-              var newContent = controller.text.trim();
-              if (newContent.isEmpty) {
-                context.showMessage(message: "评论内容不能为空".tl);
-                return;
-              }
-              
-              var updatedComment = Map<String, dynamic>.from(comment);
-              updatedComment['content'] = newContent;
-              
-              var success = await ChapterCommentsStorage.updateComment(
-                widget.sourceKey,
-                widget.comicId,
-                widget.epId,
-                comment['id'] as String,
-                updatedComment,
-              );
-              
-              if (!mounted || !context.mounted) return;
-              if (success) {
-                final row = _comments.indexWhere((c) => c['id'] == comment['id']);
-                if (row >= 0) {
-                  setState(() {
-                    _comments[row] = updatedComment;
-                    _hasChanges = true;
-                  });
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text("取消".tl),
+            ),
+            TextButton(
+              onPressed: () async {
+                var newContent = controller.text.trim();
+                if (newContent.isEmpty) {
+                  context.showMessage(message: "评论内容不能为空".tl);
+                  return;
                 }
-                context.showMessage(message: "编辑成功".tl);
-                Navigator.pop(context);
-              } else {
-                context.showMessage(message: "编辑失败".tl);
-              }
-            },
-            child: Text("保存".tl),
-          ),
-        ],
+
+                var updatedComment = Map<String, dynamic>.from(comment);
+                updatedComment['content'] = newContent;
+
+                var success = await ChapterCommentsStorage.updateComment(
+                  widget.sourceKey,
+                  widget.comicId,
+                  widget.epId,
+                  comment['id'] as String,
+                  updatedComment,
+                );
+
+                if (!mounted || !context.mounted) return;
+                if (success) {
+                  final row = _comments.indexWhere((c) => c['id'] == comment['id']);
+                  if (row >= 0) {
+                    setState(() {
+                      _comments[row] = updatedComment;
+                      _hasChanges = true;
+                    });
+                  }
+                  context.showMessage(message: "编辑成功".tl);
+                  Navigator.pop(context);
+                } else {
+                  context.showMessage(message: "编辑失败".tl);
+                }
+              },
+              child: Text("保存".tl),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1087,7 +1123,7 @@ class _ChapterCommentsDetailPageState extends State<_ChapterCommentsDetailPage> 
         widget.epId,
         comment['id'] as String,
       );
-      
+
       if (success && mounted) {
         setState(() {
           _comments.removeAt(index);

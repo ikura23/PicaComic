@@ -18,40 +18,9 @@ import 'package:pica_comic/foundation/native_animated_texture.dart';
 import 'package:pica_comic/foundation/reader_memory_budget.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 
+import 'support/slim_fixtures_native_texture.dart';
+
 class _FakeReadingData extends Fake implements ReadingData {}
-
-Map<String, dynamic> _texturePayload(int textureId) {
-  return <String, dynamic>{
-    'textureId': textureId,
-    'width': 100,
-    'height': 200,
-    'decodeWidth': 200,
-    'decodeHeight': 400,
-  };
-}
-
-class _RecordedCall {
-  _RecordedCall(this.method, this.arguments);
-
-  final String method;
-  final Object? arguments;
-
-  Map<String, dynamic> get args => (arguments as Map).cast<String, dynamic>();
-}
-
-List<_RecordedCall> _installHandler(
-  Future<Object?> Function(MethodCall call) handler,
-) {
-  final calls = <_RecordedCall>[];
-  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-      .setMockMethodCallHandler(NativeAnimatedTextureBridge.channel, (
-        MethodCall call,
-      ) async {
-        calls.add(_RecordedCall(call.method, call.arguments));
-        return handler(call);
-      });
-  return calls;
-}
 
 /// 受控 ImageStreamCompleter：记录监听器增减与销毁，并允许测试主动推帧。
 class _TrackingCompleter extends ImageStreamCompleter {
@@ -139,7 +108,7 @@ void main() {
   group('NativeAnimatedImageWidget 在途创建竞态', () {
     testWidgets('create 在途时重复视口通知只发起一次创建，完成后只保留一个纹理', (tester) async {
       final createCompleter = Completer<Map<String, dynamic>?>();
-      final calls = _installHandler((call) {
+      final calls = installNativeTextureHandler((call) {
         if (call.method == 'create') {
           return createCompleter.future;
         }
@@ -179,7 +148,7 @@ void main() {
         reason: '同一页 create 在途期间不得重复创建原生解码会话',
       );
 
-      createCompleter.complete(_texturePayload(101));
+      createCompleter.complete(textureResult(textureId: 101));
       await tester.pump();
       await tester.pump();
       expect(find.byType(Texture), findsOneWidget);
@@ -196,7 +165,7 @@ void main() {
 
     testWidgets('create 在途切换文件路径：旧结果晚到仅销毁一次，新路径正常显示', (tester) async {
       final completers = <String, Completer<Map<String, dynamic>?>>{};
-      final calls = _installHandler((call) {
+      final calls = installNativeTextureHandler((call) {
         if (call.method == 'create') {
           final path = (call.arguments as Map)['filePath'] as String;
           final completer = Completer<Map<String, dynamic>?>();
@@ -227,7 +196,7 @@ void main() {
       expect(completers.keys, ['/tmp/motion/old.gif', '/tmp/motion/new.gif']);
 
       // 旧路径结果晚到：必须立即销毁，不得覆盖新页。
-      completers['/tmp/motion/old.gif']!.complete(_texturePayload(201));
+      completers['/tmp/motion/old.gif']!.complete(textureResult(textureId: 201));
       await tester.pump();
       await tester.pump();
       expect(
@@ -236,7 +205,7 @@ void main() {
       );
       expect(find.byType(Texture), findsNothing);
 
-      completers['/tmp/motion/new.gif']!.complete(_texturePayload(202));
+      completers['/tmp/motion/new.gif']!.complete(textureResult(textureId: 202));
       await tester.pump();
       await tester.pump();
       expect(find.byType(Texture), findsOneWidget);
@@ -255,7 +224,7 @@ void main() {
 
     testWidgets('离屏与销毁时在途 create 晚到：结果被回收且不抛异常', (tester) async {
       final createCompleter = Completer<Map<String, dynamic>?>();
-      final calls = _installHandler((call) {
+      final calls = installNativeTextureHandler((call) {
         if (call.method == 'create') {
           return createCompleter.future;
         }
@@ -289,7 +258,7 @@ void main() {
       await tester.pumpWidget(const MaterialApp(home: SizedBox.shrink()));
       await tester.pump();
 
-      createCompleter.complete(_texturePayload(301));
+      createCompleter.complete(textureResult(textureId: 301));
       await tester.pump();
       await tester.pump();
       final disposed = calls
@@ -303,7 +272,7 @@ void main() {
 
     testWidgets('快速离屏再返回：并发创建结果均被回收，仅最新纹理驻留', (tester) async {
       final createCompleters = <Completer<Map<String, dynamic>?>>[];
-      final calls = _installHandler((call) {
+      final calls = installNativeTextureHandler((call) {
         if (call.method == 'create') {
           final completer = Completer<Map<String, dynamic>?>();
           createCompleters.add(completer);
@@ -342,13 +311,13 @@ void main() {
       expect(createCompleters, hasLength(2));
 
       // 新请求先完成，旧请求后完成：旧纹理必须被销毁。
-      createCompleters[1].complete(_texturePayload(402));
+      createCompleters[1].complete(textureResult(textureId: 402));
       await tester.pump();
       await tester.pump();
       expect(find.byType(Texture), findsOneWidget);
       expect(tester.widget<Texture>(find.byType(Texture)).textureId, 402);
 
-      createCompleters[0].complete(_texturePayload(401));
+      createCompleters[0].complete(textureResult(textureId: 401));
       await tester.pump();
       await tester.pump();
       expect(
@@ -371,13 +340,13 @@ void main() {
     testWidgets('create 失败回退后令牌被清理，后续仍可重建而不卡死', (tester) async {
       var createCount = 0;
       var fallbackCount = 0;
-      final calls = _installHandler((call) {
+      final calls = installNativeTextureHandler((call) {
         if (call.method == 'create') {
           createCount++;
           if (createCount == 1) {
             return Future<Object?>.value(null);
           }
-          return Future<Object?>.value(_texturePayload(501));
+          return Future<Object?>.value(textureResult(textureId: 501));
         }
         return Future<Object?>.value(null);
       });
@@ -605,7 +574,7 @@ void main() {
               createCount++;
               final id = nextId++;
               open.add(id);
-              return _texturePayload(id);
+              return textureResult(textureId: id);
             case 'dispose':
               final id = (call.arguments as Map)['textureId'] as int;
               disposed.add(id);

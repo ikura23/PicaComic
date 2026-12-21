@@ -36,6 +36,17 @@ Future<T> withDatabase<T>(
   }
 }
 
+void runSqliteTransaction(Database db, void Function() action) {
+  db.execute('BEGIN TRANSACTION;');
+  try {
+    action();
+    db.execute('COMMIT;');
+  } catch (_) {
+    db.execute('ROLLBACK;');
+    rethrow;
+  }
+}
+
 class DatabaseGateway {
   DatabaseGateway._();
 

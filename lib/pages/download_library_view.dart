@@ -28,6 +28,13 @@ class DownloadLibrarySort {
 
   String get settingValue => '$order${ascending ? 1 : 0}';
 
+  DownloadLibrarySort copyWith({int? order, bool? ascending}) {
+    return DownloadLibrarySort(
+      order: order ?? this.order,
+      ascending: ascending ?? this.ascending,
+    );
+  }
+
   int compareEntries(UnifiedLibraryEntry a, UnifiedLibraryEntry b) {
     final cmp = switch (order) {
       1 => _compareText(
@@ -202,13 +209,15 @@ class DownloadLibraryIndex {
       );
     }
 
-    final indexed = <(int, DownloadLibraryIndexEntry)>[
-      for (var i = 0; i < items.length; i++) (i, items[i]),
-    ];
+    // 默认按时间倒序时，buildUnifiedLibraryEntries 已按 updatedAt 倒序稳定排序；
+    // 原二次排序对所有同键项仅再按下标保序，结果与当前顺序一致，可直接复用。
+    if (items.length < 2 || (sort.order == 0 && !sort.ascending)) {
+      return DownloadLibraryIndex._(items, sort);
+    }
+    final indexed = items.indexed.toList();
     indexed.sort((a, b) {
       final cmp = sort.compareEntries(a.$2.entry, b.$2.entry);
-      if (cmp != 0) return cmp;
-      return a.$1.compareTo(b.$1);
+      return cmp != 0 ? cmp : a.$1.compareTo(b.$1);
     });
     return DownloadLibraryIndex._(
       [for (final item in indexed) item.$2],

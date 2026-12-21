@@ -488,9 +488,8 @@ class CustomReadingData extends ReadingData {
     this.historySubTitle = '',
     this.historyCover = '',
     String? sourceKey,
-    String? downloadId,
-  })  : _sourceKey = sourceKey ?? source?.key ?? '',
-        _downloadId = downloadId;
+    this._downloadId,
+  }) : _sourceKey = sourceKey ?? source?.key ?? '';
 
   final ComicSource? source;
 

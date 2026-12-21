@@ -1,5 +1,4 @@
 import 'dart:typed_data';
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,15 +6,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/reader_strip_image.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 
-Future<Uint8List> _staticPng(int width, int height) async {
-  final image = await createTestImage(width: width, height: height);
-  try {
-    final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-    return bytes!.buffer.asUint8List();
-  } finally {
-    image.dispose();
-  }
-}
+import 'support/slim_fixtures_reader.dart';
 
 void _writeLe16(BytesBuilder builder, int value) {
   builder.addByte(value & 0xFF);
@@ -117,13 +108,13 @@ Future<void> _pumpUntil(
   bool Function() condition, {
   int maxTries = 150,
 }) async {
-  for (var i = 0; i < maxTries && !condition(); i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
-    await tester.pump(const Duration(milliseconds: 20));
-  }
-  expect(condition(), isTrue, reason: '等待图片解码/多帧切换超时');
+  await pumpUntilCondition(
+    tester,
+    condition,
+    maxTries: maxTries,
+    stepMilliseconds: 20,
+    reason: '等待图片解码/多帧切换超时',
+  );
 }
 
 Widget _readerApp(
@@ -165,7 +156,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
 
-    final png = (await tester.runAsync(() => _staticPng(10, 4200)))!;
+    final png = (await tester.runAsync(() => staticPngBytes(10, 4200)))!;
     await tester.pumpWidget(
       _readerApp(MemoryImage(png), semanticLabel: '长条静图'),
     );
@@ -215,7 +206,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
 
-    final png = (await tester.runAsync(() => _staticPng(10, 4200)))!;
+    final png = (await tester.runAsync(() => staticPngBytes(10, 4200)))!;
     await tester.pumpWidget(_readerApp(MemoryImage(png), color: Colors.red));
 
     final comicFinder = find.byType(ComicImage);

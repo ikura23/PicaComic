@@ -610,6 +610,12 @@ class _CreateFolderDialogState extends State<_CreateFolderDialog> {
   bool loading = false;
 
   @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     return ContentDialog(
       title: "新建收藏夹".tl,

@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:dio/dio.dart' show DioException;
 import 'package:pica_comic/foundation/log.dart';
+import 'package:pica_comic/foundation/sqlite_connection.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 /// 本地收藏库中的内部元数据表（不是用户收藏夹名称）。
@@ -55,31 +56,160 @@ void ensureImageFavoriteTombstoneTable(Database db) {
   ''');
 }
 
+/// 确保历史库包含图片收藏表及其重收藏时间列。
+///
+/// `added_at` 为兼容旧库而增量补充的非破坏性列：旧记录默认值为 0，
+/// 无法区分记录产生时间时仍按远端墓碑优先处理，避免破坏合法删除。
+void ensureImageFavoriteTable(Database db) {
+  db.execute('''
+    CREATE TABLE IF NOT EXISTS image_favorites (
+      id TEXT,
+      title TEXT NOT NULL,
+      cover TEXT NOT NULL,
+      ep INTEGER NOT NULL,
+      page INTEGER NOT NULL,
+      other TEXT NOT NULL,
+      added_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (id, ep, page)
+    );
+  ''');
+  final columns = db
+      .select('PRAGMA table_info(image_favorites);')
+      .map((row) => row['name'].toString())
+      .toSet();
+  if (!columns.contains('added_at')) {
+    db.execute(
+      'ALTER TABLE image_favorites '
+      'ADD COLUMN added_at INTEGER NOT NULL DEFAULT 0;',
+    );
+  }
+  ensureImageFavoriteTombstoneTable(db);
+}
+
+/// 在本地重收藏图片前清除同键旧墓碑，并返回用于写入 `added_at` 的时间戳。
+///
+/// 同一数据库内同时存在旧墓碑和重收藏记录时，说明本地删除后已经再次收藏，
+/// 旧墓碑（含因时钟偏差被钳位的墓碑）不应继续覆盖本次重收藏。
+int prepareImageFavoriteReaddTimestamp(
+  Database db,
+  String id,
+  int ep,
+  int page,
+  int nowMs,
+) {
+  ensureImageFavoriteTable(db);
+  var stamp = nowMs;
+  for (final row in db.select(
+    'SELECT deleted_at FROM image_favorite_tombstones '
+    'WHERE id = ? AND ep = ? AND page = ?;',
+    [id, ep, page],
+  )) {
+    final ts = (row['deleted_at'] as num?)?.toInt() ?? 0;
+    if (ts > 0) {
+      final candidate = _imageFavoriteTimestampAfter(ts, nowMs);
+      if (candidate > stamp) {
+        stamp = candidate;
+      }
+    }
+  }
+  for (final row in db.select(
+    'SELECT added_at FROM image_favorites '
+    'WHERE id = ? AND ep = ? AND page = ?;',
+    [id, ep, page],
+  )) {
+    final ts = (row['added_at'] as num?)?.toInt() ?? 0;
+    if (ts > 0) {
+      final sanitized = _sanitizeImageFavoriteAddedAt(ts, nowMs);
+      if (sanitized > stamp) {
+        stamp = sanitized;
+      }
+    }
+  }
+  db.execute(
+    'DELETE FROM image_favorite_tombstones '
+    'WHERE id = ? AND ep = ? AND page = ?;',
+    [id, ep, page],
+  );
+  return stamp;
+}
+
+/// 本地删除图片收藏时使用的删除时间戳。
+///
+/// 同毫秒或系统时间回拨时也必须严格大于已有收藏时间/旧墓碑时间，
+/// 同时将生成的未来偏差限制在同步时钟偏差上限内，避免保留无限未来值。
+int nextImageFavoriteDeleteTimestamp(
+  Database db,
+  String id,
+  int ep,
+  int page,
+  int nowMs,
+) {
+  ensureImageFavoriteTable(db);
+  var stamp = nowMs;
+  void bump(int raw) {
+    if (raw <= 0) return;
+    final candidate = _imageFavoriteTimestampAfter(raw, nowMs);
+    if (candidate > stamp) {
+      stamp = candidate;
+    }
+  }
+
+  for (final row in db.select(
+    'SELECT added_at FROM image_favorites '
+    'WHERE id = ? AND ep = ? AND page = ?;',
+    [id, ep, page],
+  )) {
+    bump((row['added_at'] as num?)?.toInt() ?? 0);
+  }
+  for (final row in db.select(
+    'SELECT deleted_at FROM image_favorite_tombstones '
+    'WHERE id = ? AND ep = ? AND page = ?;',
+    [id, ep, page],
+  )) {
+    bump((row['deleted_at'] as num?)?.toInt() ?? 0);
+  }
+  return stamp;
+}
+
+const int _imageFavoriteMaxFutureSkewMs = 300000;
+
+int _sanitizeImageFavoriteAddedAt(int raw, int nowMs) {
+  if (raw <= 0) return 0;
+  return clampSyncTimestamp(
+    raw,
+    nowMs,
+    maxFutureSkewMs: _imageFavoriteMaxFutureSkewMs,
+  );
+}
+
+/// 严格晚于 [ts] 且不超过允许未来偏差的有界时间戳（[ts] <= 0 时返回 0）。
+int _imageFavoriteTimestampAfter(int ts, int nowMs) {
+  if (ts <= 0) return 0;
+  final clamped = clampSyncTimestamp(
+    ts,
+    nowMs,
+    maxFutureSkewMs: _imageFavoriteMaxFutureSkewMs,
+  );
+  final limit = nowMs + _imageFavoriteMaxFutureSkewMs + 1;
+  return clamped >= limit ? limit : clamped + 1;
+}
+
+int _scaleTimestamp(num value) => value < 100000000000
+    ? (value * 1000).round()
+    : value.round();
+
 /// 解析收藏条目 `time` 字段为毫秒时间戳。
 /// 兼容 `yyyy-MM-dd HH:mm:ss`、`yyyy-MM-dd HH:mm:ss.SSS`、纯整数秒/毫秒与小数秒时间戳。
 int parseFavoriteTimeMillis(Object? rawTime) {
   if (rawTime == null) return 0;
-  if (rawTime is int) {
-    return rawTime < 100000000000 ? rawTime * 1000 : rawTime;
-  }
-  if (rawTime is double) {
-    return rawTime < 100000000000
-        ? (rawTime * 1000).round()
-        : rawTime.round();
-  }
+  if (rawTime is num) return _scaleTimestamp(rawTime);
   final text = rawTime.toString().trim();
   if (text.isEmpty) return 0;
   final asInt = int.tryParse(text);
-  if (asInt != null) {
-    return asInt < 100000000000 ? asInt * 1000 : asInt;
-  }
+  if (asInt != null) return _scaleTimestamp(asInt);
   // 兼容秒级小数时间戳（如 1700000000.123）
   final asDouble = double.tryParse(text);
-  if (asDouble != null && asDouble > 0) {
-    return asDouble < 100000000000
-        ? (asDouble * 1000).round()
-        : asDouble.round();
-  }
+  if (asDouble != null && asDouble > 0) return _scaleTimestamp(asDouble);
   final normalized = text.contains(' ') ? text.replaceFirst(' ', 'T') : text;
   final parsed = DateTime.tryParse(normalized);
   if (parsed != null) {
@@ -112,6 +242,30 @@ int clampSyncTimestamp(int ts, int nowMs, {int maxFutureSkewMs = 300000}) {
   if (ts <= 0) return ts;
   final limit = nowMs + maxFutureSkewMs;
   return ts > limit ? limit : ts;
+}
+
+Map<String, int> _collectTombstones(
+  Database localDb,
+  Database? remoteDb,
+  String table,
+  int nowMs,
+  String Function(Row row) keyOf,
+) {
+  final result = <String, int>{};
+  void collect(Database db) {
+    for (final row in db.select('SELECT * FROM $table;')) {
+      final key = keyOf(row);
+      final ts = clampSyncTimestamp(
+        (row['deleted_at'] as num?)?.toInt() ?? 0,
+        nowMs,
+      );
+      result[key] = max(result[key] ?? 0, ts);
+    }
+  }
+
+  collect(localDb);
+  if (remoteDb != null) collect(remoteDb);
+  return result;
 }
 
 /// 合并结果统计。
@@ -183,57 +337,28 @@ SyncMergeStats mergeLocalFavoritesDatabase(Database localDb, Database remoteDb) 
 
   // 1. 合并条目墓碑（应用时钟偏差钳位，避免超前墙钟墓碑永久压制其他设备）
   final nowMs = DateTime.now().millisecondsSinceEpoch;
-  final itemTombstones = <String, int>{};
   String itemKey(String folder, String target, String type) =>
       '$folder\u0000$target\u0000$type';
-
-  for (final row in localDb.select('SELECT * FROM favorite_tombstones;')) {
-    final k = itemKey(
+  final itemTombstones = _collectTombstones(
+    localDb,
+    remoteTables.contains('favorite_tombstones') ? remoteDb : null,
+    'favorite_tombstones',
+    nowMs,
+    (row) => itemKey(
       row['folder'].toString(),
       row['target'].toString(),
       row['type'].toString(),
-    );
-    final ts = clampSyncTimestamp(
-      (row['deleted_at'] as num?)?.toInt() ?? 0,
-      nowMs,
-    );
-    itemTombstones[k] = max(itemTombstones[k] ?? 0, ts);
-  }
-  if (remoteTables.contains('favorite_tombstones')) {
-    for (final row in remoteDb.select('SELECT * FROM favorite_tombstones;')) {
-      final k = itemKey(
-        row['folder'].toString(),
-        row['target'].toString(),
-        row['type'].toString(),
-      );
-      final ts = clampSyncTimestamp(
-        (row['deleted_at'] as num?)?.toInt() ?? 0,
-        nowMs,
-      );
-      itemTombstones[k] = max(itemTombstones[k] ?? 0, ts);
-    }
-  }
+    ),
+  );
 
   // 2. 合并文件夹墓碑
-  final folderTombstones = <String, int>{};
-  for (final row in localDb.select('SELECT * FROM folder_tombstones;')) {
-    final folder = row['folder'].toString();
-    final ts = clampSyncTimestamp(
-      (row['deleted_at'] as num?)?.toInt() ?? 0,
-      nowMs,
-    );
-    folderTombstones[folder] = max(folderTombstones[folder] ?? 0, ts);
-  }
-  if (remoteTables.contains('folder_tombstones')) {
-    for (final row in remoteDb.select('SELECT * FROM folder_tombstones;')) {
-      final folder = row['folder'].toString();
-      final ts = clampSyncTimestamp(
-        (row['deleted_at'] as num?)?.toInt() ?? 0,
-        nowMs,
-      );
-      folderTombstones[folder] = max(folderTombstones[folder] ?? 0, ts);
-    }
-  }
+  final folderTombstones = _collectTombstones(
+    localDb,
+    remoteTables.contains('folder_tombstones') ? remoteDb : null,
+    'folder_tombstones',
+    nowMs,
+    (row) => row['folder'].toString(),
+  );
 
   // 3. 收集两端所有文件夹及其条目
   final localFolders = _listFavoriteFolders(localDb).toSet();
@@ -245,8 +370,7 @@ SyncMergeStats mergeLocalFavoritesDatabase(Database localDb, Database remoteDb) 
   int deleted = 0;
   int skipped = 0;
 
-  localDb.execute('BEGIN TRANSACTION;');
-  try {
+  runSqliteTransaction(localDb, () {
     // 写回合并后的墓碑表
     final itemTombStmt = localDb.prepare('''
       INSERT OR REPLACE INTO favorite_tombstones (folder, target, type, deleted_at)
@@ -418,12 +542,7 @@ SyncMergeStats mergeLocalFavoritesDatabase(Database localDb, Database remoteDb) 
         }
       }
     }
-
-    localDb.execute('COMMIT;');
-  } catch (_) {
-    localDb.execute('ROLLBACK;');
-    rethrow;
-  }
+  });
 
   return SyncMergeStats(
     added: added,
@@ -464,25 +583,13 @@ SyncMergeStats mergeHistoryDatabase(Database localDb, Database remoteDb) {
       .toSet();
 
   final nowMs = DateTime.now().millisecondsSinceEpoch;
-  final tombstones = <String, int>{};
-  for (final row in localDb.select('SELECT * FROM history_tombstones;')) {
-    final target = row['target'].toString();
-    final ts = clampSyncTimestamp(
-      (row['deleted_at'] as num?)?.toInt() ?? 0,
-      nowMs,
-    );
-    tombstones[target] = max(tombstones[target] ?? 0, ts);
-  }
-  if (remoteTables.contains('history_tombstones')) {
-    for (final row in remoteDb.select('SELECT * FROM history_tombstones;')) {
-      final target = row['target'].toString();
-      final ts = clampSyncTimestamp(
-        (row['deleted_at'] as num?)?.toInt() ?? 0,
-        nowMs,
-      );
-      tombstones[target] = max(tombstones[target] ?? 0, ts);
-    }
-  }
+  final tombstones = _collectTombstones(
+    localDb,
+    remoteTables.contains('history_tombstones') ? remoteDb : null,
+    'history_tombstones',
+    nowMs,
+    (row) => row['target'].toString(),
+  );
 
   final localCols = localDb
       .select('PRAGMA table_info(history);')
@@ -535,8 +642,7 @@ SyncMergeStats mergeHistoryDatabase(Database localDb, Database remoteDb) {
   int deleted = 0;
   int skipped = 0;
 
-  localDb.execute('BEGIN TRANSACTION;');
-  try {
+  runSqliteTransaction(localDb, () {
     final tombStmt = localDb.prepare('''
       INSERT OR REPLACE INTO history_tombstones (target, deleted_at)
       VALUES (?, ?);
@@ -671,12 +777,7 @@ SyncMergeStats mergeHistoryDatabase(Database localDb, Database remoteDb) {
         skipped++;
       }
     }
-
-    localDb.execute('COMMIT;');
-  } catch (_) {
-    localDb.execute('ROLLBACK;');
-    rethrow;
-  }
+  });
 
   // 4. 合并 image_favorites（含删除墓碑，避免已删图片收藏在双端合并后复活）
   final imageStats = _mergeImageFavorites(localDb, remoteDb, remoteTables, nowMs);
@@ -693,26 +794,37 @@ SyncMergeStats mergeHistoryDatabase(Database localDb, Database remoteDb) {
   );
 }
 
+/// 清洗图片收藏的 `other` 字段，确保写入数据库的值始终为合法 JSON 对象字符串。
+String sanitizeImageFavoriteOtherJson(Object? raw) {
+  if (raw is Map) {
+    try {
+      return jsonEncode(raw);
+    } catch (_) {
+      return '{}';
+    }
+  }
+  if (raw is String && raw.trim().isNotEmpty) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return raw;
+      }
+    } catch (_) {}
+  }
+  return '{}';
+}
+
 /// 合并 `image_favorites` 表及其删除墓碑 `image_favorite_tombstones`。
-/// 本地表不存在时创建；远端无该表时仅应用本地墓碑删除。
+/// 本地表不存在时创建并兼容旧库无 `added_at` 列；远端无该表时仅应用本地墓碑删除。
+/// 若重收藏时间晚于（或等于）墓碑时间，则保留收藏并清除旧墓碑；
+/// 旧数据无重收藏时间时仍由墓碑决定，保留合法远端删除。
 SyncMergeStats _mergeImageFavorites(
   Database localDb,
   Database remoteDb,
   Set<String> remoteTables,
   int nowMs,
 ) {
-  localDb.execute('''
-    CREATE TABLE IF NOT EXISTS image_favorites (
-      id TEXT,
-      title TEXT NOT NULL,
-      cover TEXT NOT NULL,
-      ep INTEGER NOT NULL,
-      page INTEGER NOT NULL,
-      other TEXT NOT NULL,
-      PRIMARY KEY (id, ep, page)
-    );
-  ''');
-  ensureImageFavoriteTombstoneTable(localDb);
+  ensureImageFavoriteTable(localDb);
 
   final hasRemoteFav = remoteTables.contains('image_favorites');
   final hasRemoteTomb = remoteTables.contains('image_favorite_tombstones');
@@ -723,25 +835,36 @@ SyncMergeStats _mergeImageFavorites(
   String keyOf(Object? id, Object? ep, Object? page) =>
       '${id?.toString()}\u0000${ep?.toString()}\u0000${page?.toString()}';
 
-  final tombstones = <String, int>{};
-  for (final row in localDb.select('SELECT * FROM image_favorite_tombstones;')) {
-    final k = keyOf(row['id'], row['ep'], row['page']);
-    final ts = clampSyncTimestamp(
-      (row['deleted_at'] as num?)?.toInt() ?? 0,
-      nowMs,
-    );
-    tombstones[k] = max(tombstones[k] ?? 0, ts);
-  }
-  if (hasRemoteTomb) {
-    for (final row
-        in remoteDb.select('SELECT * FROM image_favorite_tombstones;')) {
-      final k = keyOf(row['id'], row['ep'], row['page']);
-      final ts = clampSyncTimestamp(
-        (row['deleted_at'] as num?)?.toInt() ?? 0,
-        nowMs,
-      );
-      tombstones[k] = max(tombstones[k] ?? 0, ts);
+  Map<String, int> readRawTombstones(Database db, String table) {
+    final result = <String, int>{};
+    for (final row in db.select('SELECT * FROM $table;')) {
+      final key = keyOf(row['id'], row['ep'], row['page']);
+      final ts = (row['deleted_at'] as num?)?.toInt() ?? 0;
+      if (ts > (result[key] ?? 0)) {
+        result[key] = ts;
+      }
     }
+    return result;
+  }
+
+  Map<String, int> clampTombstones(Map<String, int> raw) {
+    return {
+      for (final entry in raw.entries)
+        entry.key: clampSyncTimestamp(entry.value, nowMs),
+    };
+  }
+
+  final localTombstonesRaw =
+      readRawTombstones(localDb, 'image_favorite_tombstones');
+  final remoteTombstonesRaw = hasRemoteTomb
+      ? readRawTombstones(remoteDb, 'image_favorite_tombstones')
+      : const <String, int>{};
+  final localTombstones = clampTombstones(localTombstonesRaw);
+  final remoteTombstones = clampTombstones(remoteTombstonesRaw);
+  final tombstones = <String, int>{...localTombstones};
+  for (final entry in remoteTombstones.entries) {
+    tombstones[entry.key] =
+        max(tombstones[entry.key] ?? 0, entry.value);
   }
 
   final localRows = <String, Map<String, Object?>>{};
@@ -749,6 +872,10 @@ SyncMergeStats _mergeImageFavorites(
     localRows[keyOf(row['id'], row['ep'], row['page'])] =
         Map<String, Object?>.from(row);
   }
+  final remoteHasAddedAt = hasRemoteFav &&
+      remoteDb
+          .select('PRAGMA table_info(image_favorites);')
+          .any((row) => row['name'].toString() == 'added_at');
   final remoteRows = <String, Map<String, Object?>>{};
   if (hasRemoteFav) {
     for (final row in remoteDb.select('SELECT * FROM image_favorites;')) {
@@ -762,8 +889,12 @@ SyncMergeStats _mergeImageFavorites(
   int deleted = 0;
   int skipped = 0;
 
-  localDb.execute('BEGIN TRANSACTION;');
-  try {
+  int addedAtOf(Map<String, Object?>? row, {required bool hasColumn}) {
+    if (row == null || !hasColumn) return 0;
+    return (row['added_at'] as num?)?.toInt() ?? 0;
+  }
+
+  runSqliteTransaction(localDb, () {
     final tombStmt = localDb.prepare('''
       INSERT OR REPLACE INTO image_favorite_tombstones (id, ep, page, deleted_at)
       VALUES (?, ?, ?, ?);
@@ -780,12 +911,54 @@ SyncMergeStats _mergeImageFavorites(
       tombStmt.dispose();
     }
 
+    void deleteTombstone(String key) {
+      final parts = key.split('\u0000');
+      if (parts.length != 3) return;
+      final ep = int.tryParse(parts[1]) ?? 0;
+      final page = int.tryParse(parts[2]) ?? 0;
+      localDb.execute(
+        'DELETE FROM image_favorite_tombstones '
+        'WHERE id = ? AND ep = ? AND page = ?;',
+        [parts[0], ep, page],
+      );
+    }
+
     final allKeys = <String>{...localRows.keys, ...remoteRows.keys};
     for (final k in allKeys) {
       final localRow = localRows[k];
       final remoteRow = remoteRows[k];
       final delTs = tombstones[k] ?? 0;
-      if (delTs > 0) {
+      final localTombTs = localTombstones[k] ?? 0;
+      final remoteTombTs = remoteTombstones[k] ?? 0;
+      final rawDelTs = max(
+        localTombstonesRaw[k] ?? 0,
+        remoteTombstonesRaw[k] ?? 0,
+      );
+      final localAddedRaw = addedAtOf(localRow, hasColumn: true);
+      final remoteAddedRaw =
+          addedAtOf(remoteRow, hasColumn: remoteHasAddedAt);
+      final localAdded = clampSyncTimestamp(localAddedRaw, nowMs);
+      final remoteAdded = clampSyncTimestamp(remoteAddedRaw, nowMs);
+
+      // 旧版本同一库内既有收藏记录又有墓碑且收藏无时间戳（未清除墓碑的重收藏），
+      // 且对端没有更新的墓碑时，以重收藏为准并清理旧墓碑；
+      // 若收藏已有明确时间且早于墓碑，仍以更新的合法删除为准。
+      final localLegacyReadd = localRow != null &&
+          localAddedRaw == 0 &&
+          localTombTs > 0 &&
+          remoteTombTs <= localTombTs;
+      final remoteLegacyReadd = remoteRow != null &&
+          remoteAddedRaw == 0 &&
+          remoteTombTs > 0 &&
+          localTombTs <= remoteTombTs;
+      final effectiveDelTs =
+          (localLegacyReadd || remoteLegacyReadd) ? 0 : delTs;
+      final latestAdded = max(
+        localRow != null ? localAdded : 0,
+        remoteRow != null ? remoteAdded : 0,
+      );
+
+      if (effectiveDelTs > 0 && effectiveDelTs > latestAdded) {
         if (localRow != null) {
           localDb.execute(
             'DELETE FROM image_favorites WHERE id = ? AND ep = ? AND page = ?;',
@@ -797,29 +970,88 @@ SyncMergeStats _mergeImageFavorites(
         }
         continue;
       }
+
+      // 重收藏时间不早于墓碑：收藏胜出，清除旧墓碑，避免下次同步再次误删。
+      if (delTs > 0) {
+        deleteTombstone(k);
+      }
+
       if (localRow == null && remoteRow != null) {
+        var stamp = _sanitizeImageFavoriteAddedAt(remoteAddedRaw, nowMs);
+        if (stamp == 0 && delTs > 0) {
+          stamp = _imageFavoriteTimestampAfter(
+            rawDelTs > 0 ? rawDelTs : delTs,
+            nowMs,
+          );
+        }
         localDb.execute('''
-          INSERT OR REPLACE INTO image_favorites (id, title, cover, ep, page, other)
-          VALUES (?, ?, ?, ?, ?, ?);
+          INSERT OR REPLACE INTO image_favorites
+            (id, title, cover, ep, page, other, added_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?);
         ''', [
           remoteRow['id'],
           remoteRow['title'],
           remoteRow['cover'],
           remoteRow['ep'],
           remoteRow['page'],
-          remoteRow['other'] ?? '{}',
+          sanitizeImageFavoriteOtherJson(remoteRow['other']),
+          stamp,
         ]);
         added++;
+      } else if (localRow != null && remoteRow != null) {
+        var stamp = max(
+          _sanitizeImageFavoriteAddedAt(localAddedRaw, nowMs),
+          _sanitizeImageFavoriteAddedAt(remoteAddedRaw, nowMs),
+        );
+        if (stamp == 0 && delTs > 0) {
+          stamp = _imageFavoriteTimestampAfter(
+            rawDelTs > 0 ? rawDelTs : delTs,
+            nowMs,
+          );
+        }
+        if (stamp != localAddedRaw) {
+          localDb.execute('''
+            UPDATE image_favorites
+            SET added_at = ?
+            WHERE id = ? AND ep = ? AND page = ?;
+          ''', [
+            stamp,
+            localRow['id'],
+            localRow['ep'],
+            localRow['page'],
+          ]);
+          updated++;
+        } else {
+          skipped++;
+        }
+      } else if (localRow != null && remoteRow == null) {
+        var stamp = _sanitizeImageFavoriteAddedAt(localAddedRaw, nowMs);
+        if (localAddedRaw == 0 && delTs > 0) {
+          stamp = _imageFavoriteTimestampAfter(
+            rawDelTs > 0 ? rawDelTs : delTs,
+            nowMs,
+          );
+        }
+        if (stamp != localAddedRaw) {
+          localDb.execute('''
+            UPDATE image_favorites
+            SET added_at = ?
+            WHERE id = ? AND ep = ? AND page = ?;
+          ''', [
+            stamp,
+            localRow['id'],
+            localRow['ep'],
+            localRow['page'],
+          ]);
+          updated++;
+        } else {
+          skipped++;
+        }
       } else {
         skipped++;
       }
     }
-
-    localDb.execute('COMMIT;');
-  } catch (_) {
-    localDb.execute('ROLLBACK;');
-    rethrow;
-  }
+  });
 
   return SyncMergeStats(
     added: added,
@@ -962,12 +1194,10 @@ List<String> selectExpiredBackupsToRemove(
 /// 判断异常是否为 WebDAV 429 限流错误。
 bool isRateLimitError(Object error) {
   final msg = error.toString().toLowerCase();
-  if (msg.contains('429') ||
+  return msg.contains('429') ||
       msg.contains('too many requests') ||
-      msg.contains('rate limit')) {
-    return true;
-  }
-  return error is DioException && error.response?.statusCode == 429;
+      msg.contains('rate limit') ||
+      (error is DioException && error.response?.statusCode == 429);
 }
 
 /// 429 退避冷却控制器（纯逻辑，便于单元测试）。

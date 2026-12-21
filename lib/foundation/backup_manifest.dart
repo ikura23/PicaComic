@@ -48,13 +48,6 @@ bool isOptionalBackupFile(String relativeName) {
   return false;
 }
 
-/// 判断备份条目是否为核心必需文件。
-bool isCoreBackupFile(String relativeName) {
-  final normalized = relativeName.replaceAll('\\', '/');
-  return kBackupCoreFiles.contains(normalized) ||
-      kBackupCoreFiles.contains(p.basename(normalized));
-}
-
 /// 校验备份目录后的结果，记录被隔离的非核心损坏文件。
 class BackupVerifyResult {
   const BackupVerifyResult({this.quarantinedFiles = const []});
@@ -92,6 +85,34 @@ Future<({int size, String sha256})> _digestFile(File file) async {
   return (size: size, sha256: digest.value.toString());
 }
 
+Future<Object?> _decodeJsonFile(
+  File file, {
+  required String missingMessage,
+  required String invalidMessage,
+}) async {
+  try {
+    return jsonDecode(await file.readAsString());
+  } on FileSystemException {
+    throw FormatException(missingMessage);
+  } on FormatException {
+    throw FormatException(invalidMessage);
+  }
+}
+
+Future<bool> _matchesExpectedDigest(
+  File file,
+  Map<dynamic, dynamic> expected,
+) async {
+  final ({int size, String sha256}) actual;
+  try {
+    actual = await _digestFile(file);
+  } on FileSystemException {
+    throw const FormatException('备份文件校验失败');
+  }
+  return expected['size'] == actual.size &&
+      expected['sha256'] == actual.sha256;
+}
+
 class _DigestSink implements Sink<Digest> {
   Digest? _value;
 
@@ -115,30 +136,22 @@ class _DigestSink implements Sink<Digest> {
 /// - 未登记的额外条目：抛出 [FormatException]（防夹带污染）。
 Future<BackupVerifyResult> verifyBackupDirectory(Directory root) async {
   final manifest = File(p.join(root.path, backupManifestName));
-  final Object? config;
-  try {
-    config = jsonDecode(
-      await File(p.join(root.path, 'appdata')).readAsString(),
-    );
-  } on FileSystemException {
-    throw const FormatException('备份文件缺失');
-  } on FormatException {
-    throw const FormatException('备份格式不受支持');
-  }
+  final config = await _decodeJsonFile(
+    File(p.join(root.path, 'appdata')),
+    missingMessage: '备份文件缺失',
+    invalidMessage: '备份格式不受支持',
+  );
   if (!await manifest.exists()) {
     if (config is Map && config.containsKey('backupFormat')) {
       throw const FormatException('缺少备份清单');
     }
     return const BackupVerifyResult();
   }
-  final Object? parsed;
-  try {
-    parsed = jsonDecode(await manifest.readAsString());
-  } on FileSystemException {
-    throw const FormatException('备份清单缺失');
-  } on FormatException {
-    throw const FormatException('备份清单已损坏');
-  }
+  final parsed = await _decodeJsonFile(
+    manifest,
+    missingMessage: '备份清单缺失',
+    invalidMessage: '备份清单已损坏',
+  );
   if (parsed is! Map ||
       parsed['version'] != 1 ||
       parsed['files'] is! Map ||
@@ -180,15 +193,7 @@ Future<BackupVerifyResult> verifyBackupDirectory(Directory root) async {
     if (expected is! Map) {
       throw const FormatException('备份文件校验失败');
     }
-    final ({int size, String sha256}) actual;
-    try {
-      actual = await _digestFile(entity);
-    } on FileSystemException {
-      throw const FormatException('备份文件校验失败');
-    }
-    final valid = expected['size'] == actual.size &&
-        expected['sha256'] == actual.sha256;
-    if (valid) continue;
+    if (await _matchesExpectedDigest(entity, expected)) continue;
     if (isOptionalBackupFile(name)) {
       // 非核心附属文件损坏：隔离，不阻断核心数据恢复
       quarantine(entity, name);

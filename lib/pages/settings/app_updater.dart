@@ -29,6 +29,123 @@ enum InstallationType {
   unknown,
 }
 
+String getInstallationTypeDescription(InstallationType type) {
+  switch (type) {
+    case InstallationType.windowsMsix:
+      return 'Windows MSIX 包';
+    case InstallationType.windowsPortable:
+      return 'Windows 便携版 (ZIP)';
+    case InstallationType.linuxDeb:
+      return 'Linux DEB 包';
+    case InstallationType.linuxTar:
+      return 'Linux TAR 包';
+    case InstallationType.macosDmg:
+      return 'macOS DMG 镜像';
+    case InstallationType.androidApk:
+      return 'Android APK';
+    case InstallationType.ios:
+      return 'iOS ipa';
+    case InstallationType.ohos:
+      return 'OHOS HAP';
+    case InstallationType.unknown:
+      return '未知安装类型';
+  }
+}
+
+List<InstallationType> getPlatformInstallationTypes() {
+  return installationTypesForPlatform(
+    isOhos: PlatformUtils.isOhos,
+    isWindows: Platform.isWindows,
+    isLinux: Platform.isLinux,
+    isMacOS: Platform.isMacOS,
+    isIOS: Platform.isIOS,
+    isAndroid: Platform.isAndroid,
+  );
+}
+
+List<InstallationType> installationTypesForPlatform({
+  required bool isOhos,
+  required bool isWindows,
+  required bool isLinux,
+  required bool isMacOS,
+  required bool isIOS,
+  required bool isAndroid,
+}) {
+  final availableTypes = <InstallationType>[];
+  if (isOhos) {
+    availableTypes.add(InstallationType.ohos);
+  } else if (isWindows) {
+    availableTypes.add(InstallationType.windowsMsix);
+    availableTypes.add(InstallationType.windowsPortable);
+  } else if (isLinux) {
+    availableTypes.add(InstallationType.linuxDeb);
+    availableTypes.add(InstallationType.linuxTar);
+  } else if (isMacOS) {
+    availableTypes.add(InstallationType.macosDmg);
+  } else if (isIOS) {
+    availableTypes.add(InstallationType.ios);
+  } else if (isAndroid) {
+    availableTypes.add(InstallationType.androidApk);
+  }
+  return availableTypes;
+}
+
+class InstallationTypeOptionTile extends StatelessWidget {
+  const InstallationTypeOptionTile({
+    super.key,
+    required this.type,
+    required this.onTap,
+  });
+
+  final InstallationType type;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 2),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(4),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              border: Border.all(
+                color: theme.colorScheme.outline.withValues(alpha: 0.3),
+              ),
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.download,
+                  size: 16,
+                  color: theme.colorScheme.primary,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    getInstallationTypeDescription(type),
+                    style: theme.textTheme.bodySmall,
+                  ),
+                ),
+                Icon(
+                  Icons.arrow_forward_ios,
+                  size: 12,
+                  color: theme.colorScheme.outline,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// 更新信息类
 class UpdateInfo {
   final String version;
@@ -110,6 +227,19 @@ String getUpdateDownloadUrlFromAsset(Map<String, dynamic>? asset) {
     return mirrorUrl;
   }
   return asset['browser_download_url'] as String? ?? '';
+}
+
+List<InstallationType> getDownloadableInstallationTypes(
+    List<dynamic> assets, Iterable<InstallationType> platformTypes) {
+  final types = <InstallationType>[];
+  for (final type in platformTypes) {
+    final asset = getUpdateAssetForType(assets, type);
+    final url = getUpdateDownloadUrlFromAsset(asset);
+    if (asset != null && url.isNotEmpty) {
+      types.add(type);
+    }
+  }
+  return types;
 }
 
 String getUpdateFileHashFromAsset(Map<String, dynamic> asset) {
@@ -329,26 +459,7 @@ class AutoUpdater {
     List<InstallationType> availableTypes = [];
 
     try {
-      if (PlatformUtils.isOhos) {
-        availableTypes.add(InstallationType.ohos);
-      } else if (Platform.isWindows) {
-        // Windows 平台支持 MSIX 和 ZIP 便携版
-        availableTypes.add(InstallationType.windowsMsix);
-        availableTypes.add(InstallationType.windowsPortable);
-      } else if (Platform.isLinux) {
-        // Linux 平台支持 DEB 和 TAR.GZ
-        availableTypes.add(InstallationType.linuxDeb);
-        availableTypes.add(InstallationType.linuxTar);
-      } else if (Platform.isMacOS) {
-        // macOS 平台支持 DMG
-        availableTypes.add(InstallationType.macosDmg);
-      } else if (Platform.isIOS) {
-        // iOS 平台通过 Github
-        availableTypes.add(InstallationType.ios);
-      } else if (Platform.isAndroid) {
-        // Android 平台支持 APK
-        availableTypes.add(InstallationType.androidApk);
-      }
+      availableTypes = getPlatformInstallationTypes();
     } catch (e) {
       KazumiLogger().w('Update: detect installation types failed', error: e);
     }
@@ -552,58 +663,12 @@ class AutoUpdater {
                         ),
                         const SizedBox(height: 8),
                         ...updateInfo.availableInstallationTypes.map((type) {
-                          return Container(
-                            margin: const EdgeInsets.symmetric(vertical: 2),
-                            child: Material(
-                              color: Colors.transparent,
-                              child: InkWell(
-                                borderRadius: BorderRadius.circular(4),
-                                onTap: () {
-                                  KazumiDialog.dismiss();
-                                  _downloadUpdateWithType(updateInfo, type);
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 12, vertical: 8),
-                                  decoration: BoxDecoration(
-                                    border: Border.all(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .outline
-                                          .withValues(alpha: 0.3),
-                                    ),
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      Icon(
-                                        Icons.download,
-                                        size: 16,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .primary,
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Text(
-                                          _getInstallationTypeDescription(type),
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .bodySmall,
-                                        ),
-                                      ),
-                                      Icon(
-                                        Icons.arrow_forward_ios,
-                                        size: 12,
-                                        color: Theme.of(context)
-                                            .colorScheme
-                                            .outline,
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
+                          return InstallationTypeOptionTile(
+                            type: type,
+                            onTap: () {
+                              KazumiDialog.dismiss();
+                              _downloadUpdateWithType(updateInfo, type);
+                            },
                           );
                         }),
                       ],
@@ -633,30 +698,6 @@ class AutoUpdater {
         );
       },
     );
-  }
-
-  /// 获取安装类型的描述
-  String _getInstallationTypeDescription(InstallationType type) {
-    switch (type) {
-      case InstallationType.windowsMsix:
-        return 'Windows MSIX 包';
-      case InstallationType.windowsPortable:
-        return 'Windows 便携版 (ZIP)';
-      case InstallationType.linuxDeb:
-        return 'Linux DEB 包';
-      case InstallationType.linuxTar:
-        return 'Linux TAR 包';
-      case InstallationType.macosDmg:
-        return 'macOS DMG 镜像';
-      case InstallationType.androidApk:
-        return 'Android APK';
-      case InstallationType.ios:
-        return 'iOS ipa';
-      case InstallationType.ohos:
-        return 'OHOS HAP';
-      case InstallationType.unknown:
-        return '未知安装类型';
-    }
   }
 
   Future<Map<String, dynamic>?> _selectAndroidApkAsset(
@@ -815,7 +856,7 @@ class AutoUpdater {
       if (asset == null || downloadUrl.isEmpty) {
         KazumiDialog.showToast(
             message:
-                '没有找到 ${_getInstallationTypeDescription(selectedType)} 的下载链接');
+                '没有找到 ${getInstallationTypeDescription(selectedType)} 的下载链接');
         return;
       }
 

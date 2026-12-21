@@ -50,12 +50,7 @@ class ComicDetailsCache {
   void closeForMaintenance() {
     if (_maintenanceClosed) return;
     _maintenanceClosed = true;
-    try {
-      _db.dispose();
-    } catch (_) {
-      // 连接可能已关闭
-    }
-    if (identical(_instance, this)) _instance = null;
+    _disposeConnection();
   }
 
   /// 仅当缓存实例已存在时协同关闭连接，避免无谓创建新实例/文件。
@@ -68,9 +63,15 @@ class ComicDetailsCache {
 
   void close() {
     _maintenanceClosed = false;
+    _disposeConnection();
+  }
+
+  void _disposeConnection() {
     try {
       _db.dispose();
-    } catch (_) {}
+    } catch (_) {
+      // 连接可能已关闭
+    }
     if (identical(_instance, this)) _instance = null;
   }
 
@@ -164,12 +165,13 @@ class ComicDetailsCache {
     try {
       final count =
           _db.select('SELECT COUNT(*) FROM details_cache;').first[0] as int;
-      if (count <= maxEntries) return;
+      final excess = count - maxEntries;
+      if (excess <= 0) return;
       _db.execute(
         'DELETE FROM details_cache WHERE rowid IN ('
         'SELECT rowid FROM details_cache ORDER BY time ASC, rowid ASC LIMIT ?'
         ');',
-        [count - maxEntries],
+        [excess],
       );
     } catch (_) {}
   }

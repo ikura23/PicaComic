@@ -7,6 +7,8 @@ import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/utils/app_share.dart';
 import 'package:pica_comic/utils/translations.dart';
 
+import 'dialog_text_controller.dart';
+
 class FileManagerPage extends StatefulWidget {
   const FileManagerPage({super.key});
 
@@ -48,6 +50,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
   }
 
   Future<void> _loadDirectory(Directory dir) async {
+    if (!mounted) return;
     setState(() {
       loading = true;
       searchQuery = '';
@@ -55,6 +58,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
     });
     try {
       final list = await dir.list().toList();
+      if (!mounted) return;
       list.sort((a, b) {
         final aIsDir = a is Directory;
         final bIsDir = b is Directory;
@@ -67,8 +71,10 @@ class _FileManagerPageState extends State<FileManagerPage> {
       entries = list;
       currentDir = dir;
     } catch (e) {
+      if (!mounted) return;
       entries = [];
     }
+    if (!mounted) return;
     setState(() => loading = false);
   }
 
@@ -346,57 +352,59 @@ class _FileManagerPageState extends State<FileManagerPage> {
     try {
       final content = await file.readAsString();
       if (!mounted) return;
-      final controller = TextEditingController(text: content);
       showDialog(
         context: context,
-        builder: (ctx) => AlertDialog(
-          titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-          contentPadding: const EdgeInsets.all(16),
-          title: Row(
-            children: [
-              Expanded(
-                  child: Text(_entityName(file),
-                      style: const TextStyle(fontSize: 14))),
-              Text('${content.length} chars',
-                  style: TextStyle(fontSize: 12, color: Colors.grey[600])),
-            ],
-          ),
-          content: SizedBox(
-            width: MediaQuery.of(ctx).size.width * 0.9,
-            height: MediaQuery.of(ctx).size.height * 0.6,
-            child: TextField(
-              controller: controller,
-              maxLines: null,
-              expands: true,
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                contentPadding: EdgeInsets.all(12),
+        builder: (ctx) => DialogTextController(
+          initialText: content,
+          builder: (ctx, controller) => AlertDialog(
+            titlePadding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+            contentPadding: const EdgeInsets.all(16),
+            title: Row(
+              children: [
+                Expanded(
+                    child: Text(_entityName(file),
+                        style: const TextStyle(fontSize: 14))),
+                Text('${content.length} chars',
+                    style: TextStyle(fontSize: 12, color: Colors.grey[600])),
+              ],
+            ),
+            content: SizedBox(
+              width: MediaQuery.of(ctx).size.width * 0.9,
+              height: MediaQuery.of(ctx).size.height * 0.6,
+              child: TextField(
+                controller: controller,
+                maxLines: null,
+                expands: true,
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                  contentPadding: EdgeInsets.all(12),
+                ),
               ),
             ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text('关闭'.tl),
+              ),
+              FilledButton(
+                onPressed: () async {
+                  try {
+                    await file.writeAsString(controller.text);
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (mounted) {
+                      context.showMessage(message: '已保存'.tl);
+                    }
+                  } catch (err) {
+                    if (mounted) {
+                      context.showMessage(message: '保存失败: $err');
+                    }
+                  }
+                },
+                child: Text('保存'.tl),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text('关闭'.tl),
-            ),
-            FilledButton(
-              onPressed: () async {
-                try {
-                  await file.writeAsString(controller.text);
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  if (mounted) {
-                    context.showMessage(message: '已保存'.tl);
-                  }
-                } catch (err) {
-                  if (mounted) {
-                    context.showMessage(message: '保存失败: $err');
-                  }
-                }
-              },
-              child: Text('保存'.tl),
-            ),
-          ],
         ),
       );
     } catch (err) {

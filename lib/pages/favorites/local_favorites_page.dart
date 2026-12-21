@@ -419,10 +419,6 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
     );
   }
 
-  bool matchKeyword(String keyword, FavoriteItem comic) {
-    return _matchesKeywordTokens(keyword.split(" "), comic);
-  }
-
   bool _matchesKeywordTokens(List<String> tokens, FavoriteItem comic) {
     for (final k in tokens) {
       if (k.isEmpty) continue;
@@ -460,16 +456,6 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
       return keyword == temp;
     }
     return temp.contains(keyword);
-  }
-
-  // Convert keyword to traditional Chinese to match comics
-  bool matchKeywordT(String keyword, FavoriteItem comic) {
-    return false; // Simplified for now
-  }
-
-  // Convert keyword to simplified Chinese to match comics
-  bool matchKeywordS(String keyword, FavoriteItem comic) {
-    return false; // Simplified for now
   }
 
   @override
@@ -1178,41 +1164,12 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                 child: InkWell(
                   borderRadius: BorderRadius.circular(8),
                   onTap: () async {
-                    int? page = await showDialog<int>(
-                      context: context,
-                      builder: (context) {
-                        TextEditingController controller =
-                            TextEditingController(text: currentPage.toString());
-                        return ContentDialog(
-                          title: "输入页码".tl,
-                          content: TextField(
-                            controller: controller,
-                            keyboardType: TextInputType.number,
-                            decoration: InputDecoration(
-                              labelText: "页码".tl,
-                              hintText: "1-$maxPage",
-                            ),
-                            inputFormatters: <TextInputFormatter>[
-                              FilteringTextInputFormatter.digitsOnly
-                            ],
-                          ).paddingHorizontal(16),
-                          actions: [
-                            Button.filled(
-                              onPressed: () {
-                                int? p = int.tryParse(controller.text);
-                                if (p != null && p >= 1 && p <= maxPage) {
-                                  Navigator.pop(context, p);
-                                } else {
-                                  showToast(message: "页码无效".tl);
-                                }
-                              },
-                              child: Text("确认".tl),
-                            ),
-                          ],
-                        );
-                      },
+                    final page = await showPageNumberDialog(
+                      context,
+                      maxPage,
+                      initialPage: currentPage,
                     );
-                    if (page != null) {
+                    if (page != null && mounted) {
                       setState(() {
                         currentPage = page;
                         scrollController.animateTo(
@@ -1255,11 +1212,12 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
     for (var c in selectedComics.keys) {
       LocalFavoritesManager().deleteComic(widget.folder, c);
     }
+    if (!mounted) return;
     setState(() {
       selectedComics.clear();
       multiSelectMode = false;
-      updateComics();
     });
+    updateComics();
   }
 
   void favoriteOption(String type) {
@@ -1300,11 +1258,12 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
                       LocalFavoritesManager().addComic(selectedFolder!, c);
                     }
                     Navigator.of(context).pop();
+                    if (!mounted) return;
                     setState(() {
                       selectedComics.clear();
                       multiSelectMode = false;
-                      updateComics();
                     });
+                    updateComics();
                   }
                 },
                 child: Text("确认".tl),
@@ -1380,84 +1339,15 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
         context: App.globalContext!,
         builder: (context) {
           var tags = comic.tags;
-          var controller = TextEditingController();
           return ContentDialog(
             title: "编辑标签".tl,
-            content: StatefulBuilder(
-                builder: (context, setState) => SizedBox(
-                      width: 400,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Wrap(
-                            children: tags
-                                .map((e) => Container(
-                                      margin: const EdgeInsets.all(4),
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 8, vertical: 6),
-                                      decoration: BoxDecoration(
-                                          color: Theme.of(context)
-                                              .colorScheme
-                                              .secondaryContainer,
-                                          borderRadius:
-                                              BorderRadius.circular(8)),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(e),
-                                          const SizedBox(
-                                            width: 4,
-                                          ),
-                                          InkWell(
-                                            borderRadius:
-                                                BorderRadius.circular(10),
-                                            child: const Icon(
-                                              Icons.close,
-                                              size: 20,
-                                            ),
-                                            onTap: () {
-                                              tags.remove(e);
-                                              setState(() {});
-                                            },
-                                          )
-                                        ],
-                                      ),
-                                    ))
-                                .toList(),
-                          ),
-                          const SizedBox(
-                            height: 8,
-                          ),
-                          SizedBox(
-                            height: 56,
-                            child: TextField(
-                              controller: controller,
-                              decoration: InputDecoration(
-                                border: const UnderlineInputBorder(),
-                                suffix: IconButton(
-                                  icon: const Icon(Icons.add),
-                                  onPressed: () {
-                                    var value = controller.text;
-                                    if (value.isNotEmpty) {
-                                      controller.clear();
-                                      tags.add(value);
-                                      setState(() {});
-                                    }
-                                  },
-                                ).paddingTop(8),
-                              ),
-                              onSubmitted: (value) {
-                                if (value.isNotEmpty) {
-                                  tags.add(value);
-                                  controller.clear();
-                                  setState(() {});
-                                }
-                              },
-                            ),
-                          ).paddingHorizontal(16),
-                        ],
-                      ),
-                    )),
+            content: SizedBox(
+              width: 400,
+              child: FavoriteTagsEditor(
+                tags: tags,
+                horizontalPadding: 16,
+              ),
+            ),
             actions: [
               Button.filled(
                 onPressed: () {

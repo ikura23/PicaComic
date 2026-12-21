@@ -1,83 +1,9 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pica_comic/foundation/animated_image_accelerator.dart';
 import 'package:pica_comic/foundation/reader_memory_budget.dart';
 
-Uint8List _be32(int value) => Uint8List.fromList([
-  (value >> 24) & 0xFF,
-  (value >> 16) & 0xFF,
-  (value >> 8) & 0xFF,
-  value & 0xFF,
-]);
-
-int _crc32(List<int> data) {
-  var crc = 0xFFFFFFFF;
-  for (final byte in data) {
-    crc ^= byte;
-    for (var i = 0; i < 8; i++) {
-      crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320 : crc >> 1;
-    }
-  }
-  return crc ^ 0xFFFFFFFF;
-}
-
-void _addPngChunk(BytesBuilder out, String type, List<int> data) {
-  final typeBytes = type.codeUnits;
-  out
-    ..add(_be32(data.length))
-    ..add(typeBytes)
-    ..add(data)
-    ..add(_be32(_crc32(<int>[...typeBytes, ...data])));
-}
-
-/// 生成真实合法的 8 位灰度 PNG，纯色内容经 zlib 压缩后体积很小。
-Uint8List _solidPng(int width, int height) {
-  final stride = width + 1;
-  final raw = Uint8List(height * stride);
-  for (var y = 0; y < height; y++) {
-    final rowStart = y * stride;
-    raw[rowStart] = 0;
-    raw.fillRange(rowStart + 1, rowStart + stride, 0x80);
-  }
-  final compressed = ZLibCodec(level: 9).encode(raw);
-  final ihdr = BytesBuilder()
-    ..add(_be32(width))
-    ..add(_be32(height))
-    ..add(const <int>[8, 0, 0, 0, 0]);
-  final out = BytesBuilder()
-    ..add(const <int>[137, 80, 78, 71, 13, 10, 26, 10]);
-  _addPngChunk(out, 'IHDR', ihdr.toBytes());
-  _addPngChunk(out, 'IDAT', compressed);
-  _addPngChunk(out, 'IEND', const <int>[]);
-  return out.toBytes();
-}
-
-Future<({int width, int height, int frameCount})> _decodeStaticFile(
-  File file,
-) async {
-  final codec = await decodeReaderFile(
-    file,
-    file.path,
-    (buffer, {getTargetSize}) =>
-        throw StateError('静态分支不应委托外部 decode'),
-  );
-  try {
-    final frame = await codec.getNextFrame();
-    try {
-      return (
-        width: frame.image.width,
-        height: frame.image.height,
-        frameCount: codec.frameCount,
-      );
-    } finally {
-      frame.image.dispose();
-    }
-  } finally {
-    codec.dispose();
-  }
-}
+import 'support/slim_fixtures_static_image.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -195,11 +121,17 @@ void main() {
       final result = await tester.runAsync(() async {
         final smallFile = File('${tempDir.path}/small.png');
         final wideFile = File('${tempDir.path}/wide.png');
-        await smallFile.writeAsBytes(_solidPng(320, 200), flush: true);
-        await wideFile.writeAsBytes(_solidPng(3000, 1000), flush: true);
+        await smallFile.writeAsBytes(
+          solidPng(320, 200, compressionLevel: 9),
+          flush: true,
+        );
+        await wideFile.writeAsBytes(
+          solidPng(3000, 1000, compressionLevel: 9),
+          flush: true,
+        );
         return (
-          small: await _decodeStaticFile(smallFile),
-          wide: await _decodeStaticFile(wideFile),
+          small: await decodeStaticFile(smallFile),
+          wide: await decodeStaticFile(wideFile),
         );
       });
 

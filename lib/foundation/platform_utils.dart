@@ -3,31 +3,33 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 class PlatformUtils {
-  static final bool isOhos = _detectOhos();
+  static final bool isOhos = detectOhos();
 
-  static bool _detectOhos() {
-    if (kIsWeb) {
-      return false;
-    }
+  /// 检测当前或指定平台快照是否为 OHOS/OpenHarmony（大小写不敏感）。
+  static bool detectOhos({
+    String? operatingSystem,
+    String? operatingSystemVersion,
+    Map<String, String>? environment,
+  }) {
+    if (kIsWeb) return false;
     try {
-      final os = Platform.operatingSystem.toLowerCase();
-      if (os == "ohos" || os == "openharmony") {
-        return true;
-      }
-      final version = Platform.operatingSystemVersion.toLowerCase();
+      final os = (operatingSystem ?? Platform.operatingSystem).toLowerCase();
+      if (os == "ohos" || os == "openharmony") return true;
+      final version =
+          (operatingSystemVersion ?? Platform.operatingSystemVersion).toLowerCase();
       if (version.contains("openharmony") || version.contains("harmony")) {
         return true;
       }
-      final env = Platform.environment;
-      if (env.keys.any((key) => key.toLowerCase().contains('openharmony')) ||
-          env.values.any((value) =>
-              value.toLowerCase().contains('openharmony') ||
-              value.toLowerCase().contains('ohos'))) {
-        return true;
-      }
+      final env = environment ?? Platform.environment;
+      return env.entries.any((entry) {
+        final key = entry.key.toLowerCase();
+        final value = entry.value.toLowerCase();
+        return key.contains('openharmony') ||
+            value.contains('openharmony') ||
+            value.contains('ohos');
+      });
     } catch (_) {
-      // ignore
+      return false;
     }
-    return false;
   }
 }

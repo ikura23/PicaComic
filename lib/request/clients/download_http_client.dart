@@ -4,38 +4,17 @@ import 'package:pica_comic/request/core/dio_factory.dart';
 
 import '../../utils/translations.dart';
 
+String mapDownloadHttpError(DioException e) {
+  if (e.type != DioExceptionType.unknown) {
+    return e.message ?? "未知".tl;
+  }
+  return e.toString().split("\n").elementAtOrNull(1) ?? "Network Error";
+}
+
 class DownloadHttpClient {
   DownloadHttpClient._();
 
   static final DownloadHttpClient instance = DownloadHttpClient._();
-
-  Future<Res<Response<ResponseBody>>> getStream(
-    String url, {
-    Map<String, dynamic> headers = const {},
-    Duration? receiveTimeout,
-    CancelToken? cancelToken,
-  }) async {
-    try {
-      final response = await DioFactory.downloadDio.get<ResponseBody>(
-        url,
-        options: Options(
-          headers: headers,
-          responseType: ResponseType.stream,
-          receiveTimeout: receiveTimeout,
-        ),
-        cancelToken: cancelToken,
-      );
-      return Res(response);
-    } on DioException catch (e) {
-      String? message;
-      if (e.type != DioExceptionType.unknown) {
-        message = e.message ?? "未知".tl;
-      } else {
-        message = e.toString().split("\n").elementAtOrNull(1);
-      }
-      return Res(null, errorMessage: message ?? "Network Error");
-    }
-  }
 
   Future<Res<String>> getPlain(
     String url, {
@@ -57,40 +36,7 @@ class DownloadHttpClient {
       );
       return Res(response.data ?? '');
     } on DioException catch (e) {
-      String? message;
-      if (e.type != DioExceptionType.unknown) {
-        message = e.message ?? "未知".tl;
-      } else {
-        message = e.toString().split("\n").elementAtOrNull(1);
-      }
-      return Res(null, errorMessage: message ?? "Network Error");
-    }
-  }
-
-  Future<Res<void>> download(
-    String url,
-    String savePath, {
-    Map<String, dynamic> headers = const {},
-    CancelToken? cancelToken,
-    ProgressCallback? onReceiveProgress,
-  }) async {
-    try {
-      await DioFactory.downloadDio.download(
-        url,
-        savePath,
-        options: Options(headers: headers),
-        cancelToken: cancelToken,
-        onReceiveProgress: onReceiveProgress,
-      );
-      return const Res(null);
-    } on DioException catch (e) {
-      String? message;
-      if (e.type != DioExceptionType.unknown) {
-        message = e.message ?? "未知".tl;
-      } else {
-        message = e.toString().split("\n").elementAtOrNull(1);
-      }
-      return Res(null, errorMessage: message ?? "Network Error");
+      return Res(null, errorMessage: mapDownloadHttpError(e));
     }
   }
 }

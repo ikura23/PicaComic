@@ -12,7 +12,8 @@ Checks:
     x86_64 APK -> x86_64 only;
     universal APK -> arm64-v8a and x86_64 only.
   - Each ABI contains libapp.so, libflutter.so, libpica_animated_decoder.so,
-    each a non-empty ELF64 little-endian object with e_machine 183
+    each a non-empty ELF64 little-endian shared object with a full 64-byte
+    header, EI_VERSION/e_version 1, e_type ET_DYN and e_machine 183
     (AArch64) for arm64-v8a or 62 (x86-64) for x86_64.
 
 Intended for profile/release builds only (debug APKs lack libapp.so).
@@ -31,7 +32,9 @@ MACHINE_BY_ABI = {"arm64-v8a": 183, "x86_64": 62}
 ELF_MAGIC = b"\x7fELF"
 ELFCLASS64 = 2
 ELFDATA2LSB = 1
-ELF_HEADER_READ = 20
+ELF_VERSION = 1
+ELF_TYPE_DYN = 3
+ELF_HEADER_READ = 64  # e_ident[16] + 48-byte ELF64 file header
 
 
 def _parse_apk_name(name):
@@ -70,12 +73,29 @@ def _check_elf_header(header, abi, entry_name):
         errors.append("%s: not ELF64 (EI_CLASS=%d)" % (entry_name, header[4]))
     if header[5] != ELFDATA2LSB:
         errors.append("%s: not little-endian (EI_DATA=%d)" % (entry_name, header[5]))
+    if header[6] != ELF_VERSION:
+        errors.append(
+            "%s: bad EI_VERSION=%d (expected %d)"
+            % (entry_name, header[6], ELF_VERSION)
+        )
+    e_type = struct.unpack("<H", header[16:18])[0]
+    if e_type != ELF_TYPE_DYN:
+        errors.append(
+            "%s: not a shared object (e_type=%d, expected %d)"
+            % (entry_name, e_type, ELF_TYPE_DYN)
+        )
     machine = struct.unpack("<H", header[18:20])[0]
     expected = MACHINE_BY_ABI[abi]
     if machine != expected:
         errors.append(
             "%s: wrong e_machine=%d (expected %d for %s)"
             % (entry_name, machine, expected, abi)
+        )
+    e_version = struct.unpack("<I", header[20:24])[0]
+    if e_version != ELF_VERSION:
+        errors.append(
+            "%s: bad e_version=%d (expected %d)"
+            % (entry_name, e_version, ELF_VERSION)
         )
     return errors
 

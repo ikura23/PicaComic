@@ -13,11 +13,7 @@ class DataSync extends StateController {
 
   bool _isUploading = false;
 
-  bool get isUploading => _isUploading;
-
   bool _isDownloading = false;
-
-  bool get isDownloading => _isDownloading;
 
   String? _lastError;
 

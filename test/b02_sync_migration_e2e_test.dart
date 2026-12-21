@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:archive/archive.dart' as archive;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:pica_comic/base.dart' show Appdata;
@@ -17,7 +16,9 @@ import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/local_add_comic.dart'
     show isLocalHistoryEntry;
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:sqlite3/sqlite3.dart';
+
+import 'support/slim_fixtures_io.dart';
+import 'support/slim_fixtures_sync_db.dart' as sync_fixture;
 
 /// 构造一个包含全部核心 + 附属文件且带有效清单的备份目录。
 Directory _buildBackupDir(Directory root) {
@@ -61,83 +62,6 @@ Future<void> _writeManifest(Directory root) async {
   final manifest = await buildBackupManifest(files);
   File(p.join(root.path, backupManifestName))
       .writeAsStringSync(jsonEncode(manifest));
-}
-
-Database _createFavoriteDb() {
-  final db = sqlite3.openInMemory();
-  db.execute('''
-    CREATE TABLE folder_sync (
-      folder_name TEXT PRIMARY KEY,
-      time TEXT,
-      key TEXT,
-      sync_data TEXT
-    );
-  ''');
-  db.execute('''
-    CREATE TABLE folder_order (
-      folder_name TEXT PRIMARY KEY,
-      order_value INT
-    );
-  ''');
-  ensureFavoriteTombstoneTables(db);
-  return db;
-}
-
-void _addFavoriteFolder(Database db, String folder, [int order = 0]) {
-  final quoted = quoteSqlIdent(folder);
-  db.execute('''
-    CREATE TABLE IF NOT EXISTS $quoted (
-      target TEXT,
-      name TEXT,
-      author TEXT,
-      type INT,
-      tags TEXT,
-      cover_path TEXT,
-      time TEXT,
-      display_order INT,
-      PRIMARY KEY (target, type)
-    );
-  ''');
-  db.execute(
-    'INSERT OR REPLACE INTO folder_order (folder_name, order_value) VALUES (?, ?);',
-    [folder, order],
-  );
-}
-
-void _insertFav(
-  Database db,
-  String folder, {
-  required String target,
-  required String name,
-  int type = 0,
-  required String time,
-}) {
-  _addFavoriteFolder(db, folder);
-  db.execute('''
-    INSERT OR REPLACE INTO ${quoteSqlIdent(folder)}
-      (target, name, author, type, tags, cover_path, time, display_order)
-    VALUES (?, ?, 'author', ?, 'tag1', 'https://example.com/c.jpg', ?, 0);
-  ''', [target, name, type, time]);
-}
-
-Database _createHistoryDb() {
-  final db = sqlite3.openInMemory();
-  db.execute('''
-    CREATE TABLE history (
-      target TEXT PRIMARY KEY,
-      title TEXT,
-      subtitle TEXT,
-      cover TEXT,
-      time INT,
-      type INT,
-      ep INT,
-      page INT,
-      readEpisode TEXT,
-      max_page INT
-    );
-  ''');
-  ensureHistoryTombstoneTable(db);
-  return db;
 }
 
 void main() {
@@ -295,8 +219,8 @@ void main() {
 
   group('B02 同步合并加固', () {
     test('同秒先删后重加：毫秒时间 > 同秒旧墓碑不被误杀', () {
-      final local = _createFavoriteDb();
-      final remote = _createFavoriteDb();
+      final local = sync_fixture.createFavoriteDb();
+      final remote = sync_fixture.createFavoriteDb();
       addTearDown(() {
         local.dispose();
         remote.dispose();
@@ -308,7 +232,7 @@ void main() {
         ['默认', 'comic_re', '0', delTs],
       );
       // 同秒 12:00:00.500 重新收藏（毫秒时间 > 同秒旧墓碑）
-      _insertFav(
+      sync_fixture.insertFav(
         remote,
         '默认',
         target: 'comic_re',
@@ -339,8 +263,8 @@ void main() {
       );
 
       // 超前墓碑被钳位后不会压制本机正常新增
-      final local = _createFavoriteDb();
-      final remote = _createFavoriteDb();
+      final local = sync_fixture.createFavoriteDb();
+      final remote = sync_fixture.createFavoriteDb();
       addTearDown(() {
         local.dispose();
         remote.dispose();
@@ -353,7 +277,7 @@ void main() {
         ['默认', 'comic_new', '0', farFuture],
       );
       final nowStr = DateTime.now().toIso8601String().replaceFirst('T', ' ');
-      _insertFav(remote, '默认', target: 'comic_new', name: 'New', time: nowStr);
+      sync_fixture.insertFav(remote, '默认', target: 'comic_new', name: 'New', time: nowStr);
       mergeLocalFavoritesDatabase(local, remote);
       // 被钳位到 now+300000 的墓碑仍晚于 now，但本机再等 5 分钟后可恢复；
       // 这里验证墓碑本身被钳位写入（远小于 farFuture）
@@ -368,8 +292,8 @@ void main() {
     });
 
     test('image_favorites 删除墓碑防复活', () {
-      final local = _createHistoryDb();
-      final remote = _createHistoryDb();
+      final local = sync_fixture.createHistoryDb();
+      final remote = sync_fixture.createHistoryDb();
       addTearDown(() {
         local.dispose();
         remote.dispose();
@@ -415,21 +339,21 @@ void main() {
 
     test('含双引号表名通过 quoteSqlIdent 正常读写与合并', () {
       expect(quoteSqlIdent('a"b'), '"a""b"');
-      final local = _createFavoriteDb();
-      final remote = _createFavoriteDb();
+      final local = sync_fixture.createFavoriteDb();
+      final remote = sync_fixture.createFavoriteDb();
       addTearDown(() {
         local.dispose();
         remote.dispose();
       });
       const folder = '含"引号"收藏夹';
-      _insertFav(
+      sync_fixture.insertFav(
         local,
         folder,
         target: 't1',
         name: '本地',
         time: '2026-12-14 10:00:00',
       );
-      _insertFav(
+      sync_fixture.insertFav(
         remote,
         folder,
         target: 't2',
@@ -537,10 +461,8 @@ void main() {
       addTearDown(() => tempDir.deleteSync(recursive: true));
 
       // 构造合法 ZIP 后截断
-      final arc = archive.Archive();
       final payload = utf8.encode(jsonEncode({'settings': List.filled(112, '0')}));
-      arc.addFile(archive.ArchiveFile('appdata', payload.length, payload));
-      final encoded = archive.ZipEncoder().encode(arc)!;
+      final encoded = encodeTestZip({'appdata': payload});
       final full = File(p.join(tempDir.path, 'full.picadata'))
         ..writeAsBytesSync(encoded);
       final fullInspect = await inspectBackupFile(full.path);

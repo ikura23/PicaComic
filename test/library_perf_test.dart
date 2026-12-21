@@ -1,54 +1,17 @@
 // 26121709 第二批：历史、收藏与下载书库列表热点离线回归。
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/history_search_index.dart';
 import 'package:pica_comic/foundation/local_favorites.dart';
-import 'package:pica_comic/network/download_model.dart';
+import 'package:pica_comic/network/base_comic.dart';
+import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/pages/download_page.dart';
 import 'package:pica_comic/pages/favorites/favorites_page.dart';
 import 'package:pica_comic/pages/history_page.dart';
 
-class _FakeDownloadedItem extends DownloadedItem {
-  _FakeDownloadedItem({
-    required this.id,
-    required this.name,
-    required this.epList,
-    required this.downloadedList,
-  });
-
-  @override
-  final String id;
-
-  @override
-  final String name;
-
-  @override
-  String get subTitle => '';
-
-  @override
-  List<String> get tags => const [];
-
-  @override
-  double? comicSize;
-
-  @override
-  DownloadType get type => DownloadType.other;
-
-  final List<String> epList;
-  final List<int> downloadedList;
-
-  @override
-  List<String> get eps => epList;
-
-  @override
-  List<int> get downloadedEps => downloadedList;
-
-  @override
-  Map<String, dynamic> toJson() => const <String, dynamic>{};
-}
+import 'support/slim_fixtures_download.dart';
 
 History _history(
   String target,
@@ -109,12 +72,21 @@ void main() {
     expect(queryHistoryMatches(comics, index, '不存在'), isEmpty);
   });
 
-  test('历史搜索只在关键词或数据变化后重算，避免每次 build 全量扫描', () {
-    final source = File('lib/pages/history_page.dart').readAsStringSync();
-    expect(source, contains('if (!_searchDirty)'));
-    expect(source, contains('_searchDirty = false;'));
-    expect(source, contains('_searchDirty = true;'));
-    expect(source, contains('if (isLocal)'));
+  test('历史搜索覆盖标题/作者/标签多词与容错匹配，空关键词命中全部', () {
+    final doc = HistorySearchDoc(
+      title: '夏日海滩物语',
+      author: '山田太郎',
+      tags: ['female:Swimsuit', '纯爱'],
+    );
+    expect(doc.matchesQuery(''), isTrue);
+    expect(doc.matchesQuery('   '), isTrue);
+    expect(doc.matchesQuery('海滩 山田'), isTrue);
+    expect(doc.matchesQuery('swimsuit'), isTrue);
+    expect(doc.matchesQuery('纯爱'), isTrue);
+    expect(doc.matchesQuery('海滩物'), isTrue);
+    expect(doc.matchesQuery('swimsuitx'), isTrue);
+    expect(doc.matchesQuery('不存在'), isFalse);
+    expect(doc.matchesQuery('海滩 不存在'), isFalse);
   });
 
   test('本地收藏无筛选默认排序零拷贝，标签过滤与标题排序语义不变', () {
@@ -172,43 +144,109 @@ void main() {
     expect(byAdded.map((e) => e.target).toList(), ['2', '1', '3']);
   });
 
-  test('本地收藏筛选排序按键预计算，不再在比较器中逐行线性扫描', () {
-    final source =
-        File('lib/pages/favorites/local_favorites_page.dart').readAsStringSync();
-    expect(source, contains('filterLocalFavoriteComics('));
-    expect(source, contains('final tokens = keyword.split(" ");'));
-    expect(source, contains('final updateTimes = <FavoriteItem, int>{'));
-    expect(source, contains('final readTimes = <FavoriteItem, int>{'));
-  });
+  test('本地收藏阅读状态筛选与更新时间排序语义不变', () {
+    final items = [
+      _favorite('1', 'Beta', '2026-01-02 00:00:00', tags: ['female:Swimsuit']),
+      _favorite('2', 'Alpha', '2026-01-03 00:00:00', tags: ['标签:治愈']),
+      _favorite('3', 'Gamma', '2026-01-01 00:00:00'),
+    ];
 
-  test('主收藏列表复用同步查找与选中集合，避免滚动时逐行扫描', () {
-    final source =
-        File('lib/pages/favorites/main_favorites_page.dart').readAsStringSync();
-    expect(source, contains('final hasFolderSync = folderSync() != null;'));
-    expect(source, contains('return hasFolderSync;'));
-    expect(
-      source,
-      contains('final selectedComics = widget.selectedComics.toSet();'),
+    final unread = filterLocalFavoriteComics(
+      items,
+      readFilterSelect: '未完成',
+      selectedTagFilters: const {},
+      sortMode: 'default',
+      folder: '测试',
     );
-    expect(source, contains('if (selectedComics.contains(comic))'));
+    expect(unread.map((e) => e.target).toList(), ['1', '2', '3']);
+
+    final finished = filterLocalFavoriteComics(
+      items,
+      readFilterSelect: '已完成',
+      selectedTagFilters: const {},
+      sortMode: 'default',
+      folder: '测试',
+    );
+    expect(finished, isEmpty);
+
+    final updated = filterLocalFavoriteComics(
+      items,
+      readFilterSelect: readFilterList[0],
+      selectedTagFilters: const {},
+      sortMode: 'updated_desc',
+      folder: '测试',
+    );
+    expect(updated.map((e) => e.target).toList(), ['2', '1', '3']);
   });
 
-  test('网络多文件夹收藏加载防重入，重复 build 不重复请求', () {
-    final source = File(
-      'lib/pages/favorites/network_favorites_page.dart',
-    ).readAsStringSync();
-    expect(source, contains('if (_loadInProgress) return;'));
-    expect(source, contains('_loadInProgress = false;'));
+  test('收藏条目序列化保持旧备份字段兼容', () {
+    final item = FavoriteItem(
+      target: 'target-1',
+      name: '标题',
+      coverPath: 'cover.jpg',
+      author: '作者',
+      type: FavoriteType.jm,
+      tags: ['female:Swimsuit', '纯爱'],
+    );
+    item.time = '2026-01-02 03:04:05';
+
+    final restored = FavoriteItem.fromJson(item.toJson());
+    expect(restored.target, 'target-1');
+    expect(restored.name, '标题');
+    expect(restored.author, '作者');
+    expect(restored.coverPath, 'cover.jpg');
+    expect(restored.type, FavoriteType.jm);
+    expect(restored.tags, ['female:Swimsuit', '纯爱']);
+    expect(restored.time, '2026-01-02 03:04:05');
+    expect(item.toJson().keys, containsAll([
+      'name',
+      'author',
+      'type',
+      'tags',
+      'target',
+      'coverPath',
+      'time',
+    ]));
+  });
+
+  test('收藏夹名称校验拒绝空名、引号与超长名称', () {
+    expect(validateFolderName(''), isNotNull);
+    expect(validateFolderName('含"引号'), isNotNull);
+    expect(validateFolderName(List.filled(51, '长').join()), isNotNull);
+    expect(validateFolderName('长度正好'.padRight(50, '字')), isNull);
+  });
+
+  testWidgets('网络多文件夹收藏在漫画源缺失时显示错误且不重复请求', (tester) async {
+    var loadFolderCalls = 0;
+    final data = FavoriteData(
+      key: 'missing_fav_source',
+      title: '网络收藏',
+      multiFolder: true,
+      loadComic: (page, [folder]) async =>
+          const Res<List<BaseComic>>.error('漫画源不支持网络收藏'),
+      loadFolders: ([String? comicId]) async {
+        loadFolderCalls++;
+        return const Res<Map<String, String>>.error('漫画源不支持网络收藏');
+      },
+    );
+    await tester.pumpWidget(
+      MaterialApp(home: NetworkFavoritePage(data)),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('请先添加对应漫画源'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(loadFolderCalls, 0);
   });
 
   testWidgets('下载详情章节用集合判断已下载章节，显示结果不变', (tester) async {
     final episodes = List<String>.generate(90, (i) => '第${i + 1}话');
     final downloaded = [for (var i = 0; i < episodes.length; i += 3) i];
-    final item = _FakeDownloadedItem(
+    final item = FakeDownloadedItem(
       id: 'perf-downloaded',
       name: '性能测试漫画',
-      epList: episodes,
-      downloadedList: downloaded,
+      eps: episodes,
+      downloadedEps: downloaded,
     );
     final logic = DownloadPageLogic();
     addTearDown(logic.dispose);
@@ -224,8 +262,19 @@ void main() {
 
     expect(find.text('第1话'), findsOneWidget);
     expect(find.byIcon(Icons.download_done), findsWidgets);
-    final source = File('lib/pages/download_page.dart').readAsStringSync();
-    expect(source, contains('final downloadedEpSet = downloadedEps.toSet();'));
-    expect(RegExp(r'downloadedEps\.contains').hasMatch(source), isFalse);
+    expect(
+      find.descendant(
+        of: find.ancestor(of: find.text('第1话'), matching: find.byType(InkWell)),
+        matching: find.byIcon(Icons.download_done),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: find.ancestor(of: find.text('第2话'), matching: find.byType(InkWell)),
+        matching: find.byIcon(Icons.download_done),
+      ),
+      findsNothing,
+    );
   });
 }
