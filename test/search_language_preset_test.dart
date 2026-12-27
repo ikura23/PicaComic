@@ -315,6 +315,40 @@ void main() {
       );
     }
 
+    testWidgets('窄屏 EH 加载和失败时语言按钮不覆盖搜索框', (tester) async {
+      _configureView(tester, const Size(360, 800));
+      ComicSource.sources = [
+        ComicSource.named(
+          name: 'E-Hentai',
+          key: 'ehentai',
+          filePath: '',
+          searchPageData: SearchPageData.named(
+            enableLanguageFilter: true,
+            loadPage: (keyword, page, options) async {
+              await Future<void>.delayed(const Duration(milliseconds: 500));
+              return const Res<List<BaseComic>>.error('EH 已封禁当前 IP，剩余 1 小时 12 分钟。');
+            },
+          ),
+        ),
+      ];
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(useMaterial3: true),
+        home: const SearchResultPage(keyword: 'sample', sourceKey: 'ehentai'),
+      ));
+      void checkHeader() {
+        final input = tester.getRect(find.byType(TextField).first);
+        final chip = tester.getRect(find.byKey(const ValueKey('search_lang_chip_any')));
+        expect(input.bottom, lessThanOrEqualTo(chip.top));
+        expect(input.height, greaterThanOrEqualTo(36));
+      }
+      await tester.pump(const Duration(milliseconds: 50));
+      checkHeader();
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('1 小时 12 分钟'), findsOneWidget);
+      checkHeader();
+    });
+
     testWidgets('结果页切换来源到不支持语言过滤的源时，不携带旧源 language 条件', (tester) async {
       installSources();
       appdata.settings[69] = '1'; // 全局中文

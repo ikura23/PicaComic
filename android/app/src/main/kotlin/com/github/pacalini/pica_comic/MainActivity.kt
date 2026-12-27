@@ -178,6 +178,10 @@ class MainActivity: FlutterFragmentActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"pica_comic/settings").setMethodCallHandler{
                 call, res ->
+            if (call.method == "backupFreeBytes") {
+                res.success(cacheDir.usableSpace)
+                return@setMethodCallHandler
+            }
             if(call.method == "link") {
                 val primary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     Intent(

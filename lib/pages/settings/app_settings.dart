@@ -735,18 +735,55 @@ void clearUserData(BuildContext context) {
           ));
 }
 
+bool _exportRunning = false;
+
 void exportDataSetting(BuildContext context) {
   void export(bool includeDownloads) async {
-    var dialog = showLoadingDialog(context, allowCancel: false);
-    var res = await runExportData(includeDownloads);
-    if (context.mounted) {
-      if (res) {
-        dialog.close();
-        showToast(message: "成功导出".tl);
-      } else {
-        dialog.close();
-        showToast(message: "导出失败".tl);
-      }
+    if (_exportRunning) {
+      showToast(message: '上次导出仍在处理，请稍候'.tl);
+      return;
+    }
+    _exportRunning = true;
+    final status = ValueNotifier<String>('正在整理资料');
+    final job = BackupJob((message) => status.value = message);
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final route = DialogRoute<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PopScope(
+        canPop: false,
+        child: ValueListenableBuilder<String>(
+          valueListenable: status,
+          builder: (_, text, _) => ContentDialog(
+            title: '导出用户数据'.tl,
+            dismissible: false,
+            content: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                const LinearProgressIndicator(),
+                const SizedBox(height: 14),
+                Text(text),
+              ]),
+            ),
+            actions: [
+              if (!job.cancelled && text != '正在保存备份')
+                TextButton(onPressed: () {
+                  job.cancel();
+                  status.value = '正在取消并清理临时文件';
+                }, child: Text('取消'.tl)),
+            ],
+          ),
+        ),
+      ),
+    );
+    navigator.push(route);
+    try {
+      final ok = await runExportData(includeDownloads, job: job);
+      showToast(message: ok ? '成功导出'.tl : job.cancelled ? '已取消导出'.tl : job.failure ?? '导出失败'.tl);
+    } finally {
+      if (route.isActive) navigator.removeRoute(route);
+      route.completed.whenComplete(status.dispose);
+      _exportRunning = false;
     }
   }
 
@@ -755,22 +792,22 @@ void exportDataSetting(BuildContext context) {
         context: context,
         builder: (context) => fluent.ContentDialog(
               title: Text("导出用户数据".tl),
-              content: Text("将导出设置, 账号, 历史记录, 下载内容, 本地收藏, 本地漫画文件夹, 漫画评论, 章节评论等数据".tl),
+              content: Text("仅导出资料包含账号、设置、历史、收藏、漫画源和评论。本地漫画只保留书库记录，迁移后可能需重新关联。选择「资料和下载」还会打包下载目录中的文件。".tl),
               actions: [
                 fluent.Button(
                     onPressed: () => App.globalBack(), child: Text("取消".tl)),
                 fluent.Button(
                     onPressed: () {
                       App.globalBack();
-                      export(false);
+                      export(true);
                     },
-                    child: Text("导出不含下载的数据".tl)),
+                    child: Text("资料和下载".tl)),
                 fluent.FilledButton(
                     onPressed: () {
                       App.globalBack();
-                      export(true);
+                      export(false);
                     },
-                    child: Text("导出所有数据".tl))
+                    child: Text("仅导出资料".tl))
               ],
             ));
     return;
@@ -780,20 +817,20 @@ void exportDataSetting(BuildContext context) {
       context: context,
       builder: (context) => ContentDialog(
             title: "导出用户数据".tl,
-            content: Text("将导出设置, 账号, 历史记录, 下载内容, 本地收藏, 本地漫画文件夹, 漫画评论, 章节评论等数据".tl).paddingHorizontal(16).paddingVertical(8),
+            content: Text("仅导出资料包含账号、设置、历史、收藏、漫画源和评论。本地漫画只保留书库记录，迁移后可能需重新关联。选择「资料和下载」还会打包下载目录中的文件。".tl).paddingHorizontal(16).paddingVertical(8),
             actions: [
               Button.text(
                   onPressed: () {
                     App.globalBack();
-                    export(false);
+                    export(true);
                   },
-                  child: Text("导出不含下载的数据".tl)),
+                  child: Text("资料和下载".tl)),
               Button.filled(
                   onPressed: () {
                     App.globalBack();
-                    export(true);
+                    export(false);
                   },
-                  child: Text("导出所有数据".tl))
+                  child: Text("仅导出资料".tl))
             ],
           ));
 }

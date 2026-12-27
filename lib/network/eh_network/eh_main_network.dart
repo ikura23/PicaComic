@@ -1,3 +1,4 @@
+import 'package:pica_comic/network/eh_network/eh_response.dart';
 import 'dart:collection';
 import 'dart:convert';
 
@@ -88,6 +89,7 @@ class EhNetwork {
 
     await cookieJar.saveFromResponse(Uri.parse(url), shouldAdd);
 
+    cookies = await cookieJar.loadForRequest(Uri.parse(url));
     var res = "";
     for (var cookie in cookies) {
       res += "${cookie.name}=${cookie.value}; ";
@@ -100,6 +102,7 @@ class EhNetwork {
       }
     }
     if (res.length < 2) {
+      cookiesStr = "";
       return "";
     }
     cookiesStr = res.substring(0, res.length - 2);
@@ -137,13 +140,15 @@ class EhNetwork {
       }
 
       await getCookies(true);
-      if ((data.data).substring(0, 4) == "Your") {
+      final ban = ehBanMessage(data.data);
+      if (ban != null) {
         dio.delete(url);
-        return const Res(null,
-            errorMessage: "Your IP address has been temporarily banned");
+        return Res(null, errorMessage: ban);
       }
       return Res(data.data);
     } on DioException catch (e) {
+      final ban = ehBanMessage(e.response?.data);
+      if (ban != null) return Res(null, errorMessage: ban);
       String? message;
       if (e.type != DioExceptionType.unknown) {
         message = e.message ?? "未知".tl;
@@ -180,11 +185,15 @@ class EhNetwork {
           options: Options(headers: {
             "user-agent": webUA,
             ...?headers,
-            "host": Uri.parse(ehBaseUrl).host,
+            "host": Uri.parse(ehApiUrl).host,
             "Cookie": cookiesStr
           }));
+      final ban = ehBanMessage(res.data);
+      if (ban != null) return Res(null, errorMessage: ban);
       return Res(res.data);
     } on DioException catch (e) {
+      final ban = ehBanMessage(e.response?.data);
+      if (ban != null) return Res(null, errorMessage: ban);
       String? message;
       if (e.type != DioExceptionType.unknown) {
         message = e.message ?? "未知".tl;
@@ -220,8 +229,12 @@ class EhNetwork {
     dio.interceptors.add(CookieManagerSql(cookieJar));
     try {
       var res = await dio.post<String>(url, data: data);
+      final ban = ehBanMessage(res.data);
+      if (ban != null) return Res(null, errorMessage: ban);
       return Res(res.data ?? "");
     } on DioException catch (e) {
+      final ban = ehBanMessage(e.response?.data);
+      if (ban != null) return Res(null, errorMessage: ban);
       String? message;
       if (e.type != DioExceptionType.unknown) {
         message = e.message ?? "未知".tl;
@@ -247,7 +260,7 @@ class EhNetwork {
             "referer": "https://forums.e-hentai.org/index.php?",
             "accept":
                 "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7",
-            "accept-encoding": "gzip, deflate, br",
+            "accept-encoding": "gzip",
             "accept-language": "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7",
             "user-agent": appdata.implicitData[3],
           },
@@ -266,7 +279,7 @@ class EhNetwork {
     }
   }
 
-  Future<bool> validateCookies() async {
+  Future<bool> validateCookies({void Function(String)? onBan}) async {
     String url = "https://e-hentai.org/home.php";
     await getCookies(false, url);
     var options = BaseOptions(
@@ -281,12 +294,21 @@ class EhNetwork {
     try {
       var res = await dio.get(url, options,
           cookieJar: cookieJar, expiredTime: CacheExpiredTime.no);
+      final ban = ehBanMessage(res.data);
+      if (ban != null) {
+        onBan?.call(ban);
+        return false;
+      }
       if (res.statusCode == 200) {
         ehentai.data['name'] = "PLACEHOLDER";
         return true;
       } else {
         return false;
       }
+    } on DioException catch (e) {
+      final ban = ehBanMessage(e.response?.data);
+      if (ban != null) onBan?.call(ban);
+      return false;
     } catch (e, s) {
       LogManager.addLog(LogLevel.error, "Network", "$e\n$s");
       return false;

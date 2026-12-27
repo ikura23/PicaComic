@@ -64,7 +64,8 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
           if(e.toString().contains("Maximum image loading limit reached")) {
             rethrow;
           }
-          if (e.toString().contains("Your IP address")) {
+          if (e.toString().contains("Your IP address") ||
+              e.toString().contains("EH 已封禁当前 IP")) {
             rethrow;
           }
           if (e is BadRequestException) {

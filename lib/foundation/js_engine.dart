@@ -1,3 +1,4 @@
+import 'package:pica_comic/network/eh_network/eh_response.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -343,6 +344,7 @@ class JsEngine with _JSEngineApi {
     String? error;
     var targetUrl = req["url"]?.toString() ?? '';
     final healthMgr = SourceHealthManager.instance;
+    final eh = isEhHost(Uri.tryParse(targetUrl)?.host ?? '');
     final isJmRequest = healthMgr.isJmApiUrl(targetUrl);
     final isJmImage = healthMgr.isJmImageUrl(targetUrl);
 
@@ -358,6 +360,12 @@ class JsEngine with _JSEngineApi {
       var headers = Map<String, dynamic>.from(req["headers"] ?? {});
       if (headers["user-agent"] == null && headers["User-Agent"] == null) {
         headers["User-Agent"] = webUA;
+      }
+      // Dart HttpClient transparently decodes gzip, not Brotli. Some EH
+      // scripts copy the browser's Accept-Encoding into forum login requests.
+      if (eh && req['bytes'] != true) {
+        headers.removeWhere((key, _) => key.toLowerCase() == 'accept-encoding');
+        headers['accept-encoding'] = 'gzip';
       }
       // 严格对齐测速通道与实际请求通道：jmUseDirect=true 走强制直连 _directDio，false 走当前代理 _dio
       final activeDio =
@@ -438,7 +446,10 @@ class JsEngine with _JSEngineApi {
       }
     } catch (e) {
       final statusCode = e is DioException ? e.response?.statusCode : null;
-      error = formatFriendlyNetworkError(
+      if (eh && e is DioException) {
+        error = ehBanMessage(e.response?.data);
+      }
+      error ??= formatFriendlyNetworkError(
         e,
         statusCode: statusCode,
         sourceName: (isJmRequest || isJmImage) ? '禁漫' : null,
@@ -451,6 +462,13 @@ class JsEngine with _JSEngineApi {
         .forEach((name, values) => headers[name] = values.join(','));
 
     dynamic body = response?.data;
+    if (eh && req['bytes'] != true) {
+      if (body is List<int>) {
+        body = utf8.decode(body, allowMalformed: true).trimLeft();
+      }
+      // Intercept before installed scripts can reduce the response to "IP".
+      error ??= ehResponseError(body);
+    }
     if (body is List<int>) {
       // Binary indexes must not pass through UTF-8 decoding.
       body = req["bytes"] == true

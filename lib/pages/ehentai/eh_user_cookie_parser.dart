@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'eh_cookie_input.dart';
 import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/utils/translations.dart';
 
@@ -43,6 +44,7 @@ class _EhUserCookieParserState extends State<EhUserCookieParser>
 
   @override
   void dispose() {
+    scaleController.dispose();
     cookieDataController.dispose();
     super.dispose();
   }
@@ -88,19 +90,8 @@ class _EhUserCookieParserState extends State<EhUserCookieParser>
       showToast(message: "空的内容不能解析哦".tl);
       return {};
     }
-    cookieMap = {};
-    final rawCookieData = cookieDataController.text;
-    final cookieDataPairs = rawCookieData.split('\n');
-    for (var pair in cookieDataPairs) {
-      final splitData = pair.split(':');
-      if (splitData.length != 2) {
-        showToast(message:  "cookie 信息格式可能有误".tl);
-        continue;
-      }
-      final key = splitData[0].trim();
-      final value = splitData[1].trim();
-      cookieMap[key] = value;
-    }
+    cookieMap = parseEhCookies(cookieDataController.text);
+    if (cookieMap.isEmpty) showToast(message: '未识别到 EH Cookie'.tl);
     return cookieMap;
   }
 }

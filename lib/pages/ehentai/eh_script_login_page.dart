@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+import 'eh_site.dart';
+import 'package:flutter/services.dart';
+import 'eh_cookie_input.dart';
 
 import 'package:flutter/material.dart';
 import 'package:pica_comic/foundation/app.dart';
@@ -30,8 +33,9 @@ class EhScriptLoginPage extends StatefulWidget {
 }
 
 class _EhScriptLoginPageState extends State<EhScriptLoginPage> {
-  late final _controllers =
-      widget.fields.map((_) => TextEditingController()).toList();
+  late final _controllers = widget.fields
+      .map((_) => TextEditingController())
+      .toList();
   bool _busy = false;
   String? _error;
   DesktopWebview? _desktop;
@@ -45,13 +49,36 @@ class _EhScriptLoginPageState extends State<EhScriptLoginPage> {
     super.dispose();
   }
 
+  Future<void> _pasteCookies() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted || _busy) return;
+    final parsed = parseEhCookies(data?.text ?? '');
+    if (!parsed.containsKey('ipb_member_id') ||
+        !parsed.containsKey('ipb_pass_hash')) {
+      setState(() => _error = '请复制包含 ipb_member_id 和 ipb_pass_hash 的 Cookie');
+      return;
+    }
+    for (var i = 0; i < widget.fields.length; i++) {
+      _controllers[i].text = parsed[widget.fields[i]] ?? '';
+    }
+    setState(() => _error = null);
+  }
+
   Future<void> _login() async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final values = _controllers.map((c) => c.text).toList();
+      final values = _controllers.map((c) => c.text.trim()).toList();
+      final fields = Map.fromIterables(widget.fields, values);
+      if ([
+        'ipb_member_id',
+        'ipb_pass_hash',
+      ].any((k) => fields[k]?.isNotEmpty != true)) {
+        setState(() => _error = '请填写会员 ID 和登录凭证');
+        return;
+      }
       bool success;
       try {
         success = await widget.validateCookies(values);
@@ -64,10 +91,12 @@ class _EhScriptLoginPageState extends State<EhScriptLoginPage> {
         });
         await verified.future;
         if (!mounted) return;
-        final cookies = await SingleInstanceCookieJar.instance!
-            .loadForRequest(Uri.parse(challenge.url));
-        if (!cookies.any((cookie) =>
-            cookie.name == 'cf_clearance' && cookie.value.isNotEmpty)) {
+        final cookies = await SingleInstanceCookieJar.instance!.loadForRequest(
+          Uri.parse(challenge.url),
+        );
+        if (!cookies.any(
+          (cookie) => cookie.name == 'cf_clearance' && cookie.value.isNotEmpty,
+        )) {
           setState(() => _error = 'Cloudflare 验证未完成'.tl);
           return;
         }
@@ -76,7 +105,26 @@ class _EhScriptLoginPageState extends State<EhScriptLoginPage> {
       }
       if (!mounted) return;
       if (success) {
-        Navigator.of(context).pop(true);
+        // The EH script validates on the forum. Set only the user-provided
+        // login fields on the other EH origin, never forward response cookies.
+        final jar = SingleInstanceCookieJar.instance;
+        if (jar != null) {
+          final uri = Uri.https('exhentai.org', '/');
+          for (final key in ehCookieFields) {
+            await jar.delete(uri, key);
+          }
+          await jar.saveFromResponse(uri, [
+            for (final key in ehCookieFields)
+              Cookie(key, fields[key] ?? '')
+                ..domain = '.exhentai.org'
+                ..secure = true
+                ..expires = (fields[key] ?? '').isEmpty
+                    ? DateTime.utc(1970)
+                    : null,
+          ]);
+        }
+        if (mounted) await showEhAccessResult(context);
+        if (mounted) Navigator.of(context).pop(true);
       } else {
         setState(() => _error = '登录失败'.tl);
       }
@@ -106,8 +154,10 @@ class _EhScriptLoginPageState extends State<EhScriptLoginPage> {
         if (!await widget.checkStatus!(currentUrl, title)) return false;
         final cookies = await getCookies();
         if (closed || !mounted) return false;
-        await SingleInstanceCookieJar.instance!
-            .saveFromResponse(Uri.parse(currentUrl), cookies);
+        await SingleInstanceCookieJar.instance!.saveFromResponse(
+          Uri.parse(currentUrl),
+          cookies,
+        );
         await widget.onLoginSuccess?.call();
         if (closed || !mounted) return false;
         succeeded = true;
@@ -174,7 +224,8 @@ class _EhScriptLoginPageState extends State<EhScriptLoginPage> {
               url = (await controller.getUrl())?.toString() ?? url;
               if (!route.isCurrent) return;
               if (await validate(
-                  () async => await controller.getCookies(url) ?? <Cookie>[])) {
+                () async => await controller.getCookies(url) ?? <Cookie>[],
+              )) {
                 if (route.isCurrent) navigator.pop();
               }
             },
@@ -183,7 +234,8 @@ class _EhScriptLoginPageState extends State<EhScriptLoginPage> {
               title = await controller.getTitle() ?? '';
               if (!route.isCurrent) return;
               if (await validate(
-                  () async => await controller.getCookies(url) ?? <Cookie>[])) {
+                () async => await controller.getCookies(url) ?? <Cookie>[],
+              )) {
                 if (route.isCurrent) navigator.pop();
               }
             },
@@ -192,6 +244,7 @@ class _EhScriptLoginPageState extends State<EhScriptLoginPage> {
         await navigator.push(route);
         closed = true;
       }
+      if (mounted && succeeded) await showEhAccessResult(context);
       if (mounted && succeeded) Navigator.of(context).pop(true);
     } catch (e) {
       if (mounted) setState(() => _error = e.toString());
@@ -204,7 +257,7 @@ class _EhScriptLoginPageState extends State<EhScriptLoginPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text('登录'.tl)),
+      appBar: AppBar(title: Text('EH 登录'.tl)),
       body: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Center(
@@ -212,6 +265,15 @@ class _EhScriptLoginPageState extends State<EhScriptLoginPage> {
             width: 400,
             child: Column(
               children: [
+                EhSiteSelector(busy: _busy),
+                OutlinedButton.icon(
+                  onPressed: _busy ? null : _pasteCookies,
+                  icon: const Icon(Icons.content_paste),
+                  label: Text('粘贴整段 Cookie'.tl),
+                ),
+                const SizedBox(height: 12),
+                const Text('前两项必填，igneous 和 star 可选。'),
+                const SizedBox(height: 16),
                 for (var i = 0; i < widget.fields.length; i++)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 16),
@@ -226,13 +288,19 @@ class _EhScriptLoginPageState extends State<EhScriptLoginPage> {
                     ),
                   ),
                 if (_error != null)
-                  Text(_error!,
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.error)),
+                  Text(
+                    _error!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
                 if (_busy)
                   const CircularProgressIndicator()
                 else
-                  FilledButton(onPressed: _login, child: Text('登录'.tl)),
+                  FilledButton(
+                    onPressed: _login,
+                    child: Text('使用 Cookie 登录'.tl),
+                  ),
                 if (widget.loginUrl != null && widget.checkStatus != null)
                   TextButton(
                     onPressed: _busy ? null : _webLogin,

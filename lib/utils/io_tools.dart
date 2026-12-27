@@ -10,13 +10,13 @@ import 'package:pica_comic/foundation/animated_image_accelerator.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_file_dialog/flutter_file_dialog.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pica_comic/base.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/comic_details_cache.dart';
 import 'package:pica_comic/foundation/data_migration.dart';
-import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/appdata_rollback_state.dart';
 import 'package:pica_comic/foundation/history.dart';
@@ -362,32 +362,59 @@ Future<void> checkDownloadPath() async {
   }
 }
 
+class BackupJob {
+  bool cancelled = false;
+  File? _signal;
+  String? failure;
+  final void Function(String) progress;
+  BackupJob(this.progress);
+
+  void cancel() {
+    cancelled = true;
+    final file = _signal;
+    if (file != null && file.parent.existsSync()) {
+      try {
+        file.createSync();
+      } on FileSystemException {
+        // A full disk can prevent marker creation. The main isolate still
+        // discards the result and removes this job's staging directory.
+      }
+    }
+  }
+
+  void check() {
+    if (cancelled) throw const FileSystemException('已取消导出');
+  }
+}
+
 Future<String?> writeBackupArchive(
   String path,
   String appdataString,
   String? downloadPath,
   String outPath, {
   bool portable = false,
+  String? cancelPath,
+  SendPort? progress,
+  int? availableBytes,
 }) async {
+  final signal = cancelPath == null ? null : File(cancelPath);
+  void check() {
+    if (signal?.existsSync() == true) throw const FileSystemException('已取消导出');
+  }
   final files = <String, File>{};
-  final stage = await Directory(path).createTemp('backup_export_');
+  await File(outPath).parent.create(recursive: true);
+  final stage = await File(outPath).parent.createTemp('backup_export_');
   File? tempOutput;
   void addEntry(String name, String source) {
     final normalized = name.replaceAll('\\', '/');
     if (files.containsKey(normalized)) throw const FormatException('备份条目重复');
+    check();
     final original = File(source);
     if (original.absolute.path == File(outPath).absolute.path) return;
-    if (normalized.startsWith('download/')) {
-      files[normalized] = original;
-    } else {
-      final frozen = File('${stage.path}/payload/$normalized');
-      frozen.parent.createSync(recursive: true);
-      files[normalized] = original.copySync(frozen.path);
-    }
+    files[normalized] = original;
   }
 
   try {
-    await File(outPath).parent.create(recursive: true);
     // 每次导出使用独立随机临时文件名，绝不按前缀扫描目录删除其它文件。
     final random = Random();
     File? uniqueTemp;
@@ -447,32 +474,20 @@ Future<String?> writeBackupArchive(
     var detailsCache = File("$path${pathSep}details_cache.db");
     var localComicFolders = File("$path${pathSep}local_comic_folders.json");
     var localAddComicUi = File("$path${pathSep}local_add_comic_ui.json");
-    var localAddComic = Directory("$path${pathSep}local_add_comic");
-    var localAddComicMarker = File("${stage.path}/local_add_comic.marker");
-    if (!localFavorite.existsSync()) {
-      localFavorite.createSync();
+    void includeOrDefault(File source, String fallback) {
+      final file = source.existsSync() ? source : (File(p.join(stage.path, source.name))..writeAsStringSync(fallback));
+      addEntry(source.name, file.path);
     }
-    if (!history.existsSync()) {
-      history.createSync();
-    }
-    if (!localComicFolders.existsSync()) {
-      localComicFolders.createSync();
-      localComicFolders.writeAsStringSync("[]");
-    }
-    if (!localAddComicUi.existsSync()) {
-      localAddComicUi.createSync();
-      localAddComicUi.writeAsStringSync("{}");
-    }
-    addEntry(localFavorite.name, localFavorite.path.replaceAll("\\", "/"));
-    addEntry(history.name, history.path);
+    includeOrDefault(localFavorite, '');
+    includeOrDefault(history, '');
+    includeOrDefault(localComicFolders, '[]');
+    includeOrDefault(localAddComicUi, '{}');
     if (translationStore.existsSync()) {
       addEntry(translationStore.name, translationStore.path);
     }
     if (detailsCache.existsSync()) {
       addEntry(detailsCache.name, detailsCache.path);
     }
-    addEntry(localComicFolders.name, localComicFolders.path);
-    addEntry(localAddComicUi.name, localAddComicUi.path);
     final cookiesDb = File("$path/cookies.db");
     if (cookiesDb.existsSync()) {
       addEntry('cookies.db', cookiesDb.path);
@@ -490,30 +505,90 @@ Future<String?> writeBackupArchive(
         }
       }
     }
-    if (localAddComic.existsSync()) {
-      localAddComicMarker.writeAsStringSync("");
-      addEntry(localAddComicMarker.name, localAddComicMarker.path);
-      addDirectoryToZip(localAddComic, 'local_add_comic');
-    }
+    // Local archive copies belong to the device. Omit the restore marker too:
+    // a marker without payload would erase the receiving device's library.
     addOptionalDirectoryWithMarker('chapter_comments');
     addOptionalDirectoryWithMarker('comic_comments');
     if (downloadPath != null) {
+      final target = p.canonicalize(downloadPath);
+      final dataDir = p.canonicalize(path);
+      final managed = p.join(dataDir, 'local_add_comic');
+      if (p.equals(target,dataDir) || p.isWithin(target,dataDir) ||
+          p.equals(target,managed) || p.isWithin(managed,target) ||
+          p.isWithin(target,p.canonicalize(stage.path))) {
+        throw const FileSystemException('下载目录与应用资料目录重叠');
+      }
       addDirectoryToZip(Directory(downloadPath), 'download');
     }
+    check();
+    var total = 0;
+    var snapshotBytes = 0;
+    for (final entry in files.entries) {
+      check();
+      final length = entry.value.lengthSync();
+      total += length;
+      if (!entry.key.startsWith('download/')) snapshotBytes += length;
+    }
+    final available = availableBytes;
+    final overhead = files.length * 2048 + (256 << 20);
+    if (available != null && available < total * 2 + snapshotBytes + overhead) {
+      throw const FileSystemException('可用空间不足，已停止导出');
+    }
+    String mb(int n) => (n / 1048576).toStringAsFixed(1);
+    final clock = Stopwatch()..start();
+    void report(String phase, int done, {bool force = false}) {
+      check();
+      if (!force && clock.elapsedMilliseconds < 180) return;
+      clock.reset();
+      progress?.send('$phase · $done/${files.length} 个文件 · 约 ${mb(total)} MB');
+    }
+    var done = 0;
+    report('准备备份', 0, force: true);
+    for (final key in files.keys.toList()) {
+      check();
+      if (key.startsWith('download/')) continue;
+      final frozen = File(p.join(stage.path,'payload',key));
+      frozen.parent.createSync(recursive:true);
+      final sink = frozen.openWrite();
+      try {
+        await sink.addStream(files[key]!.openRead().map((chunk) {
+          check();
+          return chunk;
+        }));
+      } finally {
+        await sink.close();
+      }
+      files[key] = frozen;
+      report('复制资料', ++done);
+    }
+    var hashed = 0;
+    report('校验', 0, force: true);
     final manifest = File('${stage.path}/$backupManifestName');
     await manifest.writeAsString(
-      jsonEncode(await buildBackupManifest(files)),
+      jsonEncode(await buildBackupManifest(files,onChunk: (size) {
+        check();
+        hashed += size;
+        if (clock.elapsedMilliseconds >= 180) {
+          progress?.send('校验 · ${mb(hashed)} / ${mb(total)} MB');
+          clock.reset();
+        }
+      })),
       flush: true,
     );
+    done = 0;
+    report('打包', 0, force: true);
     final encode = createPortableZipWriter(tempFile.path, portable: portable);
     try {
       for (final entry in files.entries) {
+        check();
         await encode.addFile(entry.key, entry.value.path);
+        report('打包', ++done);
       }
       await encode.addFile(backupManifestName, manifest.path);
     } finally {
       await encode.close();
     }
+    check();
     await tempFile.rename(outPath);
     return null;
   } catch (e) {
@@ -562,15 +637,17 @@ Future<void> _flushBackupData() async {
 }
 
 Future<String> exportDataToFile(bool includeDownload, String outPath,
-        {int? syncVersion}) =>
+        {int? syncVersion, BackupJob? job}) =>
     _backups.run(() => _exportDataToFile(includeDownload, outPath,
-        syncVersion: syncVersion));
+        syncVersion: syncVersion, job:job));
 
 Future<String> _exportDataToFile(
   bool includeDownload,
   String outPath, {
   int? syncVersion,
+  BackupJob? job,
 }) async {
+  job?.check();
   var path = App.dataPath;
   try {
     await _flushBackupData();
@@ -626,16 +703,31 @@ Future<String> _exportDataToFile(
     final staging = await destination.parent.createTemp('picadata-');
     try {
       final output = File('${staging.path}/backup.picadata');
-      var res = await compute<List<String?>, String?>(
-        (message) => writeBackupArchive(
-          message[0]!,
-          message[1]!,
-          message[2],
-          message[3]!,
-        ),
-        [path, appdataString, downloadPath, output.path],
-      );
-      if (res != null) throw Exception(res);
+      job?.check();
+      final available = Platform.isAndroid
+          ? await const MethodChannel('pica_comic/settings').invokeMethod<int>('backupFreeBytes')
+          : null;
+      if (Platform.isAndroid && available == null) {
+        throw const FileSystemException('无法确认剩余空间');
+      }
+      job?.check();
+      final events = ReceivePort();
+      events.listen((event) {
+        if (job != null && !job.cancelled) job.progress(event as String);
+      });
+      job?._signal = File(p.join(staging.path, 'cancel'));
+      try {
+        final res = await compute<List<Object?>, String?>(
+          (m) => writeBackupArchive(m[0] as String, m[1] as String, m[2] as String?, m[3] as String,
+              cancelPath:m[4] as String?,progress:m[5] as SendPort, availableBytes: m[6] as int?),
+          [path, appdataString, downloadPath, output.path,job?._signal?.path,events.sendPort, available],
+        );
+        job?.check();
+        if (res != null) throw Exception(res);
+      } finally {
+        job?._signal = null;
+        events.close();
+      }
       await output.rename(outPath);
     } finally {
       try {
@@ -651,25 +743,24 @@ Future<String> _exportDataToFile(
   return outPath;
 }
 
-Future<bool> runExportData(bool includeDownload) async {
+Future<bool> runExportData(bool includeDownload, {BackupJob? job}) async {
+  Directory? ownDir;
   try {
-    var outPath = '${App.cachePath}/userdata.picadata';
+    final String outPath;
     if (App.isDesktop) {
-      final FileSaveLocation? result =
-          await getSaveLocation(suggestedName: 'userData.picadata');
+      final result = await getSaveLocation(suggestedName: 'userData.picadata');
       if (result == null) {
-        return true;
+        job?.cancel();
+        return false;
       }
       outPath = result.path;
+    } else {
+      ownDir = await Directory(App.cachePath).createTemp('manual_backup_');
+      outPath = p.join(ownDir.path, 'userdata.picadata');
     }
-    await exportDataToFile(includeDownload, outPath);
-
-    var dialog = showLoadingDialog(
-      App.globalContext!,
-      barrierDismissible: false,
-      allowCancel: false,
-    );
-
+    await exportDataToFile(includeDownload, outPath, job: job);
+    job?.check();
+    job?.progress('正在保存备份');
     if (PlatformUtils.isOhos) {
       await downloadManager.init();
       var downloadPath = downloadManager.path;
@@ -684,14 +775,26 @@ Future<bool> runExportData(bool includeDownload) async {
       await File(outPath).copy(targetFile.path);
       await File(outPath).delete();
     } else if (App.isMobile) {
-      await _saveWithMobileDialog(outPath);
-      File(outPath).delete();
+      final saved = await FlutterFileDialog.saveFile(
+        params: SaveFileDialogParams(sourceFilePath: outPath),
+      );
+      if (saved == null) {
+        job?.cancel();
+        return false;
+      }
     }
-
-    dialog.close();
   } catch (e, s) {
-    LogManager.addLog(LogLevel.error, "IO", "$e\n$s");
+    if (e.toString().contains('空间')) job?.failure = '无法确认有足够的可用空间，已停止导出';
+    if (job?.cancelled != true) LogManager.addLog(LogLevel.error, 'IO', '$e\n$s');
     return false;
+  } finally {
+    if (ownDir != null) {
+      try {
+        await ownDir.delete(recursive: true);
+      } on FileSystemException {
+        LogManager.addLog(LogLevel.warning, 'IO', '备份临时目录清理失败');
+      }
+    }
   }
   return true;
 }

@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'eh_site.dart';
 
 import 'package:flutter/material.dart';
 import 'package:pica_comic/base.dart';
@@ -59,6 +60,7 @@ class _EhLoginPageState extends State<EhLoginPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    EhSiteSelector(busy: logging),
                     const Text(
                       "Cookies",
                       style: TextStyle(fontSize: 18),
@@ -118,7 +120,7 @@ class _EhLoginPageState extends State<EhLoginPage> {
                                 cookieParserController.show();
                                 setState(() {});
                               },
-                              child: Text('通过 cookie 身份信息快速填写'.tl),
+                              child: Text('粘贴整段 Cookie 登录'.tl),
                             ),
                     ),
                     const SizedBox(
@@ -210,6 +212,7 @@ class _EhLoginPageState extends State<EhLoginPage> {
         Button.outlined(
           onPressed: () {
             final cookieMap = cookieParserController.parse();
+            if (cookieMap.isEmpty) return;
             setState(() {
               c1.text = cookieMap['ipb_member_id'] ?? '';
               c2.text = cookieMap['ipb_pass_hash'] ?? '';
@@ -316,11 +319,12 @@ class _EhLoginPageState extends State<EhLoginPage> {
         .saveFromResponse(Uri.parse("https://exhentai.org"), cookies);
 
     // EhNetwork().getUserName().then((b) {
-    EhNetwork().validateCookies().then((b) async {
+    String? ban;
+    EhNetwork().validateCookies(onBan: (message) => ban = message).then((b) async {
       if (!mounted) return;
       if (b) {
-        context.pop();
-        showToast(message: "登录成功".tl);
+        await showEhAccessResult(context);
+        if (mounted) context.pop();
       } else {
         await EhNetwork()
             .cookieJar
@@ -329,7 +333,7 @@ class _EhLoginPageState extends State<EhLoginPage> {
             .cookieJar
             .deleteUri(Uri.parse('https://exhentai.org'));
         if (!mounted) return;
-        showToast(message: "登录失败".tl);
+        showToast(message: ban ?? "登录失败".tl);
         setState(() {
           logging = false;
         });

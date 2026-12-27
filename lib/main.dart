@@ -42,6 +42,7 @@ import 'package:window_manager/window_manager.dart';
 import 'components/components.dart';
 import 'components/migration_dialog.dart';
 import 'network/webdav.dart';
+import 'foundation/backup_cleanup.dart';
 import 'utils/native_migration_bridge.dart';
 import 'utils/translations.dart';
 
@@ -61,6 +62,13 @@ void main(List<String> args) {
       };
       // 开启高刷新率触控重采样，平滑 90/120/144Hz 滑动与翻页手势。
       GestureBinding.instance.resamplingEnabled = true;
+      if (App.isAndroid) {
+        await App.init();
+        await _runGuardedStartupTask('清理中断的导出', () async {
+          final count = await cleanInterruptedExports(App.dataPath, App.cachePath);
+          if (count > 0) debugPrint('PicaComic: removed $count interrupted backup directories');
+        });
+      }
       await init();
       // 液态玻璃仅在使用时预热着色器；关闭时跳过高开销预编译。
       if (appdata.settings.length > 103 && appdata.settings[103] == '1') {

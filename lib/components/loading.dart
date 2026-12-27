@@ -108,7 +108,9 @@ class NetworkError extends StatelessWidget {
               const SizedBox(height: 14),
               if (!isEmptyStateHint) ...[
                 Text(
-                  cfe != null ? "需要完成安全验证".tl : "暂时连不上".tl,
+                  displayMessage.contains('EH 已封禁当前 IP')
+                      ? '当前 IP 被封禁'
+                      : cfe != null ? "需要完成安全验证".tl : "暂时连不上".tl,
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         fontWeight: FontWeight.w600,
                         color: cs.onSurface,

@@ -166,9 +166,17 @@ class MePage extends StatelessWidget {
   ) async {
     if (_openingContinueRead) return;
     _openingContinueRead = true;
+    OverlayEntry? progress;
+    final delay = Timer(const Duration(milliseconds: 150), () {
+      if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) return;
+      progress = OverlayEntry(builder: (_) => const Positioned.fill(
+        child: IgnorePointer(child: Center(child: CircularProgressIndicator())),
+      ));
+      Overlay.of(context).insert(progress!);
+    });
     try {
       if (isLocalHistoryEntry(item)) {
-        openLocalHistory(item);
+        await openLocalHistory(item);
         return;
       }
       final ok = await openHistoryReader(
@@ -181,6 +189,9 @@ class MePage extends StatelessWidget {
         toComicPageWithHistory(context, item);
       }
     } finally {
+      delay.cancel();
+      progress?.remove();
+      progress?.dispose();
       _openingContinueRead = false;
     }
   }

@@ -3163,13 +3163,23 @@ class LocalLibraryController extends ChangeNotifier {
     }
   }
 
+  // Repeated opens reuse the chapter index, never page images or file handles.
+  ({String path, DateTime modified, int size, LocalGalleryComicScan scan})? _lastArchive;
+
   Future<LocalLibraryComic?> loadComicByPath(String comicPath) async {
     await initialize();
     await LocalComicMetadataStore.instance.ensureLoaded();
-    if (isSupportedLocalArchivePath(comicPath) && File(comicPath).existsSync()) {
-      final scan = await scanLocalGalleryArchive(comicPath);
-      if (scan == null) return null;
-      return _buildArchiveComic(scan, folderId: "");
+    if (isSupportedLocalArchivePath(comicPath)) {
+      final stat = await File(comicPath).stat();
+      if (stat.type == FileSystemEntityType.file) {
+        final last = _lastArchive;
+        final scan = last != null && last.path == comicPath &&
+            last.modified == stat.modified && last.size == stat.size
+            ? last.scan : await scanLocalGalleryArchive(comicPath);
+        if (scan == null) return null;
+        _lastArchive = (path: comicPath, modified: stat.modified, size: stat.size, scan: scan);
+        return _buildArchiveComic(scan, folderId: "");
+      }
     }
     final directory = Directory(comicPath);
     if (!await directory.exists()) {

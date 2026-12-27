@@ -5,6 +5,8 @@ import 'package:pica_comic/components/components.dart';
 import 'package:pica_comic/foundation/app.dart';
 import 'package:pica_comic/foundation/app_page_route.dart';
 import 'package:pica_comic/foundation/history.dart';
+import 'package:pica_comic/foundation/comic_source/comic_source.dart';
+import 'package:pica_comic/foundation/comic_details_cache.dart';
 import 'package:pica_comic/pages/comic_page.dart';
 import 'package:pica_comic/pages/reader/comic_reading_page.dart';
 import 'package:pica_comic/pages/local_add_comic.dart';
@@ -63,8 +65,7 @@ class _HistoryReaderLaunchPageState extends State<HistoryReaderLaunchPage> {
       }
       return;
     }
-    final routeName =
-        page is ComicPage ? '/ComicPage' : '/ComicReadingPage';
+    final routeName = page is ComicPage ? '/ComicPage' : '/ComicReadingPage';
     Navigator.of(context).pushReplacement(
       AppPageRoute(
         builder: (_) => page,
@@ -134,14 +135,14 @@ Future<Widget?> buildHistoryReaderPage({
   if (type == "local-folder".hashCode ||
       (history != null && isLocalHistoryEntry(history))) {
     try {
-      final comic =
-          await LocalLibraryController.instance.loadComicByPath(target);
+      final comic = await LocalLibraryController.instance.loadComicByPath(
+        target,
+      );
       if (comic == null) {
         showToast(message: '本地漫画不存在或无法读取'.tl);
         return null;
       }
-      final readEp =
-          ep > 0 ? ep : ((history?.ep ?? 0) > 0 ? history!.ep : 1);
+      final readEp = ep > 0 ? ep : ((history?.ep ?? 0) > 0 ? history!.ep : 1);
       final readPage = page > 0 ? page : (history?.page ?? 0);
       return ComicReadingPage(
         comic.isArchive
@@ -177,12 +178,32 @@ Future<Widget?> buildHistoryReaderPage({
       showToast(message: '漫画源不支持阅读'.tl);
       return null;
     }
-    final res = await source.loadComicInfo!(target);
-    if (res.error) {
-      showToast(message: res.errorMessageWithoutNull);
-      return null;
+    ComicInfoData? cached;
+    try {
+      cached = ComicDetailsCache().find(source.key, target);
+    } catch (_) {
+      // A missing or unavailable cache must not prevent online reading.
     }
-    final comic = res.data;
+    final ComicInfoData comic;
+    if (cached != null &&
+        cached.sourceKey == source.key &&
+        cached.comicId == target &&
+        (cached.chapters?.length ?? 1) >= readEp &&
+        (cached.chapters == null || source.key == 'ehentai')) {
+      comic = cached;
+    } else {
+      final res = await source.loadComicInfo!(target);
+      if (res.error) {
+        showToast(message: res.errorMessageWithoutNull);
+        return null;
+      }
+      comic = res.data;
+      try {
+        ComicDetailsCache().update(source.key, target, comic);
+      } catch (_) {
+        // Best effort only.
+      }
+    }
     return ComicReadingPage(
       CustomReadingData(
         target,

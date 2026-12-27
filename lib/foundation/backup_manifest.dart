@@ -58,13 +58,14 @@ class BackupVerifyResult {
 
 /// File digests detect accidental corruption. They do not authenticate a sender.
 Future<Map<String, dynamic>> buildBackupManifest(
-  Map<String, File> files,
-) async {
+  Map<String, File> files, {
+  void Function(int bytes)? onChunk,
+}) async {
   final entries = <String, dynamic>{};
   for (final entry in files.entries) {
     // Read size and digest from the same stream so a file changing between
     // two separate reads cannot produce a self-inconsistent manifest entry.
-    final result = await _digestFile(entry.value);
+    final result = await _digestFile(entry.value, onChunk);
     entries[entry.key] = {
       'size': result.size,
       'sha256': result.sha256,
@@ -73,11 +74,12 @@ Future<Map<String, dynamic>> buildBackupManifest(
   return {'version': 1, 'files': entries};
 }
 
-Future<({int size, String sha256})> _digestFile(File file) async {
+Future<({int size, String sha256})> _digestFile(File file, [void Function(int)? onChunk]) async {
   final digest = _DigestSink();
   final input = sha256.startChunkedConversion(digest);
   var size = 0;
   await for (final chunk in file.openRead()) {
+    onChunk?.call(chunk.length);
     size += chunk.length;
     input.add(chunk);
   }
