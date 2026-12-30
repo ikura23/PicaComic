@@ -334,6 +334,17 @@ class DownloadManager with _DownloadDb implements Listenable {
 
   bool _changingPath = false;
 
+  bool get canRecoverBooks => !_changingPath && !_finishing &&
+      path != null && pathHealth == DownloadPathHealth.ready &&
+      pendingTransferTarget == null && downloading.isEmpty;
+
+  Set<String> get reservedBookFolders => {
+    for (final row in _downloadRecords.values)
+      if (row['directory'] is String) sanitizeFileName(row['directory'] as String),
+    for (final task in downloading)
+      if (task.directory != null) task.directory!,
+  };
+
   /// Stop the current transfer without treating maintenance as user cancellation.
   Future<void> saveAndClose() async {
     if (_finishing) throw StateError('正在保存下载记录，请稍后重试');

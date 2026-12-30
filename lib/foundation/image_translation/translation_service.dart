@@ -5,6 +5,7 @@ import 'package:flutter/painting.dart';
 import 'package:pica_comic/foundation/appdata.dart';
 import 'package:pica_comic/foundation/cache_manager.dart';
 import 'package:pica_comic/foundation/image_translation/llm_translator.dart';
+import 'package:pica_comic/foundation/image_translation/ocr_cache.dart';
 import 'package:pica_comic/foundation/image_translation/translation_config.dart';
 import 'package:pica_comic/foundation/image_translation/translation_models.dart';
 import 'package:pica_comic/foundation/image_translation/translation_pipeline.dart';
@@ -364,6 +365,7 @@ class ImageTranslationService with ChangeNotifier {
   /// scratch. Also clears the in-memory "done/empty/failed" markers for those
   /// keys. The store keys on the same prefix, so one call drops both levels.
   Future<int> invalidateScope(String scopePrefix) async {
+    await OcrCache.clear(scopePrefix);
     var removed = await CacheManager().deleteByPrefix(scopePrefix);
     TranslationStore().deleteByPrefix(scopePrefix);
     _completed.removeWhere((k) => k.startsWith(scopePrefix));
@@ -390,6 +392,7 @@ class ImageTranslationService with ChangeNotifier {
   /// and the durable stored text both go. The learned per-comic language locks
   /// and glossaries are left intact. Returns the rendered-image count removed.
   Future<int> clearAllTranslationCache() async {
+    await OcrCache.clear();
     var removed = await CacheManager().deleteByPrefix('pageTranslation@');
     TranslationStore().clearAll();
     _completed.clear();
@@ -543,6 +546,7 @@ class ImageTranslationService with ChangeNotifier {
       final pipeline = _pipeline ??= PageTranslationPipeline();
       final analysis = await pipeline.analyzePage(
         imageBytes,
+        cacheKey: cacheKey,
         sourceLang: _effectiveSourceFor(comicKey, config),
         targetLang: config.targetLang,
         glossary: _glossaryFor(comicKey),
@@ -607,6 +611,7 @@ class ImageTranslationService with ChangeNotifier {
     if (regions == null) {
       var analysis = await pipeline.analyzePage(
         imageBytes,
+        cacheKey: cacheKey,
         sourceLang: _effectiveSourceFor(comicKey, config),
         targetLang: config.targetLang,
         glossary: _glossaryFor(comicKey),
@@ -720,6 +725,7 @@ class ImageTranslationService with ChangeNotifier {
         );
         pendingOcr[i] = await pipeline.ocrPage(
           p.imageBytes,
+          cacheKey: p.cacheKey,
           sourceLang: sourceLang,
           targetLang: config.targetLang,
         );

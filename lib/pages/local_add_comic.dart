@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:pica_comic/foundation/download_recovery.dart';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:file_selector/file_selector.dart';
@@ -2671,8 +2672,9 @@ class _LocalReaderPageState extends State<LocalReaderPage> {
     if (!directory.existsSync()) {
       return const <File>[];
     }
-    final files = listLocalGalleryImages(directory);
-    return files;
+    return widget.comic.recovered
+        ? recoveredPages(directory)
+        : listLocalGalleryImages(directory);
   }
 }
 
@@ -2711,6 +2713,23 @@ class LocalComicFolderEntry {
 }
 
 class LocalLibraryComic {
+  factory LocalLibraryComic.fromRecovery(LocalGalleryComicScan scan) =>
+      LocalLibraryComic(
+        folderId: '',
+        recovered: true,
+        title: scan.title,
+        path: scan.path,
+        coverPath: scan.coverImagePath!,
+        modifiedAt: scan.modifiedAt,
+        chapters: [
+          for (final ch in scan.chapters)
+            LocalLibraryChapter(
+              id: ch.id, title: ch.title, path: ch.path, pageCount: ch.pageCount,
+            ),
+        ],
+      );
+
+
   const LocalLibraryComic({
     required this.folderId,
     required this.title,
@@ -2719,6 +2738,7 @@ class LocalLibraryComic {
     required this.modifiedAt,
     required this.chapters,
     this.isArchive = false,
+    this.recovered = false,
     this.metadata,
   });
 
@@ -2729,6 +2749,7 @@ class LocalLibraryComic {
   final DateTime modifiedAt;
   final List<LocalLibraryChapter> chapters;
   final bool isArchive;
+  final bool recovered;
   final LocalComicMetadata? metadata;
 
   int get totalPages =>
@@ -2917,7 +2938,9 @@ class LocalFolderReadingData extends ReadingData {
     if (!directory.existsSync()) {
       return const Res.error("Folder not found");
     }
-    final files = listLocalGalleryImages(directory);
+    final files = comic.recovered
+        ? recoveredPages(directory)
+        : listLocalGalleryImages(directory);
     return Res(files.map((e) => e.path).toList());
   }
 
@@ -3184,6 +3207,14 @@ class LocalLibraryController extends ChangeNotifier {
     final directory = Directory(comicPath);
     if (!await directory.exists()) {
       return null;
+    }
+
+    final parent = directory.parent.path;
+    final name = p.basename(directory.path);
+    final index = RecoveryIndex(App.dataPath, parent);
+    if (await index.file.exists() && (await index.read()).contains(name)) {
+      final scans = await scanLostDownloads(parent, exclude: {}, only: {name});
+      return scans.isEmpty ? null : LocalLibraryComic.fromRecovery(scans.first);
     }
 
     String folderId = "";

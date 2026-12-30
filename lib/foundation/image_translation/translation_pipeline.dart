@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:pica_comic/foundation/image_translation/inpaint.dart';
 import 'package:pica_comic/foundation/image_translation/llm_translator.dart';
+import 'package:pica_comic/foundation/image_translation/ocr_cache.dart';
 import 'package:pica_comic/foundation/image_translation/page_renderer.dart';
 import 'package:pica_comic/foundation/image_translation/translation_models.dart';
 import 'package:pica_comic/foundation/image_translation/translation_types.dart';
@@ -58,12 +59,14 @@ class PageTranslationPipeline {
   /// the page has no text worth translating.
   Future<PageAnalysis> analyzePage(
     Uint8List imageBytes, {
+    required String cacheKey,
     required String sourceLang,
     required String targetLang,
     Map<String, String> glossary = const {},
   }) async {
     var ocr = await ocrPage(
       imageBytes,
+      cacheKey: cacheKey,
       sourceLang: sourceLang,
       targetLang: targetLang,
     );
@@ -95,15 +98,21 @@ class PageTranslationPipeline {
   /// path (several pages, one request).
   Future<PageOcr> ocrPage(
     Uint8List imageBytes, {
+    required String cacheKey,
     required String sourceLang,
     required String targetLang,
   }) async {
-    var image = await _decode(imageBytes);
-    var paths = TranslationModels.workerPaths(sourceLang);
-    var blocks = await TranslationWorker.instance.ocrPage(
-      image,
+    final paths = TranslationModels.workerPaths(sourceLang);
+    var blocks = await OcrCache.resolve(
+      pageKey: cacheKey,
+      image: imageBytes,
       sourceLang: sourceLang,
       paths: paths,
+      recognize: () async => TranslationWorker.instance.ocrPage(
+        await _decode(imageBytes),
+        sourceLang: sourceLang,
+        paths: paths,
+      ),
     );
     blocks = blocks.where((b) => _isTranslatable(b.text)).toList();
     // The worker labels all Han text 'zh'; tell Traditional apart so it is

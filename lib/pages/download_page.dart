@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:path/path.dart' as paths;
+import 'package:pica_comic/foundation/download_recovery.dart';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -693,6 +695,11 @@ class DownloadPageLogic extends StateController {
         "${App.dataPath}${Platform.pathSeparator}local_add_comic";
     for (final path in localPaths) {
       try {
+        if (localComicsByPath[path]?.recovered == true) {
+          await RecoveryIndex(App.dataPath,paths.dirname(path))
+              .update(remove:{paths.basename(path)});
+          continue;
+        }
         if (isManagedLocalCopyPath(path, managedRoot)) {
           await deleteManagedLocalCopy(
             targetPath: path,
@@ -704,6 +711,7 @@ class DownloadPageLogic extends StateController {
       } catch (e, stack) {
         log('$e\n$stack', '移除本地漫画', LogLevel.warning);
         firstError ??= e.toString();
+        if (localComicsByPath[path]?.recovered == true) continue;
         try {
           await removeLocalRecordOnly(path);
         } catch (_) {}
@@ -828,6 +836,28 @@ class DownloadPageLogic extends StateController {
               metadata: meta,
             ),
           );
+        }
+      }
+      final root = downloadManager.path;
+      if (root != null && downloadManager.pathHealth == DownloadPathHealth.ready) {
+        try {
+          final selected = await RecoveryIndex(App.dataPath,root).read();
+          if (selected.isNotEmpty) {
+            final scans = await scanLostDownloads(root,
+                exclude: downloadManager.reservedBookFolders, only: selected);
+            for (final scan in scans) {
+              if (comicsByPath.containsKey(scan.path)) continue;
+              final comic = LocalLibraryComic.fromRecovery(scan);
+              comicsByPath[comic.path] = comic;
+              refs.add(UnifiedLocalComicRef(
+                id: comic.path, path: comic.path, title: comic.title,
+                coverPath: comic.coverPath, modifiedAt: comic.modifiedAt,
+              ));
+            }
+          }
+        } catch (e,stack) {
+          log('$e\n$stack','恢复书库',LogLevel.warning);
+          errorFolders++;
         }
       }
       localRefs = refs;
@@ -1179,6 +1209,7 @@ class _DownloadPageState extends State<DownloadPage> {
                         icon: const Icon(Icons.refresh),
                         label: Text('书库读取失败，点此重试'.tl),
                       ),
+                      _recoveryButton(context, logic),
                     ],
                   ),
                 ),
@@ -1611,6 +1642,108 @@ class _DownloadPageState extends State<DownloadPage> {
   }
 
   /// 顶部来源筛选条：全部 / 已下载 / 本地。
+  bool _recovering = false;
+
+  Widget _recoveryButton(BuildContext context, DownloadPageLogic logic) =>
+      TextButton.icon(
+        onPressed: _recovering ? null : () => _recover(context, logic),
+        icon: const Icon(Icons.manage_search, size: 20),
+        label: Text(_recovering ? '正在扫描…' : '找回漫画'),
+      );
+
+  Future<void> _recover(BuildContext context, DownloadPageLogic logic) async {
+    final root = downloadManager.path;
+    if (_recovering) return;
+    if (root == null || !downloadManager.canRecoverBooks) {
+      showToast(message: '请先检查下载目录权限，并完成下载队列和目录转移');
+      return;
+    }
+    setState(() => _recovering = true);
+    try {
+      final index = RecoveryIndex(App.dataPath, root);
+      final exclude = downloadManager.reservedBookFolders
+        ..addAll(await index.read())
+        ..addAll(logic.localComicsByPath.keys
+            .where((path) => paths.equals(paths.dirname(path), root))
+            .map(paths.basename));
+      final candidates = await scanLostDownloads(root, exclude: exclude);
+      if (!context.mounted || logic.isDisposed) return;
+      if (candidates.isEmpty) {
+        showToast(message: '当前下载目录没有找到可恢复的数字编号图片目录');
+        return;
+      }
+      final selected = <String>{};
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => StatefulBuilder(
+          builder: (_, change) => AlertDialog(
+            title: Text('找回漫画 · 已选 ${selected.length}/${candidates.length}'),
+            content: SizedBox(
+              width: 420,
+              height: MediaQuery.sizeOf(dialog).height * .5,
+              child: ListView.builder(
+                itemCount: candidates.length + 1,
+                itemBuilder: (_, i) {
+                  if (i == 0) {
+                    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('扫描位置 $root\n\n仅在下载页添加本地阅读记录，保留原文件。无法还原来源、续传状态或缺失页，请核对后选择。'),
+                      CheckboxListTile(
+                        title: const Text('全选'),
+                        value: selected.length == candidates.length,
+                        onChanged: (all) => change(() {
+                          selected.clear();
+                          if (all == true) selected.addAll(candidates.map((c) => c.title));
+                        }),
+                      ),
+                    ]);
+                  }
+                  final book = candidates[i-1];
+                  return CheckboxListTile(
+                    title: Text(book.title),
+                    subtitle: Text('${book.chapters.length} 章 · ${book.totalPages} 页'),
+                    value: selected.contains(book.title),
+                    onChanged: (value) => change(() {
+                      if (value == true) {
+                        selected.add(book.title);
+                      } else {
+                        selected.remove(book.title);
+                      }
+                    }),
+                  );
+                },
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(dialog), child: const Text('取消')),
+              FilledButton(
+                onPressed: selected.isEmpty ? null : () => Navigator.pop(dialog, true),
+                child: const Text('确认找回'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (confirmed != true || !mounted || logic.isDisposed) return;
+      final verified = await scanLostDownloads(root,
+          exclude: downloadManager.reservedBookFolders, only: selected);
+      if (downloadManager.path != root || !downloadManager.canRecoverBooks ||
+          verified.length != selected.length) {
+        showToast(message: '下载目录或任务发生变化，请重新扫描');
+        return;
+      }
+      await index.update(add: selected);
+      if (!mounted || logic.isDisposed) return;
+      logic.clearFilters();
+      logic.refresh();
+      showToast(message: '已添加 ${selected.length} 本，可在下载页的「本地」查看');
+    } catch (e, stack) {
+      log('$e\n$stack', '找回漫画', LogLevel.warning);
+      showToast(message: '无法读取下载目录或保存记录，请检查权限和剩余空间');
+    } finally {
+      if (mounted) setState(() => _recovering = false);
+    }
+  }
+
   Widget _buildSourceFilterBar(
       BuildContext context, DownloadPageLogic logic) {
     final options = <(UnifiedLibrarySource, String)>[
@@ -1635,6 +1768,7 @@ class _DownloadPageState extends State<DownloadPage> {
               ),
               const SizedBox(width: 8),
             ],
+            _recoveryButton(context, logic),
           ],
         ),
       ),
