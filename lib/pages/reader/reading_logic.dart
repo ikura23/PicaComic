@@ -263,27 +263,17 @@ class ComicReadingPageLogic extends StateController {
       if (itemScrollListener.itemPositions.value.isEmpty) {
         return;
       }
-      var newIndex = (itemScrollListener.itemPositions.value.first.index + 1)
-          .clamp(1, urls.isEmpty ? 1 : urls.length);
-      if (newIndex != index) {
-        index = newIndex;
-        update(["ToolBar", "ReaderOverlay"]);
-      }
-      // 记录首可见项的对齐比例，供条漫退出/切后台时精确恢复页内位置。
-      final firstPos = itemScrollListener.itemPositions.value
-          .where((p) => p.index >= 0 && p.index < urls.length)
-          .fold<ItemPosition?>(
-        null,
-        (prev, p) => prev == null || p.itemLeadingEdge < prev.itemLeadingEdge
-            ? p
-            : prev,
-      );
-      if (firstPos != null) {
-        final v = firstPos.itemLeadingEdge;
-        if (v.isFinite && v >= -10.0 && v <= 1.0) {
-          scrollAlignment = v;
+      final page = focusedReaderPage(itemScrollListener.itemPositions.value, urls.length);
+      if (page != null) {
+        // 页码、重载与历史偏移必须对应同一张图，列表顺序并不固定。
+        final edge = page.itemLeadingEdge;
+        scrollAlignment = edge > -10 && edge <= 1 ? edge : 0;
+        if (page.index + 1 != index) {
+          index = page.index + 1;
+          update(["ToolBar", "ReaderOverlay"]);
         }
       }
+      if (_pendingPage != null) scheduleMicrotask(_finishPageAlignment);
       _trimRequestedLoadingItems();
       syncAnimatedViewport();
     };
@@ -511,13 +501,33 @@ class ComicReadingPageLogic extends StateController {
       int.tryParse(appdata.getReaderSetting(data.id, data.sourceKey, 113)) ?? 0;
 
   /// 重新加载当前页（供长按浮框「重新加载此页」使用）。
-  void reloadCurrentPage() {
-    for (final state in imageStates.whereType<_ComicImageState>()) {
-      if (state.mounted) {
-        state._retry();
+  Future<void> reloadCurrentPage() async {
+    final page = index - 1;
+    if (page < 0 || page >= urls.length) return;
+    final state = imageStates.whereType<_ComicImageState>().where(
+        (s) => s.mounted && s.widget.pageIndex == page).firstOrNull;
+    if (state == null) return;
+    final provider = state.widget.image;
+    final url = urls[page];
+    try {
+      // EH and Hitomi resolve URLs lazily. Empty URL doesn't imply a local page.
+      if (data.sourceKey != 'local-folder' &&
+          !(data.downloaded && data.checkEpDownloaded(order))) {
+        final key = data.buildImageKey(order, page, url);
+        // EH requests use one-based page numbers, while provider keys are zero-based.
+        final diskKey = data is EhReadingData ? '${data.id}${page + 1}' : key;
+        if (diskKey.isNotEmpty) {
+          await ImageManager().deleteReaderPage(diskKey, modified: data is CustomReadingData);
+        }
+        BaseImageProvider.forgetPage(key);
       }
+      await provider.evict();
+      if (!state.mounted || state.widget.image != provider || isDisposed) return;
+      state._retry();
+      showToast(message: '正在重新加载当前页'.tl);
+    } catch (_) {
+      if (!isDisposed) showToast(message: '重新加载失败，请重试'.tl);
     }
-    showToast(message: '正在重新加载当前页'.tl);
   }
 
   void _animatePageControllerTo(int targetPage) {
@@ -565,12 +575,12 @@ class ComicReadingPageLogic extends StateController {
       return;
     }
 
-    // 优先取覆盖视口中心点(0.5)的条目作为当前页，避免被边缘短图抢占
-    final currentItem = positions.firstWhere(
-      (p) => p.itemLeadingEdge <= 0.5 && p.itemTrailingEdge >= 0.5,
-      orElse: () => positions.first,
-    );
-
+    final currentItem = focusedReaderPage(positions, urls.length);
+    if (currentItem == null) {
+      scrollByDelta(forward ? step : -step);
+      return;
+    }
+    _pendingPage = null;
     if (forward) {
       // 长图底部尚未进入视口时，先向下滚看本页剩余部分
       if (currentItem.itemTrailingEdge > 1.03) {
@@ -594,38 +604,73 @@ class ComicReadingPageLogic extends StateController {
         scrollByDelta(-step);
         return;
       }
-      _scrollContinuousToIndex(prevIdx, positions, animate: animate);
+      _scrollContinuousToIndex(prevIdx, positions, animate: animate, backward: true);
     }
+  }
+
+  int? _pendingPage;
+  bool _alignBackward = false;
+  int _pendingMode = 0;
+
+  // 等图片解码和滚动动画结束后校准，手动拖动立即放弃。
+  void _finishPageAlignment() {
+    final target = _pendingPage;
+    if (target == null || isDisposed || !scrollController.hasClients ||
+        !itemScrollController.isAttached ||
+        scrollController.position.isScrollingNotifier.value) {
+      return;
+    }
+    final hit = itemScrollListener.itemPositions.value
+        .where((p) => p.index == target).firstOrNull;
+    if (hit == null) return;
+    final state = imageStates.whereType<_ComicImageState>().where(
+        (s) => s.mounted && s.widget.pageIndex == target).firstOrNull;
+    if (state == null ||
+        (state._imageInfo == null && state._nativeAnimatedPath == null)) {
+      return;
+    }
+    final anchor = _pageAnchor(hit);
+    _pendingPage = null;
+    final position = scrollController.position;
+    final delta = (hit.itemLeadingEdge - anchor) * position.viewportDimension;
+    final offset = (position.pixels + delta)
+        .clamp(position.minScrollExtent, position.maxScrollExtent);
+    if ((offset - position.pixels).abs() > 0.5) scrollController.jumpTo(offset);
+  }
+
+  double _pageAnchor(ItemPosition page) {
+    final fraction = page.itemTrailingEdge - page.itemLeadingEdge;
+    // 首尾短页的列表高度已包含外侧留白。
+    if (_pendingMode == 0 && fraction < 1) {
+      if (page.index == 0) return 0;
+      if (page.index == urls.length - 1) return 1 - fraction;
+    }
+    return readerPageAnchor(fraction, _pendingMode, backward: _alignBackward);
   }
 
   void _scrollContinuousToIndex(
     int targetIdx,
-    List<ItemPosition> visiblePositions, {
+    Iterable<ItemPosition> visiblePositions, {
     required bool animate,
+    bool backward = false,
   }) {
-    final mode = pageAlignMode; // 0-居中, 1-靠上, 2-靠下
-    double alignment = 0.0;
-    if (mode == 0 || mode == 2) {
-      final hit = visiblePositions.where((p) => p.index == targetIdx);
-      double frac = 0.72;
-      if (hit.isNotEmpty) {
-        frac = (hit.first.itemTrailingEdge - hit.first.itemLeadingEdge)
-            .clamp(0.2, 1.0);
-      }
-      if (mode == 0) {
-        alignment = ((1.0 - frac) / 2.0).clamp(0.0, 0.42);
-      } else {
-        alignment = (1.0 - frac).clamp(0.0, 0.85);
-      }
-    }
+    _pendingPage = targetIdx;
+    _pendingMode = pageAlignMode;
+    _alignBackward = backward;
+    final hit = visiblePositions.where((p) => p.index == targetIdx).firstOrNull;
+    final alignment = hit == null ? 0.0 : _pageAnchor(hit);
     if (animate) {
       itemScrollController.scrollTo(
         index: targetIdx,
         alignment: alignment,
         duration: const Duration(milliseconds: 280),
         curve: Curves.easeOutCubic,
-      );
+      ).then((_) => _finishPageAlignment());
     } else {
+      if (hit != null && scrollController.hasClients) {
+        _finishPageAlignment();
+        if (_pendingPage == null) return;
+      }
       itemScrollController.jumpTo(index: targetIdx, alignment: alignment);
     }
   }
@@ -676,7 +721,7 @@ class ComicReadingPageLogic extends StateController {
     }
     i = i.clamp(1, length);
     if (readingMethod == ReadingMethod.topToBottomContinuously) {
-      itemScrollController.jumpTo(index: i - 1);
+      _scrollContinuousToIndex(i - 1, itemScrollListener.itemPositions.value, animate: false);
     } else if (!readingMethod.isTwoPage) {
       if (pageController.hasClients) {
         pageController.jumpToPage(i);
@@ -907,6 +952,7 @@ class ComicReadingPageLogic extends StateController {
     if (isDisposed) {
       return;
     }
+    _pendingPage = null;
     _unbindItemScrollListener();
     _replacePageController(1);
     itemScrollController = ItemScrollController();
@@ -984,4 +1030,34 @@ class ComicReadingPageLogic extends StateController {
   }
 
   late final void Function() openEpsView;
+}
+
+
+/// 短页按实际高度居中；长页顺翻从顶部读，逆翻从底部接续。
+double readerPageAnchor(double fraction, int mode, {bool backward = false}) {
+  if (!fraction.isFinite || fraction <= 0) return 0;
+  if (fraction >= 1) return backward ? 1 - fraction : 0;
+  return switch (mode) {
+    1 => 0,
+    2 => 1 - fraction,
+    _ => (1 - fraction) / 2,
+  };
+}
+
+ItemPosition? focusedReaderPage(Iterable<ItemPosition> positions, int count) {
+  ItemPosition? result;
+  var distance = double.infinity;
+  for (final item in positions) {
+    if (item.index < 0 || item.index >= count ||
+        item.itemLeadingEdge >= 1 || item.itemTrailingEdge <= 0) {
+      continue;
+    }
+    if (item.itemLeadingEdge <= .5 && item.itemTrailingEdge > .5) return item;
+    final d = ((item.itemLeadingEdge + item.itemTrailingEdge) / 2 - .5).abs();
+    if (d < distance) {
+      distance = d;
+      result = item;
+    }
+  }
+  return result;
 }

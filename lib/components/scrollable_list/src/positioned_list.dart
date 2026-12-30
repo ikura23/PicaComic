@@ -256,10 +256,19 @@ class _PositionedListState extends State<PositionedList> {
   Widget _buildItem(int index) {
     return RegisteredElementWidget(
       key: ValueKey(index),
-      child: widget.addSemanticIndexes
-          ? IndexedSemantics(
-              index: index, child: widget.itemBuilder(context, index))
-          : widget.itemBuilder(context, index),
+      // 图片解码可能改变列表项高度而不触发滚动，及时更新可见页和定位。
+      child: NotificationListener<SizeChangedLayoutNotification>(
+        onNotification: (_) {
+          _schedulePositionNotificationUpdate();
+          return false;
+        },
+        child: SizeChangedLayoutNotifier(
+          child: widget.addSemanticIndexes
+              ? IndexedSemantics(
+                  index: index, child: widget.itemBuilder(context, index))
+              : widget.itemBuilder(context, index),
+        ),
+      ),
     );
   }
 

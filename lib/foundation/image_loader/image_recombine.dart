@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:isolate';
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as image;
@@ -82,31 +81,18 @@ Future<Uint8List> _segmentationPicture(_RecombinationTask data) async {
   return image.encodeJpg(desImg);
 }
 
-Future<Uint8List> _recombineImageAndWriteFile(_RecombinationTask data) async {
-  var bytes = await _segmentationPicture(data);
-  var file = File(data.savePath!);
-  if (file.existsSync()) {
-    file.deleteSync();
-  }
-  file.writeAsBytesSync(bytes);
-  return bytes;
-}
-
-
 class _RecombinationTask {
   Uint8List imgData;
   String epsId;
   String scrambleId;
   String bookId;
-  String? savePath;
   Completer<Uint8List>? completer;
 
   _RecombinationTask removeCompleter(){
-    return _RecombinationTask(imgData, epsId, scrambleId, bookId, null, savePath);
+    return _RecombinationTask(imgData, epsId, scrambleId, bookId, null);
   }
 
-  _RecombinationTask(this.imgData, this.epsId, this.scrambleId, this.bookId, this.completer,
-      [this.savePath]);
+  _RecombinationTask(this.imgData, this.epsId, this.scrambleId, this.bookId, this.completer);
 }
 
 class JmRecombine{
@@ -123,10 +109,10 @@ class JmRecombine{
   static _RecombinationTask? _current;
 
   static Future<Uint8List> recombineImage(Uint8List imgData, String epsId,
-      String scrambleId, String bookId, String savePath) async{
+      String scrambleId, String bookId) async{
     Completer<Uint8List> completer = Completer();
     _RecombinationTask task =
-      _RecombinationTask(imgData, epsId, scrambleId, bookId, completer, savePath);
+      _RecombinationTask(imgData, epsId, scrambleId, bookId, completer);
     _tasks.add(task);
     if(_isolate == null && _receivePort == null){
       _receivePort = ReceivePort();
@@ -199,7 +185,7 @@ class JmRecombine{
       if (message is _RecombinationTask){
         _RecombinationTask task = message;
         try {
-          Uint8List bytes = await _recombineImageAndWriteFile(task);
+          Uint8List bytes = await _segmentationPicture(task);
           port.send(bytes);
         }
         catch(e){
@@ -209,10 +195,4 @@ class JmRecombine{
     });
     port.send(_receivePort!.sendPort);
   }
-}
-
-///启动一个新的线程转换图片并且写入文件
-Future<Uint8List> startRecombineAndWriteImage(Uint8List imgData, String epsId,
-    String scrambleId, String bookId, String savePath) {
-  return JmRecombine.recombineImage(imgData, epsId, scrambleId, bookId, savePath);
 }

@@ -38,6 +38,7 @@ import 'package:pica_comic/utils/io_extensions.dart';
 import 'package:pica_comic/utils/io_tools.dart';
 import 'package:pica_comic/utils/translations.dart';
 
+import 'library_transfer.dart';
 import 'nhentai_network/models.dart';
 import 'picacg_network/models.dart';
 
@@ -349,7 +350,20 @@ class DownloadManager with _DownloadDb implements Listenable {
     dispose();
   }
 
-  Future<String> updatePath(String newPath, {bool transform = true}) async {
+  File get _transferJournal => File(p.join(App.dataPath, '.download-transfer.json'));
+
+  String? get pendingTransferTarget {
+    try {
+      if (!_transferJournal.existsSync()) return null;
+      final plan = jsonDecode(_transferJournal.readAsStringSync());
+      return plan['to'] as String;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<String> updatePath(String newPath, {bool transform = true,
+      void Function(int done, int total)? progress}) async {
     if (_changingPath || _finishing) return '正在保存下载记录，请稍后重试';
     _changingPath = true;
     final previous = appdata.settings[22];
@@ -376,31 +390,16 @@ class DownloadManager with _DownloadDb implements Listenable {
               p.isWithin(target.absolute.path, source.absolute.path))) {
         return '新旧下载目录不能互相包含';
       }
+      if (await _transferJournal.exists() && (!transform || same)) {
+        throw const FileSystemException('请先完成上次下载目录转移');
+      }
       await target.create(recursive: true);
       await saveAndClose();
       closed = true;
-      final originals = <FileSystemEntity>[];
+      LibraryTransfer? transfer;
       if (transform && !same && source != null) {
-        await for (final item in source.list(followLinks: false)) {
-          final name = p.basename(item.path);
-          if (name == '.nomedia') continue;
-          if (await FileSystemEntity.type(p.join(target.path, name), followLinks: false)
-              != FileSystemEntityType.notFound) {
-            throw const FileSystemException('目标目录已有同名文件，请选择空目录或取消转移数据');
-          }
-          originals.add(item);
-        }
-        final stage = await target.createTemp('.pica-transfer-');
-        try {
-          await copyDirectory(source, stage);
-          await for (final item in stage.list(followLinks: false)) {
-            final name = p.basename(item.path);
-            if (name == '.nomedia') continue;
-            await item.rename(p.join(target.path, name));
-          }
-        } finally {
-          await stage.delete(recursive: true);
-        }
+        transfer = LibraryTransfer(source, target, _transferJournal);
+        await transfer.run(progress: progress);
       }
       _useDefaultPath = false;
       appdata.settings[22] = newPath;
@@ -415,16 +414,20 @@ class DownloadManager with _DownloadDb implements Listenable {
               p.normalize(target.absolute.path))) {
         throw const FileSystemException('无法启用目标下载目录');
       }
-      closed = false;
-      notifyListeners();
-      if (running && transform && firstId == downloading.firstOrNull?.id) start();
-      for (final item in originals) {
+      if (transfer != null) {
+        await appdata.updateSettings(false);
+        await appdata.flushPendingSettingsWrite();
+        final persisted = jsonDecode(await File(p.join(App.dataPath, 'settings')).readAsString());
+        if (persisted[22] != newPath) throw const FileSystemException('保存下载目录失败');
         try {
-          await item.delete(recursive: true);
+          await transfer.finish();
         } on FileSystemException catch (e) {
           LogManager.addLog(LogLevel.warning, '下载目录', '旧文件未清理：$e');
         }
       }
+      closed = false;
+      notifyListeners();
+      if (running && transform && firstId == downloading.firstOrNull?.id) start();
       return 'ok';
     } catch (error, stack) {
       LogManager.addLog(LogLevel.error, '下载目录', '$error\n$stack');
@@ -443,6 +446,9 @@ class DownloadManager with _DownloadDb implements Listenable {
         }
       }
       notifyListeners();
+      if (_transferJournal.existsSync()) {
+        return '转移未完成，部分文件可能已移至新目录。请保留两处文件，检查空间和权限后选择原目标继续转移';
+      }
       return error is FileSystemException && error.osError == null
           ? error.message
           : '切换下载目录失败，已保留原文件，请检查目录权限和剩余空间';
@@ -644,6 +650,17 @@ class DownloadManager with _DownloadDb implements Listenable {
       await _getPath();
       await _getInfo();
       await _initDb();
+      // A crash between persisting settings and clearing the journal leaves
+      // a valid new library. Retire only the private marker, never user files.
+      if (!_changingPath && _downloadDbAvailable && path != null &&
+          _pathHealth == DownloadPathHealth.ready && pendingTransferTarget != null) {
+        try {
+          final actual = await Directory(path!).resolveSymbolicLinks();
+          if (pendingTransferTarget == actual) await _transferJournal.delete();
+        } on FileSystemException catch (e) {
+          LogManager.addLog(LogLevel.warning, '下载目录', '保留转移记录：$e');
+        }
+      }
     } catch (_) {
       _runInit = false;
       downloading.clear();

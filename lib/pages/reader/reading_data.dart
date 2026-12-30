@@ -296,17 +296,11 @@ class JmReadingData extends ReadingData {
 
   @override
   Stream<DownloadProgress> loadImageNetwork(int ep, int page, String url) {
-    var bookId = "";
-    for (int i = url.length - 1; i >= 0; i--) {
-      if (url[i] == '/') {
-        bookId = url.substring(i + 1, url.length - 5);
-        break;
-      }
-    }
+    final photo = parseJmPhoto(url, eps.keys.elementAtOrNull(ep - 1) ?? id);
     return ImageManager().getJmImage(url, null,
-        epsId: eps.keys.elementAtOrNull(ep - 1) ?? id,
+        epsId: photo.epsId,
         scrambleId: "220980",
-        bookId: bookId);
+        bookId: photo.pictureName);
   }
 
   @override
@@ -314,7 +308,9 @@ class JmReadingData extends ReadingData {
 
   @override
   String buildImageKey(int ep, int page, String url) =>
-      url.replaceAll(RegExp(r"\?.+"), "");
+      url.isEmpty
+          ? '$downloadId/$ep/$page'
+          : jmPhotoCacheKey(url, parseJmPhoto(url, eps.keys.elementAtOrNull(ep - 1) ?? id).epsId);
 
   @override
   FavoriteType get favoriteType => FavoriteType.jm;

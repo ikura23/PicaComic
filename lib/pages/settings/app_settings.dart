@@ -220,6 +220,49 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
     controller.dispose();
     super.dispose();
   }
+  String? _transferStatus;
+  double? _fraction;
+  int? _free;
+  int _lastItem = -1;
+  int _pagesDone = 0;
+  final _clock = Stopwatch();
+  String? _pending;
+
+  @override
+  void initState() {
+    super.initState();
+    _pending = downloadManager.pendingTransferTarget;
+    if (_pending != null) {
+      final isDefault = _pending == '${App.dataPath}${Platform.pathSeparator}download';
+      controller.text = current = isDefault ? '' : _pending!;
+    }
+  }
+
+  void _progress(String path, int done, int total) async {
+    if (!mounted || !_submitting) return;
+    _pagesDone = _lastItem == done ? _pagesDone + 1 : 0;
+    _lastItem = done;
+    if (_clock.isRunning && _clock.elapsedMilliseconds < 300 && done != total) return;
+    _clock..reset()..start();
+    setState(() {
+      _fraction = total == 0 ? null : done / total;
+      _transferStatus = done == total
+          ? '正在启用新书库'
+          : '正在转移下载目录 · $done / $total 项'
+            '${_pagesDone == 0 ? "" : "\n本项已校验 $_pagesDone 个文件"}';
+    });
+    if (!App.isAndroid) return;
+    try {
+      final bytes = await const MethodChannel('pica_comic/settings')
+          .invokeMethod<int>('downloadFreeBytes', path.isEmpty ? App.dataPath : path);
+      if (mounted && _submitting) setState(() => _free = bytes);
+    } on PlatformException {
+      // Space reporting is optional.
+    } on MissingPluginException {
+      // Older native hosts.
+    }
+  }
+
   bool transform = true;
   bool _submitting = false;
 
@@ -262,12 +305,14 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
         return;
       }
       if (transformData) {
-        showToast(message: "正在复制文件".tl);
+        showToast(message: "正在检查下载目录".tl);
         await Future.delayed(const Duration(milliseconds: 200));
         if (!_isDialogActive) return;
+        setState(() => _transferStatus = '正在检查下载目录');
       }
       final res = await downloadManager.updatePath(targetPath,
-          transform: transformData);
+          transform: transformData,
+          progress: (done, total) => _progress(targetPath, done, total));
       if (res == "ok") {
         appdata.updateSettings();
         hideAllMessages();
@@ -278,6 +323,15 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
       }
     } finally {
       _submitting = false;
+      if (mounted) {
+        setState(() {
+          _transferStatus = null;
+          _fraction = null;
+          _free = null;
+          _lastItem = -1;
+          _pending = downloadManager.pendingTransferTarget;
+        });
+      }
     }
   }
 
@@ -289,6 +343,30 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
 
   @override
   Widget build(BuildContext context) {
+    if (_transferStatus != null) {
+      return PopScope(
+        canPop: false,
+        child: ContentDialog(
+          dismissible: false,
+          title: '转移数据',
+          content: SizedBox(
+            width: 340,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Text(_transferStatus!),
+              const SizedBox(height: 12),
+              LinearProgressIndicator(value: _fraction),
+              if (_free != null)
+                Text('目标可用空间 ${(_free! / 1073741824).toStringAsFixed(2)} GB'),
+              const SizedBox(height: 12),
+              const Text('请保持应用打开。若意外中断，保留两处文件，重新选择相同目标继续转移。'),
+            ]),
+          ),
+        ),
+      );
+    }
+    final hint = _pending == null
+        ? '建议使用独立的公共目录。跨盘转移需留出单本漫画的空间。复用已有书库请取消勾选转移数据。'
+        : '上次转移未完成，请保留两处文件，勾选转移数据并继续转移到 $_pending';
     if (App.isFluent) {
       return fluent.ContentDialog(
         title: Text("设置下载目录".tl),
@@ -331,7 +409,7 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
                     ),
                     Expanded(
                       child: SizedBox(
-                        child: Text("如需还原之前的下载, 将路径填写为下载数据的位置, 并取消勾选转移数据".tl),
+                        child: Text(hint),
                       ),
                     )
                   ],
@@ -371,6 +449,21 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
                       decoration: InputDecoration(
                           border: const OutlineInputBorder(),
                           labelText: "路径".tl,
+                          suffixIcon: App.isAndroid ? IconButton(
+                            tooltip: '选择下载目录',
+                            icon: const Icon(Icons.folder_open),
+                            onPressed: () async {
+                              try {
+                                final path = await const MethodChannel('ezvenera/directory')
+                                    .invokeMethod<String>('pickDirectory');
+                                if (_isDialogActive && !_submitting && path != null && path.isNotEmpty) {
+                                  controller.text = path;
+                                }
+                              } on PlatformException {
+                                showToast(message: '无法选择目录，请检查存储权限');
+                              }
+                            },
+                          ) : null,
                           hintText: "为空表示使用App数据目录".tl),
                     ),
                   ),
@@ -398,7 +491,7 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
                         ),
                         Expanded(
                           child: SizedBox(
-                            child: Text("如需还原之前的下载, 将路径填写为下载数据的位置, 并取消勾选转移数据".tl),
+                            child: Text(hint),
                           ),
                         )
                       ],
@@ -459,7 +552,7 @@ class _SetDownloadFolderDialogState extends State<SetDownloadFolderDialog> {
                           ),
                           Expanded(
                             child: SizedBox(
-                              child: Text("如需还原之前的下载, 将路径填写为下载数据的位置, 并取消勾选转移数据".tl),
+                              child: Text(hint),
                             ),
                           )
                         ],

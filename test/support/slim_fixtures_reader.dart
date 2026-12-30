@@ -43,6 +43,9 @@ Future<MemoryImage> staticPngMemoryImage(int width, int height) async {
 class ReaderGalleryFixture extends Fake implements ReadingData {
   ReaderGalleryFixture(this.pages);
 
+  @override
+  String get id => 'reader-gallery';
+
   final List<ImageProvider> pages;
 
   @override

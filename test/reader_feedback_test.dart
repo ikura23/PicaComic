@@ -1,3 +1,4 @@
+import 'package:pica_comic/components/scrollable_list/src/item_positions_listener.dart';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -15,6 +16,8 @@ class _Gallery extends Fake implements ReadingData {
 
   @override
   ComicType get type => ComicType.other;
+  @override
+  String get id => 'test';
   @override
   String get sourceKey => 'local-folder';
   @override
@@ -58,7 +61,21 @@ void main() {
     expect(appdata.appSettings.useDarkBackground, isFalse);
   });
 
-  testWidgets('连续居中阅读保持横图、竖图、方图等宽、完整和紧密排列', (tester) async {
+  test('中间页用于页码与偏移，短图按实高居中，逆翻长图从底部接续', () {
+    const pages = [
+      ItemPosition(index: 2, itemLeadingEdge: .54, itemTrailingEdge: 2),
+      ItemPosition(index: 0, itemLeadingEdge: -.3, itemTrailingEdge: .46),
+      ItemPosition(index: 1, itemLeadingEdge: .46, itemTrailingEdge: .54),
+    ];
+    expect(focusedReaderPage(pages, 3)?.index, 1);
+    expect(readerPageAnchor(.08, 0), .46);
+    expect(readerPageAnchor(.08, 1), 0);
+    expect(readerPageAnchor(.08, 2), .92);
+    expect(readerPageAnchor(3, 0), 0);
+    expect(readerPageAnchor(3, 0, backward: true), -2);
+  });
+
+  testWidgets('默认连续模式单张横图上下等距', (tester) async {
     final saved = List<String>.of(appdata.settings);
     addTearDown(() {
       appdata.settings = saved;
@@ -70,6 +87,117 @@ void main() {
     appdata.settings[113] = '0';
     tester.view.devicePixelRatio = 1.0;
     tester.view.physicalSize = const Size(240, 1200);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final data = (await tester.runAsync(
+      () async => _Gallery([
+        await _page(160, 80),
+      ]),
+    ))!;
+    final reader = ComicReadingPage(data, 1, 1);
+    final logic = StateController.find<ComicReadingPageLogic>()
+      ..urls = ['wide'];
+    addTearDown(logic.dispose);
+    addTearDown(logic.disposeResources);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) =>
+              Stack(children: [reader.buildComicView(logic, context, 'test')]),
+        ),
+      ),
+    );
+    final images = find.descendant(
+      of: find.byType(ComicImage),
+      matching: find.byType(RawImage),
+    );
+    for (int n = 0; n < 100 && images.evaluate().isEmpty; n++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(images, findsOneWidget);
+    expect(tester.getCenter(images).dy, closeTo(600, .01));
+    expect(tester.getSize(images), const Size(240, 120));
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('跳页到两张长图之间的短图时居中，逆向回看保留长图底部', (tester) async {
+    final saved = List<String>.of(appdata.settings);
+    addTearDown(() {
+      appdata.settings = saved;
+      ComicImage.clear();
+    });
+    appdata.settings[9] = '4';
+    appdata.settings[28] = '0';
+    appdata.settings[43] = '0';
+    appdata.settings[113] = '0';
+    appdata.settings[115] = '0';
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(240, 400);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final data = (await tester.runAsync(
+      () async => _Gallery([
+        await _page(80, 240),
+        await _page(160, 40),
+        await _page(80, 248),
+      ]),
+    ))!;
+    final reader = ComicReadingPage(data, 1, 1);
+    final logic = StateController.find<ComicReadingPageLogic>()
+      ..urls = ['tall', 'short', 'last'];
+    addTearDown(logic.dispose);
+    addTearDown(logic.disposeResources);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) =>
+              Stack(children: [reader.buildComicView(logic, context, 'test')]),
+        ),
+      ),
+    );
+    final images = find.descendant(
+      of: find.byType(ComicImage),
+      matching: find.byType(RawImage),
+    );
+    logic.jumpToPage(2);
+    for (int n = 0; n < 100 && images.evaluate().length < 3; n++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(images, findsNWidgets(3));
+    await tester.pumpAndSettle();
+    final short = find.byWidgetPredicate((w) => w is RawImage && w.image?.width == 160);
+    expect(tester.getCenter(short).dy, closeTo(200, .01));
+    expect(logic.index, 2);
+    expect(logic.scrollAlignment, closeTo(.425, .001));
+    logic.jumpToLastPage();
+    await tester.pumpAndSettle();
+    final previous = logic.itemScrollListener.itemPositions.value.firstWhere(
+      (page) => page.index == 0,
+    );
+    expect(previous.itemTrailingEdge, closeTo(1, .001));
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('连续居中阅读保持横图、竖图、方图等宽、完整和紧密排列', (tester) async {
+    final saved = List<String>.of(appdata.settings);
+    addTearDown(() {
+      appdata.settings = saved;
+      ComicImage.clear();
+    });
+    appdata.settings[9] = '4';
+    appdata.settings[28] = '0';
+    appdata.settings[43] = '0';
+    appdata.settings[113] = '0';
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(240, 2400);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     final data = (await tester.runAsync(
@@ -103,6 +231,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 16));
     }
     expect(images, findsNWidgets(3));
+    expect(tester.getCenter(images.first).dy, closeTo(1200, .01));
     const heights = [120.0, 720.0, 240.0];
     double? bottom;
     for (var i = 0; i < heights.length; i++) {
@@ -116,6 +245,9 @@ void main() {
       expect(raw.fit, BoxFit.contain);
       bottom = rect.bottom;
     }
+    logic.jumpToPage(3);
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(images.last).dy, closeTo(1200, .01));
     await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.takeException(), isNull);
   });

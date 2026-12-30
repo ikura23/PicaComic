@@ -54,6 +54,10 @@ class StreamImageProvider
   }
 
   /// 清空内存中的路径索引，不删除磁盘文件。
+  static void forgetResolvedFilePath(String key) {
+    _resolvedFilePaths.remove(key);
+  }
+
   static void clearResolvedFilePaths() => _resolvedFilePaths.clear();
 
   @override

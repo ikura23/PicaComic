@@ -35,10 +35,6 @@ extension ImageExt on ComicReadingPage {
       );
       final mediaPadding = MediaQuery.of(context).padding;
       final listPadding = switch (alignMode) {
-        "0" => EdgeInsets.only(
-            top: mediaPadding.top + 24,
-            bottom: mediaPadding.bottom + 24,
-          ),
         "2" => EdgeInsets.only(bottom: mediaPadding.bottom),
         _ => EdgeInsets.zero,
       };
@@ -95,7 +91,7 @@ extension ImageExt on ComicReadingPage {
             logicalWidth: imageWidth,
             devicePixelRatio: media.devicePixelRatio,
           );
-          return Center(
+          final page = Center(
             child: ComicImage(
               filterQuality: FilterQuality.medium,
               image: image,
@@ -109,6 +105,15 @@ extension ImageExt on ComicReadingPage {
               onDispose: (state) => logic.imageStates.remove(state),
             ),
           );
+          if (alignMode == '0' && (index == 0 || index == logic.urls.length - 1)) {
+            return _ReaderBoundary(
+              viewportHeight: height,
+              first: index == 0,
+              last: index == logic.urls.length - 1,
+              child: page,
+            );
+          }
+          return page;
         },
       );
     }
@@ -470,12 +475,20 @@ extension ImageExt on ComicReadingPage {
                 (prev > 1.05 && logic.currentScale <= 1.05)) {
               logic.update();
             }
+            if (logic.currentScale <= 1.0001) {
+              final controller = logic.activePhotoViewController;
+              if (controller != null && controller.position != Offset.zero) {
+                controller.updateMultiple(position: Offset.zero);
+                return true;
+              }
+              return false;
+            }
             if (appdata.settings[43] != "1") {
               return false;
             }
             final controller = logic.activePhotoViewController;
             if (controller == null) return false;
-            return updateLocation(context, controller);
+            return updateLocation(viewport, controller);
           },
           child: SizedBox.fromSize(size: viewport, child: buildType4(viewport)),
         );
@@ -485,6 +498,7 @@ extension ImageExt on ComicReadingPage {
     }
 
     void onPointerSignal(PointerSignalEvent pointerSignal) {
+      logic._pendingPage = null;
       logic.mouseScroll = pointerSignal.kind == PointerDeviceKind.mouse;
       if (pointerSignal is PointerScrollEvent && !logic.isCtrlPressed) {
         if (logic.readingMethod != ReadingMethod.topToBottomContinuously) {
@@ -537,7 +551,10 @@ extension ImageExt on ComicReadingPage {
             }
           }
         },
-        onPointerDown: (details) => logic.mouseScroll = false,
+        onPointerDown: (details) {
+          logic._pendingPage = null;
+          logic.mouseScroll = false;
+        },
         child: NotificationListener<ScrollUpdateNotification>(
           child: body,
           onNotification: (notification) {
@@ -592,9 +609,9 @@ extension ImageExt on ComicReadingPage {
   }
 
   /// check current location of [PageView], update location when it is out of range.
-  bool updateLocation(BuildContext context, PhotoViewController controller) {
-    final width = MediaQuery.of(context).size.width;
-    final height = MediaQuery.of(context).size.height;
+  bool updateLocation(Size viewport, PhotoViewController controller) {
+    final width = viewport.width;
+    final height = viewport.height;
     if (width / height < 1.2) {
       return false;
     }
@@ -823,5 +840,66 @@ class _ChapterTransitionPage extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+
+/// 只在首尾外侧补足短页居中所需空间，解码或视口变化后在当次布局重算。
+class _ReaderBoundary extends SingleChildRenderObjectWidget {
+  const _ReaderBoundary({
+    required this.viewportHeight,
+    required this.first,
+    required this.last,
+    required super.child,
+  });
+
+  final double viewportHeight;
+  final bool first;
+  final bool last;
+
+  @override
+  _ReaderBoundaryBox createRenderObject(BuildContext context) =>
+      _ReaderBoundaryBox(viewportHeight, first, last);
+
+  @override
+  void updateRenderObject(BuildContext context, _ReaderBoundaryBox renderObject) {
+    renderObject.update(viewportHeight, first, last);
+  }
+}
+
+class _ReaderBoundaryBox extends RenderShiftedBox {
+  _ReaderBoundaryBox(this.viewportHeight, this.first, this.last) : super(null);
+
+  double viewportHeight;
+  bool first;
+  bool last;
+
+  void update(double height, bool atStart, bool atEnd) {
+    if (height == viewportHeight && first == atStart && last == atEnd) return;
+    viewportHeight = height;
+    first = atStart;
+    last = atEnd;
+    markNeedsLayout();
+  }
+
+  double _space(Size childSize) =>
+      ((viewportHeight - childSize.height) / 2).clamp(0.0, viewportHeight);
+
+  Size _measure(BoxConstraints bounds, Size childSize) {
+    final extra = _space(childSize);
+    return bounds.constrain(Size(childSize.width,
+        childSize.height + (first ? extra : 0) + (last ? extra : 0)));
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) =>
+      _measure(constraints, child!.getDryLayout(constraints));
+
+  @override
+  void performLayout() {
+    final page = child!..layout(constraints, parentUsesSize: true);
+    size = _measure(constraints, page.size);
+    (page.parentData! as BoxParentData).offset =
+        Offset(0, first ? _space(page.size) : 0);
   }
 }

@@ -10,6 +10,7 @@ import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/utils/io_tools.dart';
 import 'headers.dart';
 import 'jm_image.dart';
+import 'jm_photo.dart';
 import 'jm_models.dart';
 import 'jm_network.dart';
 
@@ -233,29 +234,6 @@ class JmDownloadingItem extends DownloadingItem {
   }
 
   ({String epsId, String pictureName}) _parseImageLink(String link) {
-    final uri = Uri.tryParse(link);
-    final segments = uri?.pathSegments
-            .where((segment) => segment.isNotEmpty)
-            .toList() ??
-        const <String>[];
-    var pictureName = '';
-    String? urlEpsId;
-    if (segments.isNotEmpty) {
-      pictureName = segments.last;
-      final dot = pictureName.lastIndexOf('.');
-      if (dot > 0) pictureName = pictureName.substring(0, dot);
-      final photosIndex = segments.indexOf('photos');
-      if (photosIndex >= 0 && photosIndex + 2 < segments.length) {
-        final candidate = segments[photosIndex + 1];
-        if (candidate.isNotEmpty) urlEpsId = candidate;
-      }
-    }
-    if (pictureName.isEmpty) {
-      final last = link.split('/').last;
-      final dot = last.lastIndexOf('.');
-      pictureName = dot > 0 ? last.substring(0, dot) : last;
-    }
-
     var fallbackEpId = comic.id;
     final currentLinks = links;
     if (currentLinks != null && currentLinks.isNotEmpty) {
@@ -267,7 +245,7 @@ class JmDownloadingItem extends DownloadingItem {
     } else {
       fallbackEpId = comic.series.values.firstOrNull ?? comic.id;
     }
-    return (epsId: urlEpsId ?? fallbackEpId, pictureName: pictureName);
+    return parseJmPhoto(link, fallbackEpId);
   }
 
   String _rewriteJmImageTarget(String originalUrl, Set<String> tried) {

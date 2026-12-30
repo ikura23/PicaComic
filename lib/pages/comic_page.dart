@@ -6,6 +6,7 @@ import 'package:liquid_glass_widgets/liquid_glass_widgets.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/components/download_location_prompt.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/comic_details_cache.dart';
 import 'package:pica_comic/components/comment.dart';
@@ -2164,7 +2165,11 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
                 _ActionButton(
                   icon: const Icon(Icons.download),
                   text: '下载'.tl,
-                  onPressed: download,
+                  onPressed: () async {
+                    if (await prepareDownloadLocation() && context.mounted) {
+                      download();
+                    }
+                  },
                   iconColor: _useTextColor(context, Colors.cyan),
                 ),
               AnimatedBuilder(
@@ -2298,7 +2303,11 @@ abstract class BaseComicPage<T extends Object> extends StatelessWidget {
               children: [
                 Expanded(
                   child: FilledButton.tonal(
-                    onPressed: download,
+                    onPressed: () async {
+                      if (await prepareDownloadLocation() && context.mounted) {
+                        download();
+                      }
+                    },
                     child: Text("下载".tl),
                   ),
                 ),

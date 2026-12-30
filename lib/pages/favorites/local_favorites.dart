@@ -1,5 +1,6 @@
 import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
 import 'package:pica_comic/base.dart';
+import 'package:pica_comic/components/download_location_prompt.dart';
 import 'package:pica_comic/foundation/history.dart';
 import 'package:pica_comic/foundation/comic_source/comic_source.dart';
 import 'package:pica_comic/foundation/log.dart';
@@ -662,8 +663,8 @@ class LocalFavoriteTile extends ComicTile {
         ),
         DesktopMenuEntry(
           text: "下载".tl,
-          onClick: () {
-            if (comic.addDownload()) {
+          onClick: () async {
+            if (await prepareDownloadLocation() && comic.addDownload()) {
               showToast(message: "已添加下载任务".tl);
             }
           },
@@ -749,9 +750,9 @@ class LocalFavoriteTile extends ComicTile {
                     ListTile(
                       leading: const Icon(Icons.download),
                       title: Text("下载".tl),
-                      onTap: () {
+                      onTap: () async {
                         App.globalBack();
-                        if (comic.addDownload()) {
+                        if (await prepareDownloadLocation() && comic.addDownload()) {
                           showToast(message: "已添加下载任务".tl);
                         }
                       },

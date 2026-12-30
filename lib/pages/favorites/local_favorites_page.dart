@@ -554,7 +554,8 @@ class _LocalFavoritesPageState extends State<_LocalFavoritesPage> {
     return c.addDownload();
   }
 
-  void downloadSelected() {
+  void downloadSelected() async {
+    if (!await prepareDownloadLocation() || !mounted) return;
     int count = 0;
     for (var c in selectedComics.keys) {
       if (downloadComic(c)) {

@@ -519,7 +519,8 @@ class _LeftBarState extends State<_LeftBar> implements FolderList {
     }
   }
 
-  void _addDownload(String folder) {
+  void _addDownload(String folder) async {
+    if (!await prepareDownloadLocation()) return;
     bool added = false;
     for (var comic in LocalFavoritesManager().getAllComics(folder)) {
       if (comic.addDownload()) added = true;

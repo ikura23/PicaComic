@@ -39,6 +39,7 @@ import 'package:pica_comic/base.dart';
 import 'package:pica_comic/network/htmanga_network/htmanga_main_network.dart';
 import 'package:pica_comic/network/jm_network/jm_models.dart' as jm;
 import 'package:pica_comic/network/jm_network/jm_image.dart';
+import 'package:pica_comic/network/jm_network/jm_photo.dart';
 import 'package:pica_comic/network/nhentai_network/nhentai_main_network.dart';
 import 'package:pica_comic/network/res.dart';
 import 'package:pica_comic/foundation/log.dart';

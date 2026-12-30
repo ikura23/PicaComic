@@ -138,6 +138,11 @@ abstract class BaseImageProvider<T extends BaseImageProvider<T>>
     }
   }
 
+  static void forgetPage(String key) {
+    _cacheSize -= _cache.remove(key)?.length ?? 0;
+    StreamImageProvider.forgetResolvedFilePath(key);
+  }
+
   static void clearCache(){
     _cache.clear();
     _cacheSize = 0;

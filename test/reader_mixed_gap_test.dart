@@ -101,7 +101,8 @@ void main() {
         appdata.settings[43] = '0';
         appdata.settings[113] = '0';
         tester.view.devicePixelRatio = 1.0;
-        tester.view.physicalSize = const Size(355, 2400);
+        // 首图垂直居中后，视口下半部也须足够展示后续四张混排图。
+        tester.view.physicalSize = const Size(355, 3600);
         addTearDown(tester.view.resetDevicePixelRatio);
         addTearDown(tester.view.resetPhysicalSize);
 
@@ -133,7 +134,7 @@ void main() {
         await tester.pumpWidget(
           MaterialApp(
             home: MediaQuery(
-              data: MediaQueryData(size: Size(reportedWidth, 2400)),
+              data: MediaQueryData(size: Size(reportedWidth, 3600)),
               child: Builder(
                 builder: (context) => Stack(
                   children: [

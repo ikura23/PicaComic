@@ -27,6 +27,7 @@ import '../base.dart';
 import '../network/eh_network/eh_main_network.dart';
 import '../network/hitomi_network/image.dart';
 import '../network/jm_network/headers.dart';
+import '../network/jm_network/jm_photo.dart';
 import '../network/res.dart';
 
 class BadRequestException {
@@ -558,18 +559,15 @@ class ImageManager {
       {required String epsId,
       required String scrambleId,
       required String bookId}) async* {
-    bookId = bookId.replaceAll(RegExp(r"\..+"), "");
-    final urlWithoutParam = url.replaceAll(RegExp(r"\?.+"), "");
-    await wait(urlWithoutParam);
-    loadingItems[urlWithoutParam] = DownloadProgress(0, 1, url, "");
+    final key = jmPhotoCacheKey(url, epsId);
+    await wait(key);
+    loadingItems[key] = DownloadProgress(0, 1, url, "");
     CachingFile? caching;
 
     try {
-      final key = urlWithoutParam;
       var cache = await CacheManager().findCache(key);
       if (cache != null) {
         yield DownloadProgress(1, 1, url, cache);
-        loadingItems.remove(url);
         return;
       }
 
@@ -632,7 +630,7 @@ class ImageManager {
         var total = max(1 << 20, received.length + 1);
         var progress = DownloadProgress(received.length, total, url, savePath);
         yield progress;
-        loadingItems[urlWithoutParam] = progress;
+        loadingItems[key] = progress;
       }
       var bytes = received.takeBytes();
       var progress = DownloadProgress(
@@ -642,10 +640,10 @@ class ImageManager {
         savePath,
       );
       yield progress;
-      loadingItems[urlWithoutParam] = progress;
-      if (url.split('.').last != "gif") {
-        bytes = await startRecombineAndWriteImage(
-            bytes, epsId, scrambleId, bookId, savePath);
+      loadingItems[key] = progress;
+      if (!isJmGif(url)) {
+        bytes = await JmRecombine.recombineImage(
+            bytes, epsId, scrambleId, bookId);
       }
       await cachingFile.writeBytes(bytes);
       await cachingFile.close();
@@ -671,7 +669,7 @@ class ImageManager {
     } finally {
       // Also runs when the listener cancels: drop the partial file.
       caching?.cancel();
-      loadingItems.remove(urlWithoutParam);
+      loadingItems.remove(key);
     }
   }
 
@@ -1072,6 +1070,11 @@ class ImageManager {
 
   Future<bool> find(String key) async {
     return await CacheManager().findCache(key) != null;
+  }
+
+  Future<void> deleteReaderPage(String key, {required bool modified}) async {
+    await CacheManager().delete(key);
+    if (modified) await CacheManager().deleteByPrefix('$key:modifyImage:');
   }
 
   Future<void> delete(String key) async {

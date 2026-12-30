@@ -178,6 +178,11 @@ class MainActivity: FlutterFragmentActivity() {
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger,"pica_comic/settings").setMethodCallHandler{
                 call, res ->
+            if (call.method == "downloadFreeBytes") {
+                val path = call.arguments as? String
+                res.success(path?.let { java.io.File(it).usableSpace })
+                return@setMethodCallHandler
+            }
             if (call.method == "backupFreeBytes") {
                 res.success(cacheDir.usableSpace)
                 return@setMethodCallHandler
